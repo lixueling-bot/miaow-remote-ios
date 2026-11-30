@@ -72,14 +72,14 @@ struct ConnectView: View {
                         .disabled(busy)
                     }
                     if scanned && !scanning && found.isEmpty {
-                        Text("没找到。确认电脑上的遥控已打开、防火墙点了允许、手机和电脑连同一个 Wi-Fi；也可以在上面手填地址。")
+                        Text("没找到。在电脑上打开 MIAOW → 连接手机，照提示点一下，再扫它的二维码。在酒店、机场的 Wi-Fi 上设备之间常常互相隔开，可以用 USB 线把手机接到电脑、打开个人热点。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: 420, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    tip("1", "电脑上打开 MIAOW 播放器，设置 → 手机 / 平板遥控，勾上。那一行有二维码和地址，点上面的“扫码连接”扫一下就行。")
+                    tip("1", "电脑上打开 MIAOW 播放器，点“连接手机”（设置 → 手机遥控 里也有）。它会自动检查、需要时让你点一下修复，然后显示二维码，点上面的“扫码连接”扫一下就行。")
                     tip("2", "第一次打开时电脑会弹出 Windows 防火墙，点“允许”。连不上的话，在电脑设置页那一段点“修复连接”。")
                     tip("3", "手机和电脑连同一个 Wi-Fi。iPhone 问“查找本地网络上的设备”时点“好”。")
                 }
@@ -107,10 +107,14 @@ struct ConnectView: View {
     private func scan() {
         scanning = true
         found = []
+        let add: @MainActor (FoundPlayer) -> Void = { f in
+            // 同一台电脑（电脑名一样）可能从广播和扫网段各找到一次、地址也可能不同，只列一次
+            if !found.contains(where: { $0.url == f.url || (!f.host.isEmpty && $0.host == f.host) }) { found.append(f) }
+        }
         Task {
-            _ = await Discovery.scan { f in
-                if !found.contains(f) { found.append(f) }
-            }
+            async let heard = Discovery.browse(seconds: 5, onFound: add)
+            async let asked = Discovery.scan(onFound: add)
+            _ = await (heard, asked)
             scanning = false
             scanned = true
         }

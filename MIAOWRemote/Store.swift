@@ -159,13 +159,17 @@ final class Store: ObservableObject {
             guard let u = URL(string: s), u != cur, let f = await Discovery.probe(u) else { continue }
             if serverHost == nil || f.host == serverHost { await switchTo(f); return }
         }
-        let found = await Discovery.scan(port: cur.port ?? API.defaultPort)
+        // 先听广播（快，也不怕电脑换了网段），没听到再挨个问
+        var found = await Discovery.browse(seconds: 3)
+        if !found.contains(where: { serverHost != nil && $0.host == serverHost }) {
+            found += await Discovery.scan(port: cur.port ?? API.defaultPort)
+        }
         let same = found.first { serverHost != nil && $0.host == serverHost }
         if let f = same ?? (found.count == 1 && serverHost == nil ? found.first : nil) {
             await switchTo(f)
         } else {
             lostNote = found.isEmpty
-                ? "Wi-Fi 里没找到播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi"
+                ? "Wi-Fi 里没找到播放器：在电脑上打开 MIAOW → 连接手机，照提示点一下"
                 : "原来那台播放器没找到；更多 → 换一台播放器，可以从找到的里面选"
             linkError = lostNote
         }

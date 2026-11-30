@@ -1,8 +1,11 @@
 // 在家里 Wi-Fi 里找播放器：不用播放器那边做 Bonjour，直接把手机所在网段（最多 254 个地址）
 // 的 47880 端口挨个问一下 /v1/info，回得上来的就是 MIAOW 播放器。一般 3～6 秒扫完。
 // 用在两处：连接页的“自动查找”；电脑换了 IP（路由器重新分配）后，App 连不上时自动找回来。
+// 2026-11-30 起播放器还用 Bonjour 广播自己（_miaow._tcp，TXT a=IP:端口,…  h=电脑名，和二维码一样），
+// browse() 先听广播，scan() 挨个问作补充（老版本播放器、广播被路由器挡掉时）。
 import Foundation
 import Darwin
+import Network
 
 struct FoundPlayer: Identifiable, Hashable, Sendable {
     let url: URL
@@ -32,6 +35,52 @@ enum Discovery {
               let info = try? API.decoder.decode(ServerInfo.self, from: data),
               info.api != nil else { return nil }
         return FoundPlayer(url: base, name: info.name ?? "MIAOW 播放器", host: info.host ?? base.host ?? "")
+    }
+
+    /// 听局域网里的 Bonjour 广播（播放器自己报地址），听 seconds 秒。每找到一台就回调一次
+    static func browse(seconds: Double = 4,
+                       onFound: @escaping @MainActor (FoundPlayer) -> Void = { _ in }) async -> [FoundPlayer] {
+        let ads = AsyncStream<String> { cont in
+            let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_miaow._tcp", domain: nil), using: .tcp)
+            b.browseResultsChangedHandler = { results, _ in
+                for r in results {
+                    guard case let .bonjour(txt) = r.metadata, let a = txt["a"], !a.isEmpty else { continue }
+                    var c = URLComponents()
+                    c.scheme = "miaow"; c.host = "connect"
+                    c.queryItems = [URLQueryItem(name: "a", value: a), URLQueryItem(name: "h", value: txt["h"])]
+                    if let s = c.string { cont.yield(s) }
+                }
+            }
+            b.stateUpdateHandler = { st in
+                switch st {
+                case .failed, .cancelled: cont.finish()
+                default: break
+                }
+            }
+            cont.onTermination = { _ in b.cancel() }
+            b.start(queue: .global(qos: .userInitiated))
+        }
+        return await withTaskGroup(of: [FoundPlayer].self) { g in
+            g.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return []
+            }
+            g.addTask {
+                var seen = Set<String>(), list: [FoundPlayer] = []
+                for await s in ads {
+                    guard seen.insert(s).inserted, let link = QRLink(s), let f = await link.resolve() else { continue }
+                    if list.contains(where: { $0.url == f.url }) { continue }
+                    list.append(f)
+                    await onFound(f)
+                }
+                return list
+            }
+            var all: [FoundPlayer] = []
+            if let first = await g.next() { all += first }
+            g.cancelAll()
+            for await l in g { all += l }
+            return all
+        }
     }
 
     /// 扫手机所在的网段。onFound 每找到一台就回调一次（连接页边扫边显示）
