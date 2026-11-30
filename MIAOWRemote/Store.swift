@@ -40,7 +40,10 @@ final class Store: ObservableObject {
     func connect(_ text: String) async throws {
         guard let u = API.normalize(text) else { throw APIError(message: "地址不对，例如 192.168.1.124:47880") }
         let a = API(base: u)
-        let i: ServerInfo = try await a.get("/v1/info", timeout: 6)
+        let i: ServerInfo
+        do { i = try await a.get("/v1/info", timeout: 6) } catch let e as APIError where e.unreachable {
+            throw APIError(message: "连不上 \(u.host ?? text)。" + Self.blockedHint, unreachable: true)
+        }
         api = a
         info = i
         server = u.absoluteString
@@ -52,11 +55,14 @@ final class Store: ObservableObject {
         start()
     }
 
+    /// 地址对、但连不上时最常见的原因（2026-11-30 实测：Windows 防火墙在“公用网络”上挡住了播放器）
+    static let blockedHint = "多半是电脑的防火墙挡住了：在电脑上打开 MIAOW → 设置 → 手机遥控，按提示点“修复连接”。也请确认手机和电脑连同一个网络、播放器开着。在酒店、机场的 Wi-Fi 上设备之间常常互相隔开，可以让电脑连手机热点。"
+
     /// 扫码连接（连接页的相机，或者系统相机扫到 miaow:// 打开 App）
     func connect(link: QRLink) async throws {
         guard let f = await link.resolve() else {
             let addrs = link.candidates.compactMap { $0.host }.joined(separator: "、")
-            throw APIError(message: "扫到了地址（\(addrs)），但连不上。确认电脑上的播放器开着、遥控已勾上、防火墙点了允许，手机和电脑连同一个 Wi-Fi。")
+            throw APIError(message: "找到电脑了（\(addrs)），但连不上。" + Self.blockedHint)
         }
         try await connect(f.url.absoluteString)
     }

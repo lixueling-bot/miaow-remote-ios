@@ -80,7 +80,7 @@ struct ConnectView: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     tip("1", "电脑上打开 MIAOW 播放器，设置 → 手机 / 平板遥控，勾上。那一行有二维码和地址，点上面的“扫码连接”扫一下就行。")
-                    tip("2", "第一次打开时电脑会弹出 Windows 防火墙，点“允许”。")
+                    tip("2", "第一次打开时电脑会弹出 Windows 防火墙，点“允许”。连不上的话，在电脑设置页那一段点“修复连接”。")
                     tip("3", "手机和电脑连同一个 Wi-Fi。iPhone 问“查找本地网络上的设备”时点“好”。")
                 }
                 .frame(maxWidth: 420, alignment: .leading)

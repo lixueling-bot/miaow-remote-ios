@@ -4,6 +4,7 @@ import UIKit
 
 struct APIError: LocalizedError {
     let message: String
+    var unreachable = false     // 网络层就没连上（超时、拒绝连接），不是播放器回了错
     var errorDescription: String? { message }
 }
 
@@ -101,9 +102,9 @@ final class API {
         do { (data, resp) = try await session.data(for: req) }
         catch let e as URLError {
             switch e.code {
-            case .timedOut: throw APIError(message: "播放器没有回应（超时）")
+            case .timedOut: throw APIError(message: "播放器没有回应（超时）", unreachable: true)
             case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet:
-                throw APIError(message: "连不上播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi")
+                throw APIError(message: "连不上播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi", unreachable: true)
             default: throw APIError(message: e.localizedDescription)
             }
         }
