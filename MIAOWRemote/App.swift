@@ -13,6 +13,7 @@ struct MIAOWRemoteApp: App {
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
+                .onOpenURL { store.open(url: $0) }   // 系统相机扫到 miaow:// 二维码
         }
         .onChange(of: phase) { p in
             // 在后台不问，回到前台马上问一次

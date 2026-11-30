@@ -1,4 +1,4 @@
-// 第一次打开：填播放器的地址（电脑上 设置 → 手机 / 平板遥控 那一行写着）
+// 第一次打开：扫电脑上的二维码（设置 → 手机 / 平板遥控 那一行），或者 Wi-Fi 里自动找，或者手填地址
 import SwiftUI
 
 struct ConnectView: View {
@@ -9,6 +9,7 @@ struct ConnectView: View {
     @State private var found: [FoundPlayer] = []
     @State private var scanning = false
     @State private var scanned = false
+    @State private var showScanner = false
 
     var body: some View {
         ScrollView {
@@ -17,8 +18,16 @@ struct ConnectView: View {
                 Text("M.I.A.O.W").font(.title2.weight(.light)).tracking(6)
                 Text("遥控家里的 MIAOW 播放器").foregroundStyle(.secondary)
 
+                Button { error = nil; showScanner = true } label: {
+                    Label("扫码连接", systemImage: "qrcode.viewfinder")
+                        .font(.headline)
+                        .frame(maxWidth: 420).padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy)
+
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("播放器地址").font(.footnote).foregroundStyle(.secondary)
+                    Text("或者手填播放器地址").font(.footnote).foregroundStyle(.secondary)
                     TextField("例如 192.168.1.124:47880", text: $text)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -35,7 +44,7 @@ struct ConnectView: View {
                     HStack { if busy { ProgressView() }; Text(busy ? "正在连接…" : "连接") }
                         .frame(maxWidth: 420).padding(.vertical, 6)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
                 .disabled(busy || text.trimmingCharacters(in: .whitespaces).isEmpty)
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -70,7 +79,7 @@ struct ConnectView: View {
                 .frame(maxWidth: 420, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    tip("1", "电脑上打开 MIAOW 播放器，设置 → 手机 / 平板遥控，勾上。那一行会写出地址，照着填。")
+                    tip("1", "电脑上打开 MIAOW 播放器，设置 → 手机 / 平板遥控，勾上。那一行有二维码和地址，点上面的“扫码连接”扫一下就行。")
                     tip("2", "第一次打开时电脑会弹出 Windows 防火墙，点“允许”。")
                     tip("3", "手机和电脑连同一个 Wi-Fi。iPhone 问“查找本地网络上的设备”时点“好”。")
                 }
@@ -78,6 +87,9 @@ struct ConnectView: View {
                 .padding(.top, 10)
             }
             .padding(24)
+        }
+        .sheet(isPresented: $showScanner) {
+            QRScanSheet { code in handleScan(code) }
         }
         .onAppear {
             if text.isEmpty { text = store.server }
@@ -101,6 +113,20 @@ struct ConnectView: View {
             }
             scanning = false
             scanned = true
+        }
+    }
+
+    private func handleScan(_ code: String) {
+        guard let link = QRLink(code) else {
+            error = "这个二维码不是 MIAOW 播放器的。请扫电脑上 设置 → 手机 / 平板遥控 那一行的二维码。"
+            return
+        }
+        busy = true
+        error = nil
+        if let u = link.candidates.first { text = u.absoluteString }
+        Task {
+            do { try await store.connect(link: link) } catch { self.error = error.localizedDescription }
+            busy = false
         }
     }
 

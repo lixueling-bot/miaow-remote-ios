@@ -52,6 +52,28 @@ final class Store: ObservableObject {
         start()
     }
 
+    /// 扫码连接（连接页的相机，或者系统相机扫到 miaow:// 打开 App）
+    func connect(link: QRLink) async throws {
+        guard let f = await link.resolve() else {
+            let addrs = link.candidates.compactMap { $0.host }.joined(separator: "、")
+            throw APIError(message: "扫到了地址（\(addrs)），但连不上。确认电脑上的播放器开着、遥控已勾上、防火墙点了允许，手机和电脑连同一个 Wi-Fi。")
+        }
+        try await connect(f.url.absoluteString)
+    }
+
+    /// 系统相机扫码 / 点 miaow:// 链接打开 App
+    func open(url: URL) {
+        guard let link = QRLink(url.absoluteString) else { return }
+        Task {
+            do {
+                try await connect(link: link)
+                say("已连到 " + (info?.host ?? link.host ?? "播放器"))
+            } catch {
+                say(error.localizedDescription)
+            }
+        }
+    }
+
     func forget() {
         stop()
         api = nil
