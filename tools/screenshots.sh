@@ -39,6 +39,10 @@ for kind in iPhone iPad; do
   xcrun simctl install "$dev" "$APP"
   k=$(echo $kind | tr 'A-Z' 'a-z')
   shoot "$dev" "${k}_1_连接页"
+  # 扫码连接走的路：系统相机扫到二维码 = 用 miaow:// 打开 App。第一个地址故意连不上，看会不会用第二个
+  xcrun simctl openurl "$dev" "miaow://connect?a=10.255.255.1:47880,127.0.0.1:8099&h=MOCK-PC"
+  sleep 6
+  xcrun simctl io "$dev" screenshot "$OUT/${k}_1b_扫码连上.png" >/dev/null && echo "截图 ${k}_1b_扫码连上"
   shoot "$dev" "${k}_2_专辑墙"   -server $SERVER -shotTab 0
   shoot "$dev" "${k}_3_专辑页"   -server $SERVER -shotTab 0 -shotAlbum 3
   shoot "$dev" "${k}_4_正在播放" -server $SERVER -shotTab 0 -shotNowPlaying YES

@@ -4,6 +4,7 @@ import UIKit
 
 struct APIError: LocalizedError {
     let message: String
+    var unreachable = false     // 网络层就没连上（超时、拒绝连接），不是播放器回了错
     var errorDescription: String? { message }
 }
 
@@ -96,18 +97,23 @@ final class API {
         return data
     }
 
-    private func send<T: Decodable>(_ req: URLRequest) async throws -> T {
+    private func send<T: Decodable>(_ req: URLRequest, retry: Bool = true) async throws -> T {
         let data: Data, resp: URLResponse
         do { (data, resp) = try await session.data(for: req) }
         catch let e as URLError {
             switch e.code {
-            case .timedOut: throw APIError(message: "播放器没有回应（超时）")
+            case .timedOut: throw APIError(message: "播放器没有回应（超时）", unreachable: true)
             case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet:
-                throw APIError(message: "连不上播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi")
+                throw APIError(message: "连不上播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi", unreachable: true)
             default: throw APIError(message: e.localizedDescription)
             }
         }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        // 503 = 电脑上的界面这一下腾不出手（几秒内会好）：读的请求等一下自动再问一次
+        if code == 503, retry, req.httpMethod ?? "GET" == "GET" {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            return try await send(req, retry: false)
+        }
         if code != 200 {
             if let e = try? JSONDecoder().decode(ErrorBody.self, from: data), let m = e.error { throw APIError(message: m) }
             throw APIError(message: "播放器回了 HTTP \(code)")
