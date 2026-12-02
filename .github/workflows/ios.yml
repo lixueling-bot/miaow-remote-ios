@@ -34,6 +34,8 @@ jobs:
       - name: 模拟器截图（连假播放器）
         run: |
           python3 mock/mock_server.py 8099 > build/mock.log 2>&1 &
+          # 像真播放器一样用 Bonjour 广播自己，连接页截图里应该列出 MOCK-PC
+          dns-sd -R "MIAOW 播放器 (MOCK-PC)" _miaow._tcp local 8099 a=127.0.0.1:8099 h=MOCK-PC api=1 > build/dnssd.log 2>&1 &
           sleep 2
           bash tools/screenshots.sh build/sim/Build/Products/Debug-iphonesimulator/MIAOW.app shots
 

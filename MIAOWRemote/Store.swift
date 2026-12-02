@@ -40,7 +40,10 @@ final class Store: ObservableObject {
     func connect(_ text: String) async throws {
         guard let u = API.normalize(text) else { throw APIError(message: "地址不对，例如 192.168.1.124:47880") }
         let a = API(base: u)
-        let i: ServerInfo = try await a.get("/v1/info", timeout: 6)
+        let i: ServerInfo
+        do { i = try await a.get("/v1/info", timeout: 6) } catch let e as APIError where e.unreachable {
+            throw APIError(message: "连不上 \(u.host ?? text)。" + Self.blockedHint, unreachable: true)
+        }
         api = a
         info = i
         server = u.absoluteString
@@ -50,6 +53,31 @@ final class Store: ObservableObject {
         albumsRev = -1
         linkError = nil
         start()
+    }
+
+    /// 地址对、但连不上时最常见的原因（2026-11-30 实测：Windows 防火墙在“公用网络”上挡住了播放器）
+    static let blockedHint = "多半是电脑的防火墙挡住了：在电脑上打开 MIAOW → 设置 → 手机遥控，按提示点“修复连接”。也请确认手机和电脑连同一个网络、播放器开着。在酒店、机场的 Wi-Fi 上设备之间常常互相隔开，可以让电脑连手机热点。"
+
+    /// 扫码连接（连接页的相机，或者系统相机扫到 miaow:// 打开 App）
+    func connect(link: QRLink) async throws {
+        guard let f = await link.resolve() else {
+            let addrs = link.candidates.compactMap { $0.host }.joined(separator: "、")
+            throw APIError(message: "找到电脑了（\(addrs)），但连不上。" + Self.blockedHint)
+        }
+        try await connect(f.url.absoluteString)
+    }
+
+    /// 系统相机扫码 / 点 miaow:// 链接打开 App
+    func open(url: URL) {
+        guard let link = QRLink(url.absoluteString) else { return }
+        Task {
+            do {
+                try await connect(link: link)
+                say("已连到 " + (info?.host ?? link.host ?? "播放器"))
+            } catch {
+                say(error.localizedDescription)
+            }
+        }
     }
 
     func forget() {
@@ -131,13 +159,17 @@ final class Store: ObservableObject {
             guard let u = URL(string: s), u != cur, let f = await Discovery.probe(u) else { continue }
             if serverHost == nil || f.host == serverHost { await switchTo(f); return }
         }
-        let found = await Discovery.scan(port: cur.port ?? API.defaultPort)
+        // 先听广播（快，也不怕电脑换了网段），没听到再挨个问
+        var found = await Discovery.browse(seconds: 3)
+        if !found.contains(where: { serverHost != nil && $0.host == serverHost }) {
+            found += await Discovery.scan(port: cur.port ?? API.defaultPort)
+        }
         let same = found.first { serverHost != nil && $0.host == serverHost }
         if let f = same ?? (found.count == 1 && serverHost == nil ? found.first : nil) {
             await switchTo(f)
         } else {
             lostNote = found.isEmpty
-                ? "Wi-Fi 里没找到播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi"
+                ? "Wi-Fi 里没找到播放器：在电脑上打开 MIAOW → 连接手机，照提示点一下"
                 : "原来那台播放器没找到；更多 → 换一台播放器，可以从找到的里面选"
             linkError = lostNote
         }
