@@ -26,7 +26,22 @@ shoot() {   # 设备 名字 启动参数…
   xcrun simctl terminate "$dev" $BUNDLE 2>/dev/null
   xcrun simctl launch "$dev" $BUNDLE "$@" >/dev/null
   sleep 9
-  xcrun simctl io "$dev" screenshot "$OUT/$name.png" >/dev/null && echo "截图 $name"
+  xcrun simctl io "$dev" screenshot "$OUT/$name.png" >/dev/null
+  # 全黑的图（App 还停在黑色启动画面）压缩后很小：再等一会儿重截
+  if [ "$(stat -f%z "$OUT/$name.png")" -lt 60000 ]; then
+    sleep 8; xcrun simctl io "$dev" screenshot "$OUT/$name.png" >/dev/null; echo "（$name 第一次像是黑屏，重截了）"
+  fi
+  echo "截图 $name $(sips -g pixelWidth -g pixelHeight "$OUT/$name.png" 2>/dev/null | awk '/pixel/{printf "%s ", $2}')"
+}
+
+# 把模拟器转成横屏：simctl 没有旋转命令，App 自己请求转屏在 iPad 上会被系统忽略，
+# 所以打开模拟器窗口，用菜单 Device → Rotate Left（转一次就是横屏）
+rotate() {
+  open -a Simulator --args -CurrentDeviceUDID "$1"; sleep 6
+  osascript -e 'tell application "Simulator" to activate' \
+            -e 'tell application "System Events" to tell process "Simulator" to click menu item "Rotate Left" of menu "Device" of menu bar 1' \
+    && echo "已转横屏" || echo "转横屏失败（菜单点不到）"
+  sleep 3
 }
 
 prep() {   # 设备 → 开机、深色、装 App
@@ -58,6 +73,7 @@ for kind in iPhone "iPad Air 11"; do
   shoot "$dev" "${k}_7_更多"     -server $SERVER -shotTab 4
   shoot "$dev" "${k}_8_识别"     -server $SERVER -shotTab 0 -shotAlbum 5 -shotIdentify YES
   if [ "$k" = ipad ]; then   # iPad 横屏：左边目录 + 中间内容 + 右边常驻正在播放
+    rotate "$dev"
     shoot "$dev" "ipad_9_横屏专辑墙" -server $SERVER -shotTab 0 -shotLandscape YES
     shoot "$dev" "ipad_9b_横屏专辑页" -server $SERVER -shotTab 0 -shotAlbum 3 -shotLandscape YES
   fi
@@ -74,7 +90,7 @@ for kind in "iPhone SE" "Pro Max" "iPad mini" "iPad Pro 13"; do
   shoot "$dev" "z_${k}_专辑墙"   -server $SERVER -shotTab 0
   shoot "$dev" "z_${k}_专辑页"   -server $SERVER -shotTab 0 -shotAlbum 3
   shoot "$dev" "z_${k}_正在播放" -server $SERVER -shotTab 0 -shotNowPlaying YES
-  case "$kind" in iPad*) shoot "$dev" "z_${k}_横屏" -server $SERVER -shotTab 0 -shotAlbum 3 -shotLandscape YES ;; esac
+  case "$kind" in iPad*) rotate "$dev"; shoot "$dev" "z_${k}_横屏" -server $SERVER -shotTab 0 -shotAlbum 3 -shotLandscape YES ;; esac
   xcrun simctl shutdown "$dev"
 done
 ls -la "$OUT"
