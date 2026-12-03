@@ -128,6 +128,8 @@ enum Discovery {
             let flags = Int32(truncatingIfNeeded: ifa.ifa_flags)
             guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0 else { continue }
             let name = String(cString: ifa.ifa_name)
+            // 蜂窝网络（pdp_ip*）运营商也常给 10.x 这类“私有”地址，那不是局域网，别当成 Wi-Fi
+            if name.hasPrefix("pdp_ip") || name.hasPrefix("utun") || name.hasPrefix("ipsec") { continue }
             let a = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
             let m = nm.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
             guard isPrivate(a), m != 0 else { continue }
