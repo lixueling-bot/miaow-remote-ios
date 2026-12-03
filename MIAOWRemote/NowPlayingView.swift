@@ -52,7 +52,6 @@ struct MiniPlayer: View {
 struct NowPlayingView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    @State private var dragging: Double?
     @State private var showQueue = false
 
     var body: some View {
@@ -66,14 +65,14 @@ struct NowPlayingView: View {
                         if wide {
                             HStack(alignment: .center, spacing: 36) {
                                 CoverView(album: t?.albumId, rev: t?.cover, size: 1000, corner: 10).frame(maxWidth: max(min(geo.size.height - 80, 520), 200))
-                                controls(s).frame(maxWidth: 460)
+                                NowPlayingControls().frame(maxWidth: 460)
                             }
                         } else {
                             VStack(spacing: 24) {
                                 CoverView(album: t?.albumId, rev: t?.cover, size: 1000, corner: 10)
                                     .frame(maxWidth: min(520, max(geo.size.height * 0.45, 200)))
                                     .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
-                                controls(s).frame(maxWidth: 520)
+                                NowPlayingControls().frame(maxWidth: 520)
                             }
                         }
                     }
@@ -94,8 +93,45 @@ struct NowPlayingView: View {
             .sheet(isPresented: $showQueue) { NavigationStack { QueueView() }.environmentObject(store) }
         }
     }
+}
 
-    @ViewBuilder private func controls(_ s: PlayerState?) -> some View {
+/// iPad 横屏、折叠屏展开这类很宽的屏幕：右边常驻一栏“正在播放”，不用再点开全屏页
+struct NowPlayingPanel: View {
+    @EnvironmentObject var store: Store
+    @State private var showQueue = false
+
+    var body: some View {
+        let t = store.state?.track ?? store.state?.pending
+        VStack(spacing: 0) {
+            HStack {
+                Text("正在播放").font(.headline)
+                Spacer()
+                Button { showQueue = true } label: { Image(systemName: "list.bullet") }
+                    .accessibilityLabel("队列")
+            }
+            .padding(.horizontal, 20).frame(height: 52)
+            Divider()
+            ScrollView {
+                VStack(spacing: 22) {
+                    CoverView(album: t?.albumId, rev: t?.cover, size: 1000, corner: 10)
+                        .shadow(color: .black.opacity(0.5), radius: 16, y: 6)
+                    NowPlayingControls()
+                }
+                .padding(24)
+            }
+        }
+        .background(Color(white: 0.07))
+        .sheet(isPresented: $showQueue) { NavigationStack { QueueView() }.environmentObject(store) }
+    }
+}
+
+/// “正在播放”的歌名、进度、按钮和“下一首”这些信息。全屏页和 iPad 右边常驻那一栏共用
+struct NowPlayingControls: View {
+    @EnvironmentObject var store: Store
+    @State private var dragging: Double?
+
+    var body: some View {
+        let s = store.state
         let t = s?.track
         VStack(spacing: 18) {
             VStack(spacing: 6) {

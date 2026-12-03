@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AlbumsView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.horizontalSizeClass) private var hSize
     @State private var filter = ""
     @State private var ready: [Track] = []
     @State private var openAlbum: Int64? = {
@@ -16,6 +17,10 @@ struct AlbumsView: View {
         return store.albums.filter { ($0.title ?? "").localizedCaseInsensitiveContains(q) || ($0.artist ?? "").localizedCaseInsensitiveContains(q) }
     }
 
+    /// “卡里有的歌”那一排封面：手机 120，iPad 这类宽屏 160
+    private var strip: CGFloat { hSize == .regular ? 160 : 120 }
+    private var cell: GridItem { .albumCell(hSize) }
+
     var body: some View {
         ScrollView {
             if !ready.isEmpty && filter.isEmpty {
@@ -27,11 +32,11 @@ struct AlbumsView: View {
                             ForEach(ready) { t in
                                 Button { Task { await store.playTrack(t.id) } } label: {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        CoverView(album: t.albumId, rev: t.cover, size: 300).frame(width: 120, height: 120)
+                                        CoverView(album: t.albumId, rev: t.cover, size: 300).frame(width: strip, height: strip)
                                         Text(t.name).font(.caption.weight(.medium)).lineLimit(1)
                                         Text(t.artist ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                     }
-                                    .frame(width: 120)
+                                    .frame(width: strip)
                                 }
                                 .buttonStyle(.plain)
                                 .contextMenu {
@@ -51,7 +56,7 @@ struct AlbumsView: View {
             } else if store.albums.isEmpty {
                 ProgressView().padding(60)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16)], spacing: 20) {
+                LazyVGrid(columns: [cell], spacing: 20) {
                     ForEach(shown) { a in
                         NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a) }.buttonStyle(.plain)
                     }
@@ -104,5 +109,13 @@ struct AlbumCell: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         .contentShape(Rectangle())
+    }
+}
+
+extension GridItem {
+    /// 专辑墙每格的宽度范围：宽屏上封面大一些，不至于一排挤十几张小图
+    static func albumCell(_ h: UserInterfaceSizeClass?) -> GridItem {
+        h == .regular ? GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 20)
+                      : GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16)
     }
 }
