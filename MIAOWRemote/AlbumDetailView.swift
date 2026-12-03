@@ -4,6 +4,7 @@ import PhotosUI
 
 struct AlbumDetailView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.horizontalSizeClass) private var hSize
     let albumId: Int64
     @State private var album: AlbumDetail?
     @State private var error: String?
@@ -77,14 +78,18 @@ struct AlbumDetailView: View {
     private func header(_ a: AlbumDetail) -> some View {
         let playingOther = store.state?.track != nil && store.state?.track?.albumId != a.id
         let first = a.tracks.first?.load
-        return VStack(spacing: 14) {
-            ZStack {
-                CoverView(album: a.id, rev: a.cover, size: 1000, corner: 8).frame(maxWidth: 360)
-                if uploading { ProgressView().scaleEffect(1.4).padding(30).background(.ultraThinMaterial, in: Circle()) }
-            }
-            .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
-            VStack(spacing: 4) {
-                Text(a.name).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+        // 宽屏（iPad、折叠屏展开）：封面在左，资料和按钮在右，像唱片店里的陈列；手机上上下排
+        let wide = hSize == .regular
+        let align: HorizontalAlignment = wide ? .leading : .center
+        let textAlign: TextAlignment = wide ? .leading : .center
+        let cover = ZStack {
+            CoverView(album: a.id, rev: a.cover, size: 1000, corner: 8)
+            if uploading { ProgressView().scaleEffect(1.4).padding(30).background(.ultraThinMaterial, in: Circle()) }
+        }
+        .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
+        let info = VStack(alignment: align, spacing: 14) {
+            VStack(alignment: align, spacing: 4) {
+                Text(a.name).font(wide ? .title.weight(.semibold) : .title3.weight(.semibold)).multilineTextAlignment(textAlign)
                 if let ar = a.artist, !ar.isEmpty {
                     Button { showArtist = true } label: { Text(ar).foregroundStyle(Theme.accent) }.buttonStyle(.borderless)
                 }
@@ -118,6 +123,20 @@ struct AlbumDetailView: View {
                 }
             }
             if let f = first { Text(waitText(f)).font(.caption).foregroundStyle(.secondary) }
+        }
+        return Group {
+            if wide {
+                HStack(alignment: .center, spacing: 28) {
+                    cover.frame(width: 260, height: 260)
+                    info.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                VStack(spacing: 14) {
+                    // 小屏（iPhone SE）上封面别占满整屏，把“播放”按钮挤到播放栏后面
+                    cover.frame(maxWidth: min(360, UIScreen.main.bounds.height * 0.36))
+                    info
+                }
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)

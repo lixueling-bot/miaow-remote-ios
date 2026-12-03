@@ -40,6 +40,7 @@ struct ArtistsView: View {
 
 struct ArtistDetailView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.horizontalSizeClass) private var hSize
     let name: String
     @State private var albums: [AlbumBrief] = []
     @State private var error: String?
@@ -47,7 +48,7 @@ struct ArtistDetailView: View {
     var body: some View {
         ScrollView {
             if let e = error, albums.isEmpty { NoteView(icon: "exclamationmark.triangle", text: e) }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16)], spacing: 20) {
+            LazyVGrid(columns: [.albumCell(hSize)], spacing: 20) {
                 ForEach(albums) { a in
                     NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a) }.buttonStyle(.plain)
                 }
