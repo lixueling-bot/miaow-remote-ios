@@ -14,11 +14,26 @@ struct MIAOWRemoteApp: App {
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
                 .onOpenURL { store.open(url: $0) }   // 系统相机扫到 miaow:// 二维码
+                .task { ShotHooks.run(store) }
         }
         .onChange(of: phase) { p in
             // 在后台不问，回到前台马上问一次
             if p == .active { store.start(); Task { await store.refreshState() } } else { store.stop() }
         }
+    }
+}
+
+/// 截图自检用的启动参数（tools/screenshots.sh），平时不起作用：
+///   -shotQR miaow://…    当作扫到这个二维码（走的是和系统相机一样的路，但不会弹“在 MIAOW 中打开？”）
+///   -shotLandscape YES   转成横屏（iPad 上看左边目录、右边常驻“正在播放”）
+enum ShotHooks {
+    @MainActor static func run(_ store: Store) {
+        let d = UserDefaults.standard
+        if d.bool(forKey: "shotLandscape"),
+           let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { _ in }
+        }
+        if let q = d.string(forKey: "shotQR"), let u = URL(string: q) { store.open(url: u) }
     }
 }
 
@@ -84,7 +99,8 @@ struct WideRootView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let panel = geo.size.width >= 1000
+            // 够宽（≥1150 点：iPad 横屏、iPad Pro 13 横屏、折叠屏展开横放）右边常驻“正在播放”
+            let panel = geo.size.width >= 1150
             HStack(spacing: 0) {
                 NavigationSplitView(columnVisibility: $columns) {
                     List(selection: Binding<Int?>(get: { tab }, set: { if let v = $0 { tab = v } })) {
@@ -106,6 +122,9 @@ struct WideRootView: View {
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
+                // 宽度 ≥1000 点时左边目录一直显示；窄一些（iPad 竖屏、分屏）收起来，点左上角按钮拉出
+                .onAppear { columns = geo.size.width >= 1000 ? .all : .automatic }
+                .onChange(of: geo.size.width) { w in columns = w >= 1000 ? .all : .automatic }
                 if panel {
                     Divider().ignoresSafeArea()
                     NowPlayingPanel().frame(width: min(400, max(320, geo.size.width * 0.28)))

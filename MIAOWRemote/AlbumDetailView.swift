@@ -132,7 +132,8 @@ struct AlbumDetailView: View {
                 }
             } else {
                 VStack(spacing: 14) {
-                    cover.frame(maxWidth: 360)
+                    // 小屏（iPhone SE）上封面别占满整屏，把“播放”按钮挤到播放栏后面
+                    cover.frame(maxWidth: min(360, UIScreen.main.bounds.height * 0.36))
                     info
                 }
             }

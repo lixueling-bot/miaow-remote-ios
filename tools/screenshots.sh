@@ -25,7 +25,7 @@ shoot() {   # 设备 名字 启动参数…
   local dev=$1 name=$2; shift 2
   xcrun simctl terminate "$dev" $BUNDLE 2>/dev/null
   xcrun simctl launch "$dev" $BUNDLE "$@" >/dev/null
-  sleep 7
+  sleep 9
   xcrun simctl io "$dev" screenshot "$OUT/$name.png" >/dev/null && echo "截图 $name"
 }
 
@@ -38,18 +38,18 @@ prep() {   # 设备 → 开机、深色、装 App
   xcrun simctl install "$dev" "$APP"
 }
 
-# 主力的两台：每个页面都截
-for kind in iPhone iPad; do
-  dev=$(pick $kind)
+# 主力的两台（普通 iPhone、11 寸 iPad）：每个页面都截
+for kind in iPhone "iPad Air 11"; do
+  dev=$(pick "$kind")
+  [ -z "$dev" ] && [ "$kind" != iPhone ] && dev=$(pick iPad)
   if [ -z "$dev" ]; then echo "没有 $kind 模拟器"; continue; fi
   echo "$kind 模拟器 $dev"
   prep "$dev"
-  k=$(echo $kind | tr 'A-Z' 'a-z')
+  k=$(echo $kind | cut -c1-4 | tr 'A-Z' 'a-z'); [ "$k" = ipho ] && k=iphone
   shoot "$dev" "${k}_1_连接页"
-  # 扫码连接走的路：系统相机扫到二维码 = 用 miaow:// 打开 App。第一个地址故意连不上，看会不会用第二个
-  xcrun simctl openurl "$dev" "miaow://connect?a=10.255.255.1:47880,127.0.0.1:8099&h=MOCK-PC"
-  sleep 6
-  xcrun simctl io "$dev" screenshot "$OUT/${k}_1b_扫码连上.png" >/dev/null && echo "截图 ${k}_1b_扫码连上"
+  # 扫码连接：-shotQR 走和系统相机扫到 miaow:// 一样的处理（不用 openurl，免得系统弹窗挡住后面每一张）。
+  # 第一个地址故意连不上，看会不会用第二个
+  shoot "$dev" "${k}_1b_扫码连上" -shotQR "miaow://connect?a=10.255.255.1:47880,127.0.0.1:8099&h=MOCK-PC"
   shoot "$dev" "${k}_2_专辑墙"   -server $SERVER -shotTab 0
   shoot "$dev" "${k}_3_专辑页"   -server $SERVER -shotTab 0 -shotAlbum 3
   shoot "$dev" "${k}_4_正在播放" -server $SERVER -shotTab 0 -shotNowPlaying YES
@@ -57,6 +57,10 @@ for kind in iPhone iPad; do
   shoot "$dev" "${k}_6_艺人"     -server $SERVER -shotTab 1
   shoot "$dev" "${k}_7_更多"     -server $SERVER -shotTab 4
   shoot "$dev" "${k}_8_识别"     -server $SERVER -shotTab 0 -shotAlbum 5 -shotIdentify YES
+  if [ "$k" = ipad ]; then   # iPad 横屏：左边目录 + 中间内容 + 右边常驻正在播放
+    shoot "$dev" "ipad_9_横屏专辑墙" -server $SERVER -shotTab 0 -shotLandscape YES
+    shoot "$dev" "ipad_9b_横屏专辑页" -server $SERVER -shotTab 0 -shotAlbum 3 -shotLandscape YES
+  fi
   xcrun simctl shutdown "$dev"
 done
 
@@ -70,6 +74,7 @@ for kind in "iPhone SE" "Pro Max" "iPad mini" "iPad Pro 13"; do
   shoot "$dev" "z_${k}_专辑墙"   -server $SERVER -shotTab 0
   shoot "$dev" "z_${k}_专辑页"   -server $SERVER -shotTab 0 -shotAlbum 3
   shoot "$dev" "z_${k}_正在播放" -server $SERVER -shotTab 0 -shotNowPlaying YES
+  case "$kind" in iPad*) shoot "$dev" "z_${k}_横屏" -server $SERVER -shotTab 0 -shotAlbum 3 -shotLandscape YES ;; esac
   xcrun simctl shutdown "$dev"
 done
 ls -la "$OUT"
