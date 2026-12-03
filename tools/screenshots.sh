@@ -25,7 +25,7 @@ shoot() {   # 设备 名字 启动参数…
   local dev=$1 name=$2; shift 2
   xcrun simctl terminate "$dev" $BUNDLE 2>/dev/null
   xcrun simctl launch "$dev" $BUNDLE "$@" >/dev/null
-  sleep 9
+  sleep "${WAIT:-9}"
   xcrun simctl io "$dev" screenshot "$OUT/$name.png" >/dev/null
   # 全黑的图（App 还停在黑色启动画面）压缩后很小：再等一会儿重截
   if [ "$(stat -f%z "$OUT/$name.png")" -lt 60000 ]; then
@@ -71,7 +71,7 @@ for kind in iPhone "iPad Air 11"; do
   shoot "$dev" "${k}_5_卡带库"   -server $SERVER -shotTab 3
   shoot "$dev" "${k}_6_艺人"     -server $SERVER -shotTab 1
   shoot "$dev" "${k}_7_更多"     -server $SERVER -shotTab 4
-  shoot "$dev" "${k}_8_识别"     -server $SERVER -shotTab 0 -shotAlbum 5 -shotIdentify YES
+  WAIT=15 shoot "$dev" "${k}_8_识别"     -server $SERVER -shotTab 0 -shotAlbum 5 -shotIdentify YES
   if [ "$k" = ipad ]; then   # iPad 横屏：左边目录 + 中间内容 + 右边常驻正在播放
     rotate "$dev"
     shoot "$dev" "ipad_9_横屏专辑墙" -server $SERVER -shotTab 0 -shotLandscape YES

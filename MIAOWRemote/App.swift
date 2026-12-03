@@ -115,11 +115,7 @@ struct WideRootView: View {
                     .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 260)
                 } detail: {
                     let sec = AppSection(rawValue: tab) ?? .albums
-                    if panel {
-                        NavigationStack { sec.page.routes() }.id(tab)
-                    } else {
-                        NavigationStack { sec.page.routes() }.id(tab).withPlayerBar()
-                    }
+                    NavigationStack { sec.page.routes() }.id(tab)
                 }
                 .navigationSplitViewStyle(.balanced)
                 // 宽度 ≥1000 点时左边目录一直显示；窄一些（iPad 竖屏、分屏）收起来，点左上角按钮拉出
@@ -130,7 +126,16 @@ struct WideRootView: View {
                     NowPlayingPanel().frame(width: min(400, max(320, geo.size.width * 0.28)))
                 }
             }
+            // 没有右边那一栏时，播放栏横贯整个底部（挂在分栏外面；挂在右边内容上，iPad mini 上会不显示）
+            .modifier(OptionalPlayerBar(on: !panel))
         }
+    }
+}
+
+struct OptionalPlayerBar: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.withPlayerBar() } else { content }
     }
 }
 
