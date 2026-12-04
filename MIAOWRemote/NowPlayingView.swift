@@ -11,7 +11,7 @@ struct MiniPlayer: View {
         let t = s?.track ?? s?.pending
         VStack(spacing: 0) {
             if let e = store.linkError {
-                Text(e).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                Text(e).font(.caption).foregroundStyle(Theme.warn).lineLimit(2)
                     .frame(maxWidth: .infinity).padding(.vertical, 4).background(Color.black.opacity(0.6))
             }
             TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
@@ -100,7 +100,7 @@ struct NowPlayingView: View {
         VStack(spacing: 18) {
             VStack(spacing: 6) {
                 Text(t?.name ?? (s?.pending != nil ? "正在写卡…" : "没有在放")).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
-                Text(t?.artist ?? "").font(.body).foregroundStyle(Theme.accent).multilineTextAlignment(.center)
+                Text(t?.artist ?? "").font(.body).foregroundStyle(Theme.accentText).multilineTextAlignment(.center)
                 Text(t?.album ?? "").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let f = t?.formatText, !f.isEmpty { Text(f).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.top, 2) }
             }
@@ -147,7 +147,7 @@ struct NowPlayingView: View {
                 if s?.output == "cart" {
                     Label("卡带库", systemImage: "sdcard").foregroundStyle(.secondary)
                 } else if s?.output == "cart_offline" {
-                    Label("卡带库没连上", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("卡带库没连上", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warn)
                 }
             }
             .font(.footnote)

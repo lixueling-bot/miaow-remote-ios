@@ -137,7 +137,7 @@ struct CandidateCard: View {
                     Text(c.title ?? "").font(.headline)
                     Text([c.artist, c.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
                     HStack(spacing: 8) {
-                        if let s = c.score { Text("得分 \(s)").font(.caption.bold()).foregroundStyle(s >= 80 ? Theme.ready : s >= 50 ? Theme.accent : .secondary) }
+                        if let s = c.score { Text("得分 \(s)").font(.caption.bold()).foregroundStyle(s >= 80 ? Theme.ready : s >= 50 ? Theme.warn : .secondary) }
                         Text("\(c.tracks?.count ?? 0) 首 / 你的 \(ours.count) 首").font(.caption).foregroundStyle(.secondary)
                     }
                     if let r = c.reason, !r.isEmpty { Text(r).font(.caption).foregroundStyle(.secondary) }
@@ -178,7 +178,7 @@ struct CandidateCard: View {
     private func side(_ i: Int, _ title: String?, _ ms: Int64?, warn: Bool) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(title.map { "\(i + 1). \($0)" } ?? "—").lineLimit(2)
-            Text(ms.map { timeText(Double($0) / 1000) } ?? "").monospacedDigit().foregroundStyle(warn ? Color.orange : Color.secondary)
+            Text(ms.map { timeText(Double($0) / 1000) } ?? "").monospacedDigit().foregroundStyle(warn ? Theme.warn : Color.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
