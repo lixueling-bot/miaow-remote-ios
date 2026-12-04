@@ -36,7 +36,7 @@ struct ConnectView: View {
                         .onSubmit { go() }
                         .padding(12)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-                    if let e = error { Text(e).font(.footnote).foregroundStyle(.red) }
+                    if let e = error { Text(e).font(.footnote).foregroundStyle(Theme.error) }
                 }
                 .frame(maxWidth: 420)
 

@@ -86,7 +86,7 @@ struct AlbumDetailView: View {
             VStack(spacing: 4) {
                 Text(a.name).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                 if let ar = a.artist, !ar.isEmpty {
-                    Button { showArtist = true } label: { Text(ar).foregroundStyle(Theme.accent) }.buttonStyle(.borderless)
+                    Button { showArtist = true } label: { Text(ar).foregroundStyle(Theme.accentText) }.buttonStyle(.borderless)
                 }
                 Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary)
@@ -201,7 +201,7 @@ struct TrackLine: View {
             .font(.callout.monospacedDigit())
             .frame(width: 34, alignment: .trailing)
             VStack(alignment: .leading, spacing: 3) {
-                Text(track.name).lineLimit(2).foregroundStyle(playing ? Theme.accent : .primary)
+                Text(track.name).lineLimit(2).foregroundStyle(playing ? Theme.accentText : .primary)
                 if let l = track.load { LoadBadge(load: l) }
             }
             Spacer(minLength: 4)
@@ -277,7 +277,7 @@ struct EditAlbumView: View {
                 } footer: {
                     Text("留空就用自动的（灰字）。只改播放器里的资料，音乐文件不动。")
                 }
-                if let e = error { Section { Text(e).foregroundStyle(.red) } }
+                if let e = error { Section { Text(e).foregroundStyle(Theme.error) } }
             }
             .navigationTitle("编辑资料")
             .navigationBarTitleDisplayMode(.inline)
