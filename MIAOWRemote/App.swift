@@ -37,10 +37,20 @@ enum ShotHooks {
     }
 }
 
+/// MIAOW 统一色板（2026-12-04 定，和 Windows / Mac 播放器同一套）。
+/// 唯一来源：miaow_player 仓库 brand/colors.json；这里只抄值，别另写近似色。
 enum Theme {
-    static let accent = Color(red: 0.86, green: 0.66, blue: 0.40)     // 暖金，像表头指针
+    static func hex(_ v: UInt32) -> Color {
+        Color(.sRGB, red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255, opacity: 1)
+    }
+    static let accent = hex(0x7C6CF0)      // 喵紫：logo 底色，按钮、进度条、选中
+    static let accentText = hex(0x988BF3)  // 深底上的紫色文字（同色相提亮，读得清）
+    static let ok = hex(0x3FB27F)          // 就绪 / 成功 / 在卡里
+    static let warn = hex(0xE0B43A)        // 注意 / 待处理 / 连不上
+    static let error = hex(0xD9534F)       // 出错
+    static let busy = accent               // 进行中（写卡等）
+    static let ready = ok
     static let card = Color(white: 0.11)
-    static let ready = Color(red: 0.45, green: 0.78, blue: 0.52)
 }
 
 /// 五个大板块：手机上是底部标签栏，iPad / 折叠屏展开时是左边一栏目录

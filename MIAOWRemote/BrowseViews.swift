@@ -188,7 +188,7 @@ struct SlotRow: View {
                 HStack(spacing: 8) {
                     Text(stateText).foregroundStyle(stateColor)
                     if let p = slot.routedTo, p == "A" || p == "B" { Text("接 \(p) 口") }
-                    if slot.current == true { Text("正在放").foregroundStyle(Theme.accent) }
+                    if slot.current == true { Text("正在放").foregroundStyle(Theme.accentText) }
                     if slot.protected == true { Image(systemName: "lock.fill") }
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -216,8 +216,9 @@ struct SlotRow: View {
     }
 
     private var stateColor: Color {
-        if slot.writingPct != nil || slot.erasingS != nil { return Theme.accent }
-        return slot.state?.uppercased() == "READY" ? Theme.ready : .secondary
+        if slot.writingPct != nil { return Theme.busy }      // 写卡中：紫（和电脑上卡位卡片一样）
+        if slot.erasingS != nil { return Theme.warn }        // 擦卡中：黄
+        return slot.state?.uppercased() == "READY" ? Theme.ok : .secondary
     }
 }
 
