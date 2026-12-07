@@ -13,7 +13,8 @@ on:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 45
+    # 截图那步平时就要 29–39 分钟（4 种机型横竖屏），45 分钟太紧，GitHub 的 Mac 机器一忙就超时被取消
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
