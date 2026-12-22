@@ -11,6 +11,15 @@ on:
   push:
     paths-ignore: ['preview/**', 'docs/**', '**.md']
   workflow_dispatch:
+    inputs:
+      testflight:
+        description: 签名并传到 TestFlight（不管哪个分支）
+        type: boolean
+        default: false
+      store:
+        description: 截商店截图，连同 fastlane/metadata 的文字填到 App Store Connect（只填草稿，不提交审核）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,13 +82,14 @@ jobs:
 
   shots:
     needs: build
+    if: ${{ inputs.store || !inputs.testflight }}
     runs-on: ${{ matrix.kind == 'check' && 'macos-26' || 'macos-26-intel' }}
     # check 那组平时就要 29–39 分钟（多种机型横竖屏）
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        kind: [check, iphone, ipad]
+        kind: ${{ fromJSON(inputs.store && '["iphone","ipad"]' || '["check","iphone","ipad"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -145,11 +155,47 @@ jobs:
           git commit -m "截图预览（第 ${{ github.run_number }} 次云端编译）" || exit 0
           git push
 
+  # 手动运行时选了 store 才跑：把文字和截图填进 App Store Connect 的草稿，提交审核在网页上按
+  store:
+    needs: shots
+    if: inputs.store
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FASTLANE_SKIP_UPDATE_CHECK: '1'
+      FASTLANE_OPT_OUT_USAGE: '1'
+      LC_ALL: en_US.UTF-8
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shots-*
+          path: shots
+          merge-multiple: true
+      - name: 按苹果的语言代码放好截图
+        run: |
+          for pair in en:en-US zh-Hans:zh-Hans zh-Hant:zh-Hant; do
+            src=${pair%%:*}; dst=fastlane/screenshots/${pair##*:}; mkdir -p "$dst"
+            for kind in iphone ipad; do
+              for f in shots/$src/$kind/*.png; do cp "$f" "$dst/${kind}_$(basename "$f")"; done
+            done
+            test "$(ls "$dst" | wc -l)" = 12
+          done
+      - run: sudo gem install fastlane -v 2.243.0 --no-document
+      # 密钥只给这一步
+      - name: 填到 App Store Connect
+        run: fastlane store
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+
   testflight:
     needs: build
-    if: github.ref == 'refs/heads/main'
-    runs-on: macos-26
-    timeout-minutes: 45
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.testflight
+    runs-on: macos-26-intel
+    timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}

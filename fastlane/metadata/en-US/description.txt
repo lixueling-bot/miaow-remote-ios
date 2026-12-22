@@ -1,4 +1,4 @@
-MIAOW Remote turns your iPhone or iPad into a remote control for the MIAOW music player on your Windows PC or Mac.
+MIAOW turns your iPhone or iPad into a remote control for the MIAOW music player on your Windows PC or Mac.
 
 WHAT YOU NEED
 The free MIAOW player running on a computer at home, with your phone on the same Wi-Fi. Download it from https://github.com/lixueling-bot/miaow-player/releases

@@ -1,8 +1,8 @@
-# MIAOW Remote Help
+# MIAOW for iPhone and iPad: Help
 
 [中文](#使用帮助)
 
-MIAOW Remote controls the MIAOW music player on your computer. You need the player running on a Windows PC or a Mac: [download it here](https://github.com/lixueling-bot/miaow-player/releases).
+MIAOW for iPhone and iPad controls the MIAOW music player on your computer. You need the player running on a Windows PC or a Mac: [download it here](https://github.com/lixueling-bot/miaow-player/releases).
 
 **No player yet?** Tap “No player? Try the demo” on the first screen. The demo uses a made-up library and plays no sound.
 
@@ -29,7 +29,7 @@ MIAOW Remote controls the MIAOW music player on your computer. You need the play
 
 # 使用帮助
 
-MIAOW 遥控用来遥控电脑上的 MIAOW 音乐播放器。电脑上要先装好播放器，Windows 和 Mac 都有：[在这里下载](https://github.com/lixueling-bot/miaow-player/releases)。
+iPhone 和 iPad 上的 MIAOW 用来遥控电脑上的 MIAOW 音乐播放器。电脑上要先装好播放器，Windows 和 Mac 都有：[在这里下载](https://github.com/lixueling-bot/miaow-player/releases)。
 
 **还没有播放器？** 在第一个页面点“没有播放器？先看看演示”。演示用的是编好的曲库，不会出声。
 

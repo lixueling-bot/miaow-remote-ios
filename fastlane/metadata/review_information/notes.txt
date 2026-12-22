@@ -1,4 +1,4 @@
-MIAOW Remote is a companion app for the MIAOW music player, a free desktop app for Windows and macOS (https://github.com/lixueling-bot/miaow-player/releases).
+MIAOW is a companion app for the MIAOW music player, a free desktop app for Windows and macOS (https://github.com/lixueling-bot/miaow-player/releases).
 
 HOW TO REVIEW WITHOUT THE PLAYER
 1. Open the app and tap "No player? Try the demo" on the first screen.

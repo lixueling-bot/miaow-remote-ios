@@ -1,8 +1,8 @@
-# MIAOW Remote Privacy Policy
+# MIAOW for iPhone and iPad: Privacy Policy
 
 Effective December 22, 2026 · [中文](#隐私政策)
 
-MIAOW Remote is a remote control for the MIAOW music player running on your own computer.
+MIAOW for iPhone and iPad is a remote control for the MIAOW music player running on your own computer.
 
 - **We collect no data.** The app has no accounts, no ads, no analytics and no crash reporting. The developer receives nothing from it.
 - **Where the app connects.** It talks only to the MIAOW player on your local network. It does not contact any server run by the developer or by anyone else. In demo mode it makes no network connections at all.
@@ -23,7 +23,7 @@ Questions: [open an issue](https://github.com/lixueling-bot/miaow-remote-ios/iss
 
 2026 年 12 月 22 日起生效
 
-MIAOW 遥控用来遥控你自己电脑上的 MIAOW 音乐播放器。
+iPhone 和 iPad 上的 MIAOW 用来遥控你自己电脑上的 MIAOW 音乐播放器。
 
 - **不收集任何数据。** 没有账号、广告、统计，也不上报崩溃信息。开发者收不到任何东西。
 - **App 连到哪里。** 只和你局域网里的 MIAOW 播放器通信，不连开发者或其他人的服务器。演示模式完全不联网。

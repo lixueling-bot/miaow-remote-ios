@@ -1,4 +1,4 @@
-MIAOW 遥控让 iPhone 和 iPad 变成 MIAOW 音乐播放器（Windows / Mac）的遥控器。
+MIAOW 让 iPhone 和 iPad 变成 MIAOW 音乐播放器（Windows / Mac）的遥控器。
 
 需要准备
 家里电脑上运行免费的 MIAOW 播放器，手机和电脑连同一个 Wi-Fi。下载地址：https://github.com/lixueling-bot/miaow-player/releases
