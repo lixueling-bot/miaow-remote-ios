@@ -135,6 +135,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency: preview-${{ github.ref }}   # 两次编译同时截完时一个一个提交
     steps:
       - uses: actions/checkout@v4
         with:

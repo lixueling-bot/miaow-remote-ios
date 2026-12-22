@@ -30,14 +30,18 @@ shoot() {   # 语言 地区 名字 启动参数…
   mkdir -p "$dir"; f="$dir/$name.png"
   xcrun simctl terminate "$DEV" $BUNDLE 2>/dev/null
   xcrun simctl launch "$DEV" $BUNDLE -AppleLanguages "($lang)" -AppleLocale "$loc" -shotNoBanner YES "$@" >/dev/null
-  sleep "${WAIT:-9}"
+  sleep "${WAIT:-25}"   # Intel 的云端机器慢，9 秒时有的页面还在转圈
   xcrun simctl io "$DEV" screenshot "$f" >/dev/null
   if [ "$(stat -f%z "$f")" -lt 90000 ]; then sleep 8; xcrun simctl io "$DEV" screenshot "$f" >/dev/null; echo "（$lang $name 像是黑屏，重截了）"; fi
   echo "$lang $name $(sips -g pixelWidth -g pixelHeight "$f" | awk '/pixel/{printf "%s ", $2}')"
 }
 
-WAIT=20 shoot en en_US warmup -server $DEMO     # 模拟器刚开机时慢，第一张不要
+WAIT=40 shoot en en_US warmup -server $DEMO     # 模拟器刚开机时慢，第一张不要
 rm -f "$OUT/en/$KIND/warmup.png"
+# 连接页要列出一台播放器：像真播放器一样用 Bonjour 广播自己
+dns-sd -R "MIAOW (Living Room)" _miaow._tcp local 47880 a=192.168.1.20:47880 h="Living Room" api=1 >/dev/null 2>&1 &
+ADV=$!
+trap 'kill $ADV 2>/dev/null' EXIT
 for l in "en en_US" "zh-Hans zh_CN" "zh-Hant zh_TW"; do
   shoot $l 1_albums      -server $DEMO -shotTab 0
   shoot $l 2_now_playing -server $DEMO -shotTab 0 -shotNowPlaying YES
