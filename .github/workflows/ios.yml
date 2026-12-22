@@ -130,8 +130,8 @@ jobs:
     needs: build
     if: ${{ inputs.store || !inputs.testflight }}
     runs-on: macos-26-intel
-    # check 那组平时就要 29–39 分钟（多种机型横竖屏）
-    timeout-minutes: 75
+    # check 那组在 Intel 机器上要一个多小时（多种机型横竖屏）
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -150,7 +150,7 @@ jobs:
             # 像真播放器一样用 Bonjour 广播自己，连接页截图里应该列出 MOCK-PC
             dns-sd -R "MIAOW 播放器 (MOCK-PC)" _miaow._tcp local 8099 a=127.0.0.1:8099 h=MOCK-PC api=1 > dnssd.log 2>&1 &
             sleep 2
-            WAIT=25 bash tools/screenshots.sh MIAOW.app shots   # Intel 的机器慢，等久一点
+            WAIT=15 bash tools/screenshots.sh MIAOW.app shots   # Intel 的机器慢，等久一点
           else
             bash tools/store_shots.sh MIAOW.app shots "${{ matrix.kind }}"
           fi
