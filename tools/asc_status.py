@@ -40,7 +40,8 @@ for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
           "人数:", len(testers), [t["attributes"].get("state") for t in testers], "版本:", [x["attributes"]["version"] for x in builds])
 
     # 只印邮箱 @ 后面的部分，看邀请发到哪种邮箱；和后台用户是不是同一个人
-    users = {(u["attributes"].get("username") or "").lower(): u["attributes"].get("roles") for u in get("users", limit=100)["data"]}
+    accounts = get("users", limit=100)["data"]
+    users = {(u["attributes"].get("username") or "").lower(): u["attributes"].get("roles") for u in accounts}
     for t in testers:
         mail = (t["attributes"].get("email") or "").lower()
         print("测试组 成员邮箱 @" + mail.split("@")[-1], "后台用户:", users.get(mail), "邀请方式:", t["attributes"].get("inviteType"))
@@ -48,6 +49,14 @@ for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
     # --add-domain me.com：把后台用户里邮箱是这个域名的人加进内部测试组（邮箱不写进公开仓库和日志）
     if "--add-domain" in sys.argv and a["isInternalGroup"]:
         want = "@" + sys.argv[sys.argv.index("--add-domain") + 1]
+        # 苹果只让这几种职能参加内部测试；都不是的话改成其中权限最小的“营销”
+        for u in accounts:
+            if (u["attributes"].get("username") or "").lower().endswith(want) and not set(u["attributes"].get("roles") or []) & {
+                    "ACCOUNT_HOLDER", "ADMIN", "APP_MANAGER", "DEVELOPER", "MARKETING"}:
+                r = requests.patch("https://api.appstoreconnect.apple.com/v1/users/" + u["id"], timeout=30,
+                                   headers={"Authorization": "Bearer " + token},
+                                   json={"data": {"type": "users", "id": u["id"], "attributes": {"roles": ["MARKETING"]}}})
+                print("测试组 职能改成营销", want, r.status_code, "" if r.ok else [(e.get("code"), e.get("detail")) for e in r.json().get("errors", [])])
         have = {(t["attributes"].get("email") or "").lower() for t in testers}
         for mail in users:
             if not mail.endswith(want) or mail in have:
@@ -70,3 +79,18 @@ for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
 for v in get(f"apps/{app['id']}/appStoreVersions", limit=5)["data"]:
     a = v["attributes"]
     print("商店版本", a["versionString"], a.get("appVersionState") or a.get("appStoreState"))
+
+# --try-names "A|B"：英文商店名按顺序试，第一个苹果肯收的就用（草稿，随时能改）
+if "--try-names" in sys.argv:
+    H = {"Authorization": "Bearer " + token}
+    for i in get(f"apps/{app['id']}/appInfos")["data"]:
+        for l in get(f"appInfos/{i['id']}/appInfoLocalizations")["data"]:
+            print("App: 商店名", l["attributes"]["locale"], l["attributes"]["name"])
+            if l["attributes"]["locale"] != "en-US":
+                continue
+            for name in sys.argv[sys.argv.index("--try-names") + 1].split("|"):
+                r = requests.patch("https://api.appstoreconnect.apple.com/v1/appInfoLocalizations/" + l["id"], timeout=30, headers=H,
+                                   json={"data": {"type": "appInfoLocalizations", "id": l["id"], "attributes": {"name": name}}})
+                print("App: 试英文名", name, r.status_code, "" if r.ok else [e.get("detail") for e in r.json().get("errors", [])])
+                if r.ok:
+                    break
