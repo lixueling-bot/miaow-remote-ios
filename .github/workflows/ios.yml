@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
       shots_run:
-        description: （和 store 一起选）不重新截图，用这次运行（填 run id）截好的
+        description: （和 store 一起选）不重新截图，用这次运行（填 run id）截好的；不选 store 时只更新 preview/
         type: string
         default: ''
 
@@ -109,7 +109,7 @@ jobs:
   shots:
     needs: build
     if: ${{ inputs.store || !inputs.testflight }}
-    runs-on: ${{ matrix.kind == 'check' && 'macos-26' || 'macos-26-intel' }}
+    runs-on: macos-26-intel
     # check 那组平时就要 29–39 分钟（多种机型横竖屏）
     timeout-minutes: 75
     strategy:
@@ -130,14 +130,14 @@ jobs:
             # 像真播放器一样用 Bonjour 广播自己，连接页截图里应该列出 MOCK-PC
             dns-sd -R "MIAOW 播放器 (MOCK-PC)" _miaow._tcp local 8099 a=127.0.0.1:8099 h=MOCK-PC api=1 > dnssd.log 2>&1 &
             sleep 2
-            bash tools/screenshots.sh MIAOW.app shots
+            WAIT=25 bash tools/screenshots.sh MIAOW.app shots   # Intel 的机器慢，等久一点
           else
             bash tools/store_shots.sh MIAOW.app shots "${{ matrix.kind }}"
           fi
       - name: 缩小一份预览
         if: always()
         run: |
-          mkdir -p "preview/${{ matrix.kind }}"
+          rm -rf preview; mkdir -p "preview/${{ matrix.kind }}"   # 仓库里带着上一次的，不能混进来
           find shots -name '*.png' | while read -r f; do
             n=$(echo "${f#shots/}" | tr '/' '_'); sips -Z 1000 -s format jpeg -s formatOptions 70 "$f" --out "preview/${{ matrix.kind }}/${n%.png}.jpg" >/dev/null
           done
@@ -157,10 +157,11 @@ jobs:
   # 开发分支：把缩小的截图提交回这个分支的 preview/，改界面时直接在仓库里看。合并前删掉，不进 main
   preview:
     needs: shots
-    if: always() && startsWith(github.ref, 'refs/heads/claude/') && needs.shots.result != 'skipped'
+    if: always() && startsWith(github.ref, 'refs/heads/claude/') && (needs.shots.result != 'skipped' || (inputs.shots_run && !inputs.store))
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     concurrency: preview-${{ github.ref }}   # 两次编译同时截完时一个一个提交
     steps:
       - uses: actions/checkout@v4
@@ -170,12 +171,14 @@ jobs:
         with:
           pattern: preview-*
           path: new-preview
-          merge-multiple: true
+          run-id: ${{ inputs.shots_run || github.run_id }}
+          github-token: ${{ github.token }}
       # 只换这次真截到的那几组；一张都没有（截图机器没排上）就不动
       - run: |
           if [ -z "$(ls -A new-preview 2>/dev/null)" ]; then echo "这次没有截图"; exit 0; fi
           mkdir -p preview
-          for d in new-preview/*/; do k=$(basename "$d"); rm -rf "preview/$k"; mv "$d" "preview/$k"; done
+          for d in new-preview/preview-*/; do k=$(basename "$d"); k=${k#preview-}; rm -rf "preview/$k"; mv "$d/$k" "preview/$k"; done
+          rm -rf new-preview
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A preview
