@@ -34,7 +34,7 @@ enum Discovery {
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let info = try? API.decoder.decode(ServerInfo.self, from: data),
               info.api != nil else { return nil }
-        return FoundPlayer(url: base, name: info.name ?? "MIAOW 播放器", host: info.host ?? base.host ?? "")
+        return FoundPlayer(url: base, name: info.name ?? "MIAOW", host: info.host ?? base.host ?? "")
     }
 
     /// 听局域网里的 Bonjour 广播（播放器自己报地址），听 seconds 秒。每找到一台就回调一次

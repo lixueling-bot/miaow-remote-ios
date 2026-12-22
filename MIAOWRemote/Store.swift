@@ -35,10 +35,14 @@ final class Store: ObservableObject {
     }
 
     var connected: Bool { api != nil && info != nil }
+    var isDemo: Bool { api?.isDemo == true }
+
+    /// 演示模式：连到手机里自带的假播放器（DemoPlayer.swift）。“更多”页里退出
+    func startDemo() { Task { try? await connect(API.demoURL.absoluteString) } }
 
     /// 连接页：先问 /v1/info，通了才记下来
     func connect(_ text: String) async throws {
-        guard let u = API.normalize(text) else { throw APIError(message: "地址不对，例如 192.168.1.124:47880") }
+        guard let u = API.normalize(text) else { throw APIError(message: L("地址不对，例如 192.168.1.124:47880")) }
         let a = API(base: u)
         let i: ServerInfo
         do { i = try await a.get("/v1/info", timeout: 6) } catch let e as APIError where e.unreachable {
@@ -69,7 +73,7 @@ final class Store: ObservableObject {
         Task {
             do {
                 try await connect(link: link)
-                say("已连到 " + (info?.host ?? link.host ?? "播放器"))
+                say(L("已连到 \(info?.host ?? link.host ?? "MIAOW")"))
             } catch {
                 say(error.localizedDescription)
             }
@@ -129,6 +133,7 @@ final class Store: ObservableObject {
 
     /// 记下这台播放器的全部地址和电脑名
     private func remember(_ i: ServerInfo, base: URL) {
+        if isDemo { return }     // 演示的“电脑名”别拿去找真播放器
         let port = base.port ?? API.defaultPort
         var list = (i.urls ?? []).compactMap { API.normalize($0)?.absoluteString }
         if let h = i.host, !h.isEmpty, let u = API.normalize("\(h.lowercased()).local:\(port)") { list.append(u.absoluteString) }
@@ -148,7 +153,7 @@ final class Store: ObservableObject {
         relocating = true
         lastRelocate = Date()
         defer { relocating = false }
-        linkError = "连不上 \(cur.host ?? "播放器")，正在 Wi-Fi 里找它…"
+        linkError = L("连不上 \(cur.host ?? "MIAOW")，正在 Wi-Fi 里找它…")
         // 原地址刚好又通了就不换
         if await Discovery.probe(cur) != nil { fails = 0; linkError = nil; return }
         for s in alternates {
@@ -165,8 +170,8 @@ final class Store: ObservableObject {
             await switchTo(f)
         } else {
             lostNote = found.isEmpty
-                ? "Wi-Fi 里没找到播放器：在电脑上打开 MIAOW → 连接手机，照提示点一下"
-                : "原来那台播放器没找到；更多 → 换一台播放器，可以从找到的里面选"
+                ? L("Wi-Fi 里没找到播放器：在电脑上打开 MIAOW → 连接手机，照提示点一下")
+                : L("原来那台播放器没找到；更多 → 换一台播放器，可以从找到的里面选")
             linkError = lostNote
         }
     }
@@ -182,7 +187,7 @@ final class Store: ObservableObject {
         fails = 0
         linkError = nil
         lostNote = nil
-        say("播放器换了地址，已连到 \(f.url.host ?? "")")
+        say(L("播放器换了地址，已连到 \(f.url.host ?? "")"))
         await refreshState()
     }
 
@@ -235,7 +240,7 @@ final class Store: ObservableObject {
         do {
             let r: ControlResult = try await api.post(path, body)
             if let s = r.state { apply(s) }
-            if r.result == "queued_next" { say("正放着别的歌：已排成下一首，放完接上") }
+            if r.result == "queued_next" { say(L("正放着别的歌：已排成下一首，放完接上")) }
         } catch {
             say(error.localizedDescription)
         }
@@ -251,7 +256,7 @@ final class Store: ObservableObject {
     func setRepeat(_ mode: String) async { await control("/v1/repeat", ["mode": mode]) }
     func queueAlbum(_ id: Int64, on: Bool) async {
         await control("/v1/queue_album", ["album": id, "on": on])
-        say(on ? "现在这首放完，接着放这张" : "取消了接着放")
+        say(on ? L("现在这首放完，接着放这张") : L("取消了接着放"))
     }
 
     /// 进专辑页时告诉播放器：没在放歌的话，它会先把头两首写进卡

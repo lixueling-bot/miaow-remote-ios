@@ -3,13 +3,14 @@
 name: MIAOWRemote
 options:
   bundleIdPrefix: com.miaow
+  developmentLanguage: en      # 系统语言三种都不是时显示英文；中文原文在 zh-Hans.lproj
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.5.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
 targets:
@@ -38,13 +39,12 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIUserInterfaceStyle: Dark
-        # iOS 14 起连局域网里的设备要先问用户
-        NSLocalNetworkUsageDescription: 要连接家里 Wi-Fi 上的 MIAOW 播放器（那台电脑）来点歌和管理曲库。
+        # iOS 14 起连局域网里的设备要先问用户。权限说明的三种语言在各 .lproj/InfoPlist.strings，这里是兜底的英文
+        NSLocalNetworkUsageDescription: MIAOW connects to the MIAOW player on a computer on your Wi-Fi, so you can pick music and manage your library.
         # 播放器用 Bonjour 广播自己（_miaow._tcp），iOS 14 起要在这里列出才让听
         NSBonjourServices:
           - _miaow._tcp
-        NSPhotoLibraryUsageDescription: 从相册里选一张图换专辑封面。
-        NSCameraUsageDescription: 扫电脑上播放器设置页里的二维码，直接连上播放器。
+        NSCameraUsageDescription: The camera scans the QR code shown by the MIAOW player on your computer to connect to it.
         # 系统相机扫到 miaow://connect?... 的二维码时，提示“在 MIAOW 中打开”
         CFBundleURLTypes:
           - CFBundleURLName: com.miaow.remote.connect

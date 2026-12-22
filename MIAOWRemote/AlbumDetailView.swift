@@ -66,7 +66,7 @@ struct AlbumDetailView: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(a.tracks.count) 首 · \(timeText(a.durationS))" + (a.quality.map { " · " + $0 } ?? ""))
+                    Text(L("\(a.tracks.count) 首 · \(timeText(a.durationS))") + (a.quality.map { " · " + $0 } ?? ""))
                     if let n = a.notes, !n.isEmpty { Text(n) }
                 }
             }
@@ -144,11 +144,11 @@ struct AlbumDetailView: View {
 
     private func waitText(_ l: LoadInfo) -> String {
         switch l.state ?? "" {
-        case "ready": return "第一首已经在卡里，点了马上放"
-        case "writing": return "第一首正在写卡 \(l.pct ?? 0)%"
+        case "ready": return L("第一首已经在卡里，点了马上放")
+        case "writing": return L("第一首正在写卡 \(l.pct ?? 0)%")
         default:
             guard let w = l.waitS else { return "" }
-            return "现在点，第一首大约 \(Int(w)) 秒后出声" + (l.needErase == true ? "（含等擦卡）" : "")
+            return L("现在点，第一首大约 \(Int(w)) 秒后出声") + (l.needErase == true ? L("（含等擦卡）") : "")
         }
     }
 
@@ -157,7 +157,7 @@ struct AlbumDetailView: View {
             Button { showEdit = true } label: { Label("编辑资料", systemImage: "pencil") }
             PhotosPicker(selection: $photo, matching: .images) { Label("换封面（从相册选）", systemImage: "photo") }
             if a.coverSource == "user" {
-                Button { Task { await post("/v1/album/cover_reset", "恢复了原来的封面") } } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+                Button { Task { await post("/v1/album/cover_reset", L("恢复了原来的封面")) } } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
             }
             Divider()
             Button { showIdentify = true } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
@@ -184,7 +184,7 @@ struct AlbumDetailView: View {
         guard let api = store.api else { return }
         do {
             let _: OkResult = try await api.post("/v1/identify/run", ["id": albumId])
-            store.say("正在重新识别，好了专辑墙会自己更新")
+            store.say(L("正在重新识别，好了专辑墙会自己更新"))
         } catch { store.say(error.localizedDescription) }
     }
 
@@ -195,12 +195,12 @@ struct AlbumDetailView: View {
         guard let api = store.api else { return }
         do {
             guard let data = try await item.loadTransferable(type: Data.self), let img = UIImage(data: data) else {
-                store.say("读不出这张图"); return
+                store.say(L("读不出这张图")); return
             }
-            guard let jpg = img.scaledJPEG(maxSide: 2400) else { store.say("这张图转不成 JPEG"); return }
+            guard let jpg = img.scaledJPEG(maxSide: 2400) else { store.say(L("这张图转不成 JPEG")); return }
             let r = try await api.uploadCover(album: albumId, jpeg: jpg)
             if let a = r.album { album = a }
-            store.say("封面换好了")
+            store.say(L("封面换好了"))
         } catch { store.say(error.localizedDescription) }
     }
 }
@@ -250,7 +250,7 @@ struct LoadBadge: View {
             }
         default:
             if let w = load.waitS, w > 0 {
-                Text("点了约 \(Int(w)) 秒出声" + (load.needErase == true ? "（等擦卡）" : "")).font(.caption2).foregroundStyle(.secondary)
+                Text(L("点了约 \(Int(w)) 秒出声") + (load.needErase == true ? L("（等擦卡）") : "")).font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -289,7 +289,7 @@ struct EditAlbumView: View {
             Form {
                 Section {
                     field("专辑名", $title, album.edit?.title)
-                    field("艺人", $artist, album.edit?.artist)
+                    field("艺人名", $artist, album.edit?.artist)
                     field("年份", $year, album.edit?.year).keyboardType(.numberPad)
                     field("出版社", $label, album.edit?.label)
                     field("流派", $genre, album.edit?.genre)
@@ -316,7 +316,7 @@ struct EditAlbumView: View {
         }
     }
 
-    private func field(_ name: String, _ text: Binding<String>, _ f: EditField?) -> some View {
+    private func field(_ name: LocalizedStringKey, _ text: Binding<String>, _ f: EditField?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(name).font(.caption).foregroundStyle(.secondary)
             TextField(f?.auto ?? "", text: text)
@@ -330,7 +330,7 @@ struct EditAlbumView: View {
         do {
             let r: AlbumResult = try await api.post("/v1/album/edit", ["id": album.id, "title": title, "artist": artist, "year": year, "label": label, "genre": genre])
             if let a = r.album { saved(a) }
-            store.say("资料改好了")
+            store.say(L("资料改好了"))
             dismiss()
         } catch { self.error = error.localizedDescription }
     }

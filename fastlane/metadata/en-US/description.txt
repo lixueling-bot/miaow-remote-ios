@@ -1,0 +1,29 @@
+MIAOW turns your iPhone or iPad into a remote control for the MIAOW music player on your Windows PC or Mac.
+
+WHAT YOU NEED
+The free MIAOW player running on a computer at home, with your phone on the same Wi-Fi. Download it from https://github.com/lixueling-bot/miaow-player/releases
+No player yet? Tap "Try the demo" on the first screen to explore the whole app with a sample library.
+
+BROWSE AND PLAY
+• Your whole library as a wall of album covers, sorted by title, artist, year or date added
+• Play an album or a single track, or line up an album to play next
+• Play, pause, skip and repeat, with the current track always in view
+• Search artists, albums and tracks
+
+CARTRIDGE LIBRARY
+• If you use the MIAOW cartridge hardware, see what is on each cartridge and which tracks start right away
+• Watch writing progress for the next track
+
+KEEP YOUR LIBRARY TIDY
+• Edit album details and replace covers with a picture from Photos
+• Compare possible matches track by track when an album was not recognized
+
+EASY TO CONNECT
+• Finds the player on your Wi-Fi automatically, or scan the QR code on the computer
+• Finds it again if the computer's address changes
+
+ON IPAD
+• In landscape, the album wall and Now Playing sit side by side
+
+PRIVATE
+No account, no ads, no analytics. The app talks only to the player on your own network.

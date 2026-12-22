@@ -1,0 +1,50 @@
+# 把商店资料（fastlane/metadata）和截图（fastlane/screenshots）传到 App Store Connect。
+# 只填草稿，不提交审核。云端 ios.yml 的 store 那步会跑：fastlane store
+default_platform(:ios)
+
+BUNDLE = 'com.miaow.remote'
+
+platform :ios do
+  lane :store do
+    app_store_connect_api_key(
+      key_id: ENV.fetch('ASC_KEY_ID'),
+      issuer_id: ENV.fetch('ASC_ISSUER_ID'),
+      key_content: ENV.fetch('ASC_KEY_P8')
+    )
+    version = File.read('../project.yml')[/MARKETING_VERSION: "([^"]+)"/, 1]
+    # 先给每种语言建好名字：deliver 加语言时会拿主要语言的名字“MIAOW”去占，英文里这个名字已经被别的 App 用了
+    app = Spaceship::ConnectAPI::App.find(BUNDLE)
+    info = app.fetch_edit_app_info
+    have = info.get_app_info_localizations.map(&:locale)
+    Dir['metadata/*/name.txt'].each do |f|
+      locale = f.split('/')[1]
+      next if have.include?(locale)
+      name = File.read(f).strip
+      UI.message("新建语言 #{locale}：#{name}")
+      info.create_app_info_localization(attributes: { locale: locale, name: name })
+    end
+    deliver(
+      app_identifier: BUNDLE,
+      app_version: version,
+      platform: 'ios',
+      metadata_path: './fastlane/metadata',
+      screenshots_path: './fastlane/screenshots',
+      overwrite_screenshots: true,
+      skip_binary_upload: true,
+      submit_for_review: false,
+      automatic_release: false,
+      run_precheck_before_submit: false,
+      force: true
+    )
+    # 给审核员的说明：苹果要求先有联系人（姓名、电话、邮箱），那些在网页上填，不放进公开仓库
+    detail = app.get_edit_app_store_version.fetch_app_store_review_detail
+    if detail && detail.contact_first_name.to_s != ''
+      detail.update(attributes: { notes: File.read('review_notes.txt'), demo_account_required: false })
+      UI.success('审核说明已更新')
+    else
+      UI.important('还没填审核联系人，审核说明先不传')
+    end
+    # 没有翻译的国家显示主要语言：全球上架用英文
+    app.update(attributes: { primary_locale: 'en-US' }) unless app.primary_locale == 'en-US'
+  end
+end

@@ -80,6 +80,9 @@ for kind in iPhone "iPad Air 11"; do
   xcrun simctl shutdown "$dev"
 done
 
+# Xcode 26 的机器上没有现成的 iPhone SE，建一台
+xcrun simctl list devices available | grep -q "iPhone SE" || xcrun simctl create "iPhone SE (3rd generation)" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation || true
+
 # 其他尺寸：最小的 iPhone、最大的 iPhone、最小和最大的 iPad，只看最容易出问题的三页
 for kind in "iPhone SE" "Pro Max" "iPad mini" "iPad Pro 13"; do
   dev=$(pick "$kind")

@@ -57,7 +57,7 @@ enum Theme {
 enum AppSection: Int, CaseIterable, Identifiable {
     case albums, artists, search, cards, more
     var id: Int { rawValue }
-    var title: String { ["专辑", "艺人", "搜索", "卡带库", "更多"][rawValue] }
+    var title: String { [L("专辑"), L("艺人"), L("搜索"), L("卡带库"), L("更多")][rawValue] }
     var icon: String { ["square.grid.2x2", "music.mic", "magnifyingglass", "sdcard", "ellipsis.circle"][rawValue] }
 
     @ViewBuilder var page: some View {
