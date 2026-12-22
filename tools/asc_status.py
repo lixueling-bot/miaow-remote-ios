@@ -44,6 +44,19 @@ for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
     for t in testers:
         mail = (t["attributes"].get("email") or "").lower()
         print("测试组 成员邮箱 @" + mail.split("@")[-1], "后台用户:", users.get(mail), "邀请方式:", t["attributes"].get("inviteType"))
+    print("测试组 后台用户:", [("@" + m.split("@")[-1], r) for m, r in users.items()])
+    # --add-domain me.com：把后台用户里邮箱是这个域名的人加进内部测试组（邮箱不写进公开仓库和日志）
+    if "--add-domain" in sys.argv and a["isInternalGroup"]:
+        want = "@" + sys.argv[sys.argv.index("--add-domain") + 1]
+        have = {(t["attributes"].get("email") or "").lower() for t in testers}
+        for mail in users:
+            if not mail.endswith(want) or mail in have:
+                continue
+            r = requests.post("https://api.appstoreconnect.apple.com/v1/betaTesters", timeout=30,
+                              headers={"Authorization": "Bearer " + token},
+                              json={"data": {"type": "betaTesters", "attributes": {"email": mail},
+                                             "relationships": {"betaGroups": {"data": [{"type": "betaGroups", "id": g["id"]}]}}}})
+            print("测试组 加入", want, r.status_code, "" if r.ok else [(e.get("code"), e.get("title")) for e in r.json().get("errors", [])])
     if "--reinvite" in sys.argv and a["isInternalGroup"]:
         for t in testers:
             if t["attributes"].get("state") in ("INVITED", "NOT_INVITED"):
