@@ -79,6 +79,14 @@ for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
 for v in get(f"apps/{app['id']}/appStoreVersions", limit=5)["data"]:
     a = v["attributes"]
     print("商店版本", a["versionString"], a.get("appVersionState") or a.get("appStoreState"))
+    build = get(f"appStoreVersions/{v['id']}/build").get("data")
+    print("商店版本 选的构建:", build and build["attributes"]["version"])
+    for l in get(f"appStoreVersions/{v['id']}/appStoreVersionLocalizations")["data"]:
+        n = {}
+        for st in get(f"appStoreVersionLocalizations/{l['id']}/appScreenshotSets")["data"]:
+            shots = get(f"appScreenshotSets/{st['id']}/appScreenshots")["data"]
+            n[st["attributes"]["screenshotDisplayType"]] = [f"{x['attributes']['fileName'].split('.')[0]}:{(x['attributes'].get('assetDeliveryState') or {}).get('state')}" for x in shots]
+        print("商店版本", l["attributes"]["locale"], "介绍", len(l["attributes"].get("description") or ""), "字，截图", n)
 
 # --try-names "A|B"：英文商店名按顺序试，第一个苹果肯收的就用（草稿，随时能改）
 if "--try-names" in sys.argv:
