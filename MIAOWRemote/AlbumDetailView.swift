@@ -150,7 +150,7 @@ struct AlbumDetailView: View {
             case .compact:
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .center, spacing: 12) { cover.frame(width: side, height: side); info }
-                    buttons(a).frame(maxWidth: .infinity)
+                    VStack(spacing: 10) { playButton(a, fill: true); queueButton(a, fill: true) }
                     wait
                 }
             }
