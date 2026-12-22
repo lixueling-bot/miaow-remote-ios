@@ -4,7 +4,6 @@ import PhotosUI
 
 struct AlbumDetailView: View {
     @EnvironmentObject var store: Store
-    @Environment(\.horizontalSizeClass) private var hSize
     let albumId: Int64
     @State private var album: AlbumDetail?
     @State private var error: String?
@@ -48,10 +47,32 @@ struct AlbumDetailView: View {
         }
     }
 
+    /// 窄的时候封面和曲目表一起滚；横着、展开时分两栏：左边封面和按钮不动，右边曲目表自己滚
     private func content(_ a: AlbumDetail) -> some View {
+        GeometryReader { geo in
+            let p = Panes(geo)
+            p.layout {
+                if p.axis == .horizontal {
+                    ScrollView {
+                        header(a, row: false, cover: min(p.first - 56, geo.size.height * 0.58))
+                            .padding(.horizontal, 20)
+                            .frame(minHeight: geo.size.height)
+                    }
+                    .firstPane(p)
+                }
+                tracks(a, header: p.axis == .horizontal ? nil : geo.size)
+            }
+        }
+    }
+
+    private func tracks(_ a: AlbumDetail, header size: CGSize?) -> some View {
         List {
-            Section {
-                header(a).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            if let size {
+                let row = size.width >= 560
+                Section {
+                    header(a, row: row, cover: row ? 240 : min(360, size.width - 96, size.height * 0.42))
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
             }
             Section {
                 ForEach(Array(a.tracks.enumerated()), id: \.element.id) { i, t in
@@ -75,11 +96,10 @@ struct AlbumDetailView: View {
         .refreshable { await load() }
     }
 
-    private func header(_ a: AlbumDetail) -> some View {
+    /// row：封面在左、资料和按钮在右；不然上下排、居中
+    private func header(_ a: AlbumDetail, row wide: Bool, cover side: CGFloat) -> some View {
         let playingOther = store.state?.track != nil && store.state?.track?.albumId != a.id
         let first = a.tracks.first?.load
-        // 宽屏（iPad、折叠屏展开）：封面在左，资料和按钮在右，像唱片店里的陈列；手机上上下排
-        let wide = hSize == .regular
         let align: HorizontalAlignment = wide ? .leading : .center
         let textAlign: TextAlignment = wide ? .leading : .center
         let cover = ZStack {
@@ -127,13 +147,12 @@ struct AlbumDetailView: View {
         return Group {
             if wide {
                 HStack(alignment: .center, spacing: 28) {
-                    cover.frame(width: 260, height: 260)
+                    cover.frame(width: side, height: side)
                     info.frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
                 VStack(spacing: 14) {
-                    // 小屏（iPhone SE）上封面别占满整屏，把“播放”按钮挤到播放栏后面
-                    cover.frame(maxWidth: min(360, UIScreen.main.bounds.height * 0.36))
+                    cover.frame(width: max(side, 120), height: max(side, 120))
                     info
                 }
             }

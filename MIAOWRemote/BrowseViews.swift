@@ -118,7 +118,7 @@ struct SearchView: View {
             }
         }
         .navigationTitle("搜索")
-        .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .always), prompt: "艺人、专辑、曲目")
+        .searchable(text: $q, prompt: "艺人、专辑、曲目")
         .task(id: q) {
             let s = q.trimmingCharacters(in: .whitespaces)
             if s.isEmpty { page = nil; error = nil; return }

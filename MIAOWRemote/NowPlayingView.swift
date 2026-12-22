@@ -9,97 +9,89 @@ struct MiniPlayer: View {
     var body: some View {
         let s = store.state
         let t = s?.track ?? s?.pending
-        VStack(spacing: 0) {
-            if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") {
-                Text("演示模式 · 不会出声").font(.caption2).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).padding(.vertical, 3)
+        HStack(spacing: 12) {
+            CoverView(album: t?.albumId, rev: t?.cover, size: 120, corner: 5).frame(width: 34, height: 34)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(t?.name ?? L("没有在放")).font(.subheadline.weight(.medium)).lineLimit(1)
+                Text(store.linkError ?? subtitle(s)).font(.caption)
+                    .foregroundStyle(store.linkError == nil ? Color.secondary : Theme.warn).lineLimit(1)
             }
-            if let e = store.linkError {
-                Text(e).font(.caption).foregroundStyle(Theme.warn).lineLimit(2)
-                    .frame(maxWidth: .infinity).padding(.vertical, 4).background(Color.black.opacity(0.6))
+            Spacer(minLength: 4)
+            if s?.preparing == true { ProgressView() }
+            Button { Task { await store.toggle() } } label: {
+                Image(systemName: s?.playing == true ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36)
             }
-            TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-                let d = s?.durationS ?? 0
-                ProgressView(value: d > 0 ? min(store.position(at: ctx.date) / d, 1) : 0)
-                    .progressViewStyle(.linear).tint(Theme.accent).scaleEffect(x: 1, y: 0.6)
+            .accessibilityLabel(s?.playing == true ? "暂停" : "播放")
+            Button { Task { await store.next() } } label: {
+                Image(systemName: "forward.fill").font(.body).frame(width: 36, height: 36)
             }
-            HStack(spacing: 12) {
-                CoverView(album: t?.albumId, rev: t?.cover, size: 120, corner: 4).frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(t?.name ?? L("没有在放")).font(.subheadline.weight(.medium)).lineLimit(1)
-                    Text(subtitle(s)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if s?.preparing == true { ProgressView().padding(.trailing, 4) }
-                Button { Task { await store.toggle() } } label: {
-                    Image(systemName: s?.playing == true ? "pause.fill" : "play.fill").font(.title2).frame(width: 40, height: 40)
-                }
-                Button { Task { await store.next() } } label: {
-                    Image(systemName: "forward.fill").font(.title3).frame(width: 36, height: 40)
-                }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: open)
+            .accessibilityLabel("下一首")
         }
-        .background(.bar)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
     }
 
     private func subtitle(_ s: PlayerState?) -> String {
-        guard let s = s else { return store.linkError == nil ? L("正在连接…") : L("连不上") }
+        guard let s = s else { return L("正在连接…") }
         if s.preparing == true, let p = s.pending { return L("正在写卡：\(p.name)") }
+        if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") { return L("演示模式 · 不会出声") }
         if let n = s.nextText, !n.isEmpty { return n }
         return [s.track?.artist, s.track?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
+/// 全屏“正在播放”：竖着上下排；横着、展开时封面在左、按钮在右；
+/// 像笔记本那样半折放桌上时，封面在上半屏、按钮在下半屏，都让开折痕
 struct NowPlayingView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     @State private var showQueue = false
 
     var body: some View {
-        let s = store.state
-        let t = s?.track
+        let t = store.state?.track ?? store.state?.pending
         NavigationStack {
             GeometryReader { geo in
-                let wide = geo.size.width > geo.size.height && geo.size.width > 600
-                ScrollView {
-                    Group {
-                        if wide {
-                            HStack(alignment: .center, spacing: 36) {
-                                CoverView(album: t?.albumId, rev: t?.cover, size: 1000, corner: 10).frame(maxWidth: max(min(geo.size.height - 80, 520), 200))
-                                NowPlayingControls().frame(maxWidth: 460)
-                            }
-                        } else {
-                            VStack(spacing: 24) {
-                                CoverView(album: t?.albumId, rev: t?.cover, size: 1000, corner: 10)
-                                    .frame(maxWidth: min(520, max(geo.size.height * 0.45, 200)))
-                                    .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
-                                NowPlayingControls().frame(maxWidth: 520)
-                            }
+                let p = Self.panes(geo)
+                p.layout {
+                    CoverView(album: t?.albumId, rev: t?.cover, size: 1000, corner: 12)
+                        .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
+                        .frame(maxWidth: 560, maxHeight: 560)
+                        .padding(.horizontal, 24).padding(.vertical, 12)
+                        .firstPane(p)
+                    GeometryReader { half in
+                        ScrollView {
+                            NowPlayingControls()
+                                .frame(maxWidth: 480)
+                                .padding(.horizontal, 24).padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, minHeight: half.size.height)
                         }
                     }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, minHeight: geo.size.height)
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "chevron.down") }
+                    Button { dismiss() } label: { Label("收起", systemImage: "chevron.down") }
                 }
-                ToolbarItem(placement: .principal) { MiaowLogo(width: 54).foregroundStyle(.secondary) }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showQueue = true } label: { Image(systemName: "list.bullet") }
+                    Button { showQueue = true } label: { Label("队列", systemImage: "list.bullet") }
                 }
             }
             .sheet(isPresented: $showQueue) { NavigationStack { QueueView() }.environmentObject(store) }
         }
     }
+
+    /// 不分左右时也是上下两块：封面最多占一半高，按钮不用滚就看得到
+    private static func panes(_ geo: GeometryProxy) -> Panes {
+        var p = Panes(geo, share: 0.48, stackOnFold: true)
+        if p.axis == nil { p.axis = .vertical; p.first = min(geo.size.width, geo.size.height * 0.5) }
+        return p
+    }
 }
 
-/// iPad 横屏、折叠屏展开这类很宽的屏幕：右边常驻一栏“正在播放”，不用再点开全屏页
+/// 很宽的 iPad 横屏：右边常驻一栏“正在播放”，不用再点开全屏页
 struct NowPlayingPanel: View {
     @EnvironmentObject var store: Store
     @State private var showQueue = false

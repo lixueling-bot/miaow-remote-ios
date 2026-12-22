@@ -10,6 +10,8 @@
 "有 %lld 个识别候选待确认" = "Matches to review: %lld";
 "没认出来，手动找" = "Not identified. Search manually";
 "还没识别" = "Not identified yet";
+"暂停" = "Pause";
+"收起" = "Close";
 "播放" = "Play";
 "已排好" = "Queued";
 "接着放这张" = "Play next";
@@ -168,7 +170,6 @@
 "（无标题）" = "(Untitled)";
 "演示模式 · 不会出声" = "Demo mode · no sound";
 "没有在放" = "Nothing playing";
-"连不上" = "Not connected";
 "正在写卡：%@" = "Writing: %@";
 "正在播放" = "Now playing";
 "队列" = "Queue";

@@ -1,0 +1,45 @@
+// 排版只看“这一块地方有多大、折痕在哪”，不看是什么机型、横着还是竖着：
+// iPhone Duo 合上 / 展开 / 半折、分屏、iPad 拖窗口，走的都是同一套规则。
+import SwiftUI
+
+/// 一块地方怎么分成两半。axis = nil 是不分
+struct Panes {
+    var axis: Axis?
+    var first: CGFloat = 0      // 前一半（左 / 上）多大
+    var gap: CGFloat = 0        // 中间空多少：半折时让开折痕
+
+    /// share：左边占几成。stackOnFold：像笔记本那样半折（折痕横着）时要不要上下分开
+    init(_ geo: GeometryProxy, share: CGFloat = 0.42, stackOnFold: Bool = false) {
+        let size = geo.size
+        if let f = Panes.fold(geo) {
+            if f.height > f.width, f.minX > 200, size.width - f.maxX > 200 {
+                axis = .horizontal; first = f.minX; gap = f.width; return
+            }
+            if stackOnFold, f.width > f.height, f.minY > 160, size.height - f.maxY > 160 {
+                axis = .vertical; first = f.minY; gap = f.height; return
+            }
+        }
+        if size.width >= 560, size.width > size.height {
+            axis = .horizontal; first = (size.width * share).rounded()
+        }
+    }
+
+    /// 横排和竖排之间换的时候，里面的页面还是原来那个（滚到哪、打了什么字都在）
+    var layout: AnyLayout {
+        axis == .horizontal ? AnyLayout(HStackLayout(spacing: gap)) : AnyLayout(VStackLayout(spacing: gap))
+    }
+
+    /// 半折时屏幕中间那道弯。摊平、合上、别的机型都没有
+    private static func fold(_ geo: GeometryProxy) -> CGRect? {
+        if #available(iOS 27.1, *) { return geo.reservedRegions(kind: .division).first?.frame }
+        return nil
+    }
+}
+
+extension View {
+    /// 放在 Panes 前一半里
+    func firstPane(_ p: Panes) -> some View {
+        frame(width: p.axis == .horizontal ? p.first : nil, height: p.axis == .vertical ? p.first : nil)
+            .frame(maxWidth: p.axis == .horizontal ? nil : .infinity)
+    }
+}

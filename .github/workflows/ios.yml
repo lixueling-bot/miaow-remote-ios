@@ -1,10 +1,10 @@
 # 云端编译：每次推上来就在 GitHub 的 Mac 机器上
 #   1. build：查翻译齐不齐，用 XcodeGen 生成工程，编译给模拟器；再编一个没签名的 .ipa（Sideloadly / AltStore 用）
-#   2. shots：模拟器截图。check = 连假播放器（mock/mock_server.py），多种机型看排版；
+#   2. shots：模拟器截图。duo = iPhone Duo 合上 / 展开；check = 连假播放器（mock/mock_server.py），多种机型看排版；
 #      iphone / ipad = App Store 要传的截图（演示模式，三种语言）
 #   3. testflight：仓库 Secrets 里放了开发者账号的 API 密钥时，签名并传到 TestFlight（main 分支才传；没放密钥就跳过）
 # 截图和 .ipa 在这次运行页面最下面的 Artifacts 里。怎么放密钥见 开发者账号和TestFlight.md。
-# 苹果从 2026-04-28 起只收 Xcode 26（iOS 26 SDK）以上编出来的包，所以要用 macos-26（macos-15 默认还是 Xcode 16）。
+# 用 xcode-27 这台：只有 iOS 27.1 SDK 编的包在 iPhone Duo 上才铺满全屏、按钮进侧边栏。
 name: iOS
 
 on:
@@ -56,6 +56,11 @@ on:
 permissions:
   contents: read
 
+# 开发分支连着推几次时只留最新那次编译
+concurrency:
+  group: ios-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && 'dev' || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   status:
     if: inputs.status
@@ -92,8 +97,8 @@ jobs:
 
   build:
     if: ${{ !inputs.status && !inputs.shots_run }}
-    # Intel 的机器：苹果芯片那批（macos-26）紧张时会排 15 分钟队然后被取消。编出来的包一样，两种芯片都有
-    runs-on: macos-26-intel
+    # 要 Xcode 27.1 以上：旧 SDK 编的包在 iPhone Duo 上进兼容模式（按旧手机比例缩放、留边）
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -105,7 +110,7 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
-          xcodebuild -version
+          xcodebuild -version; xcodebuild -showsdks | grep -i iphone
 
       - name: 编译（模拟器）
         run: |
@@ -149,13 +154,13 @@ jobs:
   shots:
     needs: build
     if: ${{ inputs.store || !inputs.testflight }}
-    runs-on: macos-26-intel
-    # check 那组在 Intel 机器上要一个多小时（多种机型横竖屏）
+    runs-on: xcode-27
+    # check 那组最久（多种机型横竖屏）
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        kind: ${{ fromJSON(inputs.store && '["iphone","ipad"]' || '["check","iphone","ipad"]') }}
+        kind: ${{ fromJSON(inputs.store && '["iphone","ipad"]' || '["duo","check","iphone","ipad"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -170,7 +175,9 @@ jobs:
             # 像真播放器一样用 Bonjour 广播自己，连接页截图里应该列出 MOCK-PC
             dns-sd -R "MIAOW 播放器 (MOCK-PC)" _miaow._tcp local 8099 a=127.0.0.1:8099 h=MOCK-PC api=1 > dnssd.log 2>&1 &
             sleep 2
-            WAIT=15 bash tools/screenshots.sh MIAOW.app shots   # Intel 的机器慢，等久一点
+            bash tools/screenshots.sh MIAOW.app shots
+          elif [ "${{ matrix.kind }}" = duo ]; then
+            bash tools/duo_shots.sh MIAOW.app shots
           else
             bash tools/store_shots.sh MIAOW.app shots "${{ matrix.kind }}"
           fi
@@ -269,7 +276,7 @@ jobs:
   testflight:
     needs: build
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.testflight
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
