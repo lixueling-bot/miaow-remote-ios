@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""查 App Store Connect 上的情况：各版本处理状态、测试组。只读；不打印任何人的姓名和邮箱（仓库是公开的）。
+"""查 App Store Connect 上的情况：各版本处理状态、测试组。默认只读；--reinvite 给还没接受的内部测试员重发邀请。不打印任何人的姓名和邮箱（仓库是公开的）。
 要 ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8 三个环境变量，和 pip install pyjwt cryptography requests。"""
 import os
+import sys
 import time
 
 import jwt
@@ -37,6 +38,16 @@ for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
     builds = get(f"betaGroups/{g['id']}/builds", limit=20)["data"]
     print("测试组", a["name"], "内部" if a["isInternalGroup"] else "外部", "自动分发:", a.get("hasAccessToAllBuilds"),
           "人数:", len(testers), [t["attributes"].get("state") for t in testers], "版本:", [x["attributes"]["version"] for x in builds])
+
+    if "--reinvite" in sys.argv and a["isInternalGroup"]:
+        for t in testers:
+            if t["attributes"].get("state") in ("INVITED", "NOT_INVITED"):
+                r = requests.post("https://api.appstoreconnect.apple.com/v1/betaTesterInvitations", timeout=30,
+                                  headers={"Authorization": "Bearer " + token},
+                                  json={"data": {"type": "betaTesterInvitations", "relationships": {
+                                      "app": {"data": {"type": "apps", "id": app["id"]}},
+                                      "betaTester": {"data": {"type": "betaTesters", "id": t["id"]}}}}})
+                print("测试组 重发邀请:", r.status_code, "" if r.ok else [(e.get("code"), e.get("detail")) for e in r.json().get("errors", [])])
 
 for v in get(f"apps/{app['id']}/appStoreVersions", limit=5)["data"]:
     a = v["attributes"]

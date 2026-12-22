@@ -20,6 +20,10 @@ on:
         description: 只查 App Store Connect 上的状态，不编译
         type: boolean
         default: false
+      reinvite:
+        description: （和 status 一起选）给还没接受的内部测试员重发 TestFlight 邀请
+        type: boolean
+        default: false
       store:
         description: 截商店截图，连同 fastlane/metadata 的文字填到 App Store Connect（只填草稿，不提交审核）
         type: boolean
@@ -36,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install -q pyjwt cryptography requests
-      - run: python3 tools/asc_status.py
+      - run: python3 tools/asc_status.py ${{ inputs.reinvite && '--reinvite' || '' }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
