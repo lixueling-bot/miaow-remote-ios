@@ -54,9 +54,11 @@ struct AlbumDetailView: View {
             p.layout {
                 if p.axis == .horizontal {
                     ScrollView {
-                        header(a, row: false, cover: min(p.first - 56, geo.size.height * 0.58))
+                        // 矮的时候（手机横着）封面让小一点，“播放”按钮不滚就要看得到
+                        let low = geo.size.height < 520
+                        header(a, row: false, cover: min(p.first - 56, geo.size.height * (low ? 0.36 : 0.55)))
                             .padding(.horizontal, 20)
-                            .frame(minHeight: geo.size.height)
+                            .frame(minHeight: low ? nil : geo.size.height)
                     }
                     .firstPane(p)
                 }

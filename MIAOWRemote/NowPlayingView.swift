@@ -5,6 +5,10 @@ import SwiftUI
 struct MiniPlayer: View {
     @EnvironmentObject var store: Store
     var open: () -> Void
+    @State private var width: CGFloat = 400
+
+    /// 地方窄（iPhone Duo 合着竖拿时）：只留播放键，把位置让给歌名
+    private var narrow: Bool { width < 330 }
 
     var body: some View {
         let s = store.state
@@ -22,13 +26,16 @@ struct MiniPlayer: View {
                 Image(systemName: s?.playing == true ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36)
             }
             .accessibilityLabel(s?.playing == true ? "暂停" : "播放")
-            Button { Task { await store.next() } } label: {
-                Image(systemName: "forward.fill").font(.body).frame(width: 36, height: 36)
+            if !narrow {
+                Button { Task { await store.next() } } label: {
+                    Image(systemName: "forward.fill").font(.body).frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("下一首")
             }
-            .accessibilityLabel("下一首")
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, narrow ? 10 : 14)
+        .background { GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 } } }
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
     }
@@ -86,7 +93,7 @@ struct NowPlayingView: View {
     /// 不分左右时也是上下两块：封面最多占一半高，按钮不用滚就看得到
     private static func panes(_ geo: GeometryProxy) -> Panes {
         var p = Panes(geo, share: 0.48, stackOnFold: true)
-        if p.axis == nil { p.axis = .vertical; p.first = min(geo.size.width, geo.size.height * 0.5) }
+        if p.axis == nil { p.axis = .vertical; p.first = min(geo.size.width, geo.size.height * 0.5, max(180, geo.size.height - 420)) }
         return p
     }
 }

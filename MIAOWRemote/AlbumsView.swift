@@ -47,6 +47,7 @@ struct AlbumsView: View {
                         }
                         .padding(.horizontal)
                     }
+                    .clearOfSideBar()
                 }
                 .padding(.vertical, 8)
             }

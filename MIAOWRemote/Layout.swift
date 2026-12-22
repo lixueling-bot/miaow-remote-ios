@@ -36,7 +36,22 @@ struct Panes {
     }
 }
 
+/// iPhone Duo 合上、展开横放时，系统把标签栏和按钮竖着摆在侧边。横着滚的一排别钻到它底下去
+struct ClearOfSideBar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) { Clip(content: content) } else { content }
+    }
+    @available(iOS 27.1, *)
+    private struct Clip<C: View>: View {
+        @Environment(\.toolbarVerticalEdge) private var edge
+        let content: C
+        var body: some View { content.clipShape(Rectangle().inset(by: edge == nil ? -2000 : 0)) }
+    }
+}
+
 extension View {
+    func clearOfSideBar() -> some View { modifier(ClearOfSideBar()) }
+
     /// 放在 Panes 前一半里
     func firstPane(_ p: Panes) -> some View {
         frame(width: p.axis == .horizontal ? p.first : nil, height: p.axis == .vertical ? p.first : nil)
