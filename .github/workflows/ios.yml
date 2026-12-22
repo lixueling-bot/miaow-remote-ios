@@ -16,6 +16,10 @@ on:
         description: 签名并传到 TestFlight（不管哪个分支）
         type: boolean
         default: false
+      archive:
+        description: xcode-27 机器排不上时用：填草稿发布的标签名，里面是在 Mac 上编好的 MIAOW.xcarchive.zip，云端只签名和上传
+        type: string
+        default: ''
       status:
         description: 只查 App Store Connect 上的状态，不编译
         type: boolean
@@ -96,7 +100,7 @@ jobs:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
 
   build:
-    if: ${{ !inputs.status && !inputs.shots_run }}
+    if: ${{ !inputs.status && !inputs.shots_run && !inputs.testflight && !inputs.archive }}
     # 要 Xcode 27.1 以上：旧 SDK 编的包在 iPhone Duo 上进兼容模式（按旧手机比例缩放、留边）
     runs-on: xcode-27
     timeout-minutes: 45
@@ -273,9 +277,10 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
 
+  # 手动传时不先跑 build：这里归档本来就要整个编一遍，少排一次队
   testflight:
     needs: build
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.testflight
+    if: ${{ !cancelled() && (inputs.testflight || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.result == 'success')) }}
     runs-on: xcode-27
     timeout-minutes: 60
     env:
@@ -341,3 +346,41 @@ jobs:
           name: testflight-logs
           path: build/*.log
           if-no-files-found: ignore
+
+  # Mac 上用 Xcode 27 归好档（不签名）放进草稿发布，这里只签名、上传，普通的 macos-26 机器就行
+  upload_archive:
+    if: ${{ inputs.archive != '' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write      # 读草稿发布要这个权限
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.archive }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取归档
+        run: |
+          mkdir -p build "$RUNNER_TEMP/asc"
+          gh release download "$TAG" -p MIAOW.xcarchive.zip -D build
+          shasum -a 256 build/MIAOW.xcarchive.zip
+          ditto -x -k build/MIAOW.xcarchive.zip build
+          P=build/MIAOW.xcarchive/Products/Applications/MIAOW.app/Info.plist
+          for k in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion DTSDKName DTXcode; do echo "$k $(/usr/libexec/PlistBuddy -c "Print $k" "$P")"; done
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          sed -i '' "s/TEAM_ID/$APPLE_TEAM_ID/" tools/ExportOptions.plist
+      - name: 签名并传到 TestFlight
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive -archivePath build/MIAOW.xcarchive \
+            -exportOptionsPlist tools/ExportOptions.plist -exportPath build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: 删掉密钥文件
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc"
