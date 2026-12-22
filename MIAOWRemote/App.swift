@@ -94,6 +94,7 @@ struct MainView: View {
     @State private var paths = Array(repeating: NavigationPath(), count: AppSection.allCases.count)
     @State private var showNowPlaying = UserDefaults.standard.bool(forKey: "shotNowPlaying")
     @State private var width: CGFloat = 0
+    @State private var height: CGFloat = 800
 
     /// 很宽的 iPad 横屏：右边常驻一栏“正在播放”，就不用播放栏了
     private var panel: Bool { width >= 1150 }
@@ -106,7 +107,12 @@ struct MainView: View {
                 NowPlayingPanel().frame(width: min(400, max(320, width * 0.28)))
             }
         }
+        .environment(\.windowHeight, height)
         .background { GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 } } }
+        .background {
+            GeometryReader { g in Color.clear.onAppear { height = g.size.height }.onChange(of: g.size.height) { height = $0 } }
+                .ignoresSafeArea()
+        }
         .fullScreenCover(isPresented: $showNowPlaying) { NowPlayingView().environmentObject(store) }
     }
 
@@ -214,7 +220,8 @@ struct CoverView: View {
         ZStack {
             RoundedRectangle(cornerRadius: corner).fill(Color(white: 0.16))
             if let img = image {
-                Image(uiImage: img).resizable().scaledToFill()
+                // 放在 overlay 里：不是正方形的封面只会被裁掉边，不会把外框撑大
+                Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() }
             } else {
                 MiaowMark().stroke(Color(white: 0.3), lineWidth: 2).padding(18).aspectRatio(100.0 / 28.0, contentMode: .fit)
             }

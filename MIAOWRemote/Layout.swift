@@ -37,6 +37,17 @@ struct Panes {
     }
 }
 
+/// 整个窗口有多高（连顶上底下的栏都算）。
+/// 页面自己量到的高度，在推进来的头一刻还没扣掉导航栏和播放栏，扣掉以后会突然变矮；
+/// 凡是跟着高度定大小的东西（专辑封面）都用这个，进页面时才不会跳一下。
+private struct WindowHeightKey: EnvironmentKey { static let defaultValue: CGFloat = 800 }
+extension EnvironmentValues {
+    var windowHeight: CGFloat {
+        get { self[WindowHeightKey.self] }
+        set { self[WindowHeightKey.self] = newValue }
+    }
+}
+
 /// iPhone Duo 合上、展开横放时，系统把标签栏和按钮竖着摆在侧边。横着滚的一排到它跟前就淡出，别钻到底下去
 struct ClearOfSideBar: ViewModifier {
     func body(content: Content) -> some View {

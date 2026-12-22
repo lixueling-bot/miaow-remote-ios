@@ -4,6 +4,7 @@ import PhotosUI
 
 struct AlbumDetailView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.windowHeight) private var windowHeight
     let albumId: Int64
     @State private var album: AlbumDetail?
     @State private var error: String?
@@ -50,15 +51,15 @@ struct AlbumDetailView: View {
     /// 窄的时候封面和曲目表一起滚；横着、展开时分两栏：左边封面和按钮不动，右边曲目表自己滚
     private func content(_ a: AlbumDetail) -> some View {
         GeometryReader { geo in
-            let h = geo.size.height
-            let low = h < 440       // 手机横着：换紧凑的排法，“播放”按钮不滚就要看得到
+            // 封面大小看整个窗口多高，不看这一页量到的高度（见 windowHeight）
+            let low = windowHeight < 520       // 手机横着：换紧凑的排法，“播放”按钮不滚就要看得到
             let p = Panes(geo, share: low ? 0.46 : 0.42)
             p.layout {
                 if p.axis == .horizontal {
                     ScrollView {
-                        header(a, low ? .compact : .stack, cover: low ? 76 : min(p.first - 56, h * 0.55, h - 290))
+                        header(a, low ? .compact : .stack, cover: low ? 76 : min(p.first - 56, windowHeight * 0.34))
                             .padding(.horizontal, low ? 12 : 20)
-                            .frame(minHeight: low ? nil : h)
+                            .frame(minHeight: low ? nil : geo.size.height)
                     }
                     .firstPane(p)
                 }
@@ -73,7 +74,7 @@ struct AlbumDetailView: View {
                 let row = size.width >= 560
                 Section {
                     // 左右各让 16：这一行会被系统裁成大圆角，贴边的话封面的角会缺一块
-                    header(a, row ? .row : .stack, cover: row ? 240 : min(360, size.width - 96, size.height * 0.42))
+                    header(a, row ? .row : .stack, cover: row ? 240 : min(360, size.width - 96, windowHeight * 0.34))
                         .padding(.horizontal, row ? 16 : 0)
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
