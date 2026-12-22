@@ -2,7 +2,8 @@
 """TestFlight 外部测试：把朋友加进外部测试组，把最新构建送去苹果的测试版审核。可以重复跑。
 仓库、输入和日志都是公开的，所以邮箱先加密再传进来：
   asc_beta.py key          印出加密用的公钥
-  asc_beta.py <密文>       解开邮箱，加进测试组。密文用 seal() 做：python3 -c 'import asc_beta; ...'
+  asc_beta.py team:<密文>  请进后台当“营销”（只看得到这个 App），对方接受后再跑一次就加进内部测试组，不用等审核
+  asc_beta.py <密文>       解开邮箱，加进外部测试组。密文用 seal() 做：python3 -c 'import asc_beta; ...'
 联系人从商店版本的审核联系人抄过来，不打印。
 要 ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8 三个环境变量，和 pip install pyjwt cryptography requests。"""
 import base64
@@ -51,7 +52,8 @@ def main(arg):
     if arg == "key":
         print("测试员: 公钥", base64.urlsafe_b64encode(private.public_key().public_bytes(*POINT)).decode())
         return
-    mail = unseal(private, arg)
+    team = arg.startswith("team:")
+    mail = unseal(private, arg.removeprefix("team:"))
     print("::add-mask::" + mail)   # 万一哪里印出来，日志里也显示成 ***
     now = int(time.time())
     head = {"Authorization": "Bearer " + jwt.encode(
@@ -71,6 +73,23 @@ def main(arg):
         return {"data": {"type": kind, "id": ident}}
 
     app = call("GET", "apps", **{"filter[bundleId]": BUNDLE})["data"][0]["id"]
+    if team:
+        mine = [u for u in call("GET", "users", limit=200)["data"] if (u["attributes"].get("username") or "").lower() == mail.lower()]
+        waiting = [i for i in call("GET", "userInvitations", limit=200)["data"] if (i["attributes"].get("email") or "").lower() == mail.lower()]
+        if mine:
+            inside = [g for g in call("GET", "betaGroups", **{"filter[app]": app})["data"] if g["attributes"]["isInternalGroup"]][0]["id"]
+            call("POST", "betaTesters", {"data": {"type": "betaTesters", "attributes": {"email": mail},
+                 "relationships": {"betaGroups": {"data": [{"type": "betaGroups", "id": inside}]}}}}, "加进内部测试组")
+        elif waiting:
+            print("测试员: 后台邀请早就发了，对方还没接受，到期", waiting[0]["attributes"].get("expirationDate"))
+        else:
+            # 名字是必填的，不知道就先用邮箱前半截，对方接受时可以改
+            call("POST", "userInvitations", {"data": {"type": "userInvitations", "attributes": {
+                "email": mail, "firstName": mail.split("@")[0], "lastName": "MIAOW", "roles": ["MARKETING"],
+                "allAppsVisible": False, "provisioningAllowed": False},
+                "relationships": {"visibleApps": {"data": [{"type": "apps", "id": app}]}}}}, "请进后台当营销")
+        return
+
     builds = call("GET", "builds", **{"filter[app]": app, "filter[processingState]": "VALID", "filter[expired]": "false",
                                       "sort": "-uploadedDate", "limit": 1})["data"]
     if not builds:
