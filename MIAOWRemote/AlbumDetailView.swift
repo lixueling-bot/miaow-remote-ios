@@ -50,15 +50,15 @@ struct AlbumDetailView: View {
     /// 窄的时候封面和曲目表一起滚；横着、展开时分两栏：左边封面和按钮不动，右边曲目表自己滚
     private func content(_ a: AlbumDetail) -> some View {
         GeometryReader { geo in
-            let p = Panes(geo)
+            let h = geo.size.height
+            let low = h < 440       // 手机横着：换紧凑的排法，“播放”按钮不滚就要看得到
+            let p = Panes(geo, share: low ? 0.46 : 0.42)
             p.layout {
                 if p.axis == .horizontal {
                     ScrollView {
-                        // 矮的时候（手机横着）换紧凑的排法，“播放”按钮不滚就要看得到
-                        let low = geo.size.height < 520
-                        header(a, low ? .compact : .stack, cover: low ? 88 : min(p.first - 56, geo.size.height * 0.55))
-                            .padding(.horizontal, 20)
-                            .frame(minHeight: low ? nil : geo.size.height)
+                        header(a, low ? .compact : .stack, cover: low ? 76 : min(p.first - 56, h * 0.55, h - 290))
+                            .padding(.horizontal, low ? 12 : 20)
+                            .frame(minHeight: low ? nil : h)
                     }
                     .firstPane(p)
                 }
@@ -117,7 +117,7 @@ struct AlbumDetailView: View {
             Text(a.name).font(style == .row ? .title.weight(.semibold) : style == .stack ? .title3.weight(.semibold) : .headline)
                 .lineLimit(style == .compact ? 3 : nil).multilineTextAlignment(textAlign)
             if let ar = a.artist, !ar.isEmpty {
-                Button { showArtist = true } label: { Text(ar).foregroundStyle(Theme.accentText) }.buttonStyle(.borderless)
+                Button { showArtist = true } label: { Text(ar).font(style == .compact ? .subheadline : .body).foregroundStyle(Theme.accentText).multilineTextAlignment(textAlign) }.buttonStyle(.borderless)
             }
             Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
@@ -149,7 +149,7 @@ struct AlbumDetailView: View {
                 }
             case .compact:
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .center, spacing: 14) { cover.frame(width: side, height: side); info }
+                    HStack(alignment: .center, spacing: 12) { cover.frame(width: side, height: side); info }
                     buttons(a).frame(maxWidth: .infinity)
                     wait
                 }

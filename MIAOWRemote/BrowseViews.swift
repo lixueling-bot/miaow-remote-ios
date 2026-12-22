@@ -18,7 +18,7 @@ struct ArtistsView: View {
                 list(wide: p.axis == .horizontal).firstPane(p)
                 if p.axis == .horizontal {
                     Group { if let n = selected ?? artists.first?.name { ArtistAlbumsGrid(name: n).id(n) } else { Color.clear } }
-                        .overlay(alignment: .leading) { if p.gap == 0 { Divider().ignoresSafeArea(edges: .bottom) } }
+                        .overlay(alignment: .leading) { if p.gap == 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5).ignoresSafeArea(edges: .bottom) } }
                 }
             }
             .onChange(of: p.axis == .horizontal) { wide in if !wide, selected != nil { pushed = true } }
@@ -189,7 +189,7 @@ struct CardsView: View {
     /// 宽的时候左边卡位、右边卡里的歌；窄的时候一列到底
     var body: some View {
         GeometryReader { geo in
-            let two = Panes(geo, share: 0.5, between: 16)
+            let two = Panes(geo, share: geo.size.width < 640 ? 0.44 : 0.5, between: 16)
             two.layout {
                 List {
                     if let p = page {
