@@ -44,19 +44,19 @@ struct CandidatesView: View {
             }
 
             Section {
-                Button { Task { await change("/v1/identify/reject", "记下了：候选都不是") } } label: { Label("候选都不是", systemImage: "xmark.circle") }
-                Button { Task { await change("/v1/identify/revert", "恢复了原标签") } } label: { Label("恢复原标签", systemImage: "arrow.uturn.backward") }
+                Button { Task { await change("/v1/identify/reject", L("记下了：候选都不是")) } } label: { Label("候选都不是", systemImage: "xmark.circle") }
+                Button { Task { await change("/v1/identify/revert", L("恢复了原标签")) } } label: { Label("恢复原标签", systemImage: "arrow.uturn.backward") }
                 Button {
                     Task {
                         guard let api = store.api else { return }
-                        do { let _: OkResult = try await api.post("/v1/identify/run", ["id": albumId]); store.say("正在重新识别"); dismiss() }
+                        do { let _: OkResult = try await api.post("/v1/identify/run", ["id": albumId]); store.say(L("正在重新识别")); dismiss() }
                         catch { store.say(error.localizedDescription) }
                     }
                 } label: { Label("重新识别", systemImage: "arrow.clockwise") }
             }
             .disabled(busy)
         }
-        .navigationTitle(page?.album?.name ?? "识别")
+        .navigationTitle(page?.album?.name ?? L("识别"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         .task {
@@ -85,13 +85,13 @@ struct CandidatesView: View {
                 let r: SearchJobPage = try await api.get("/v1/identify/search", ["job": String(j.job)])
                 if r.done {
                     let found = r.candidates ?? []
-                    searchNote = found.isEmpty ? "没搜到“\(q)”" : "搜到 \(found.count) 个（用了 \(Int(r.elapsedS ?? 0)) 秒）"
+                    searchNote = found.isEmpty ? L("没搜到“\(q)”") : L("搜到 \(found.count) 个（用了 \(Int(r.elapsedS ?? 0)) 秒）")
                     page = CandidatesPage(album: r.album ?? page?.album, idEvidence: page?.idEvidence, ours: r.ours ?? page?.ours ?? [], candidates: found)
                     return
                 }
-                searchNote = "正在搜…（\(Int(r.elapsedS ?? 0)) 秒）"
+                searchNote = L("正在搜…（\(Int(r.elapsedS ?? 0)) 秒）")
             }
-            searchNote = "搜太久了，稍后再试"
+            searchNote = L("搜太久了，稍后再试")
         } catch is CancellationError {
         } catch { searchNote = error.localizedDescription }
     }
@@ -103,7 +103,7 @@ struct CandidatesView: View {
         do {
             let r: AlbumResult = try await api.post("/v1/identify/apply", ["id": albumId, "token": c.token], timeout: 40)
             if let a = r.album { changed(a) }
-            store.say("采用了《\(c.title ?? "")》")
+            store.say(L("采用了《\(c.title ?? "")》"))
             dismiss()
         } catch { store.say(error.localizedDescription) }
     }
@@ -203,8 +203,8 @@ struct IdentifyCenterView: View {
                         stat("没认出", s.unknown)
                         stat("未识别", s.none)
                     }
-                    if let c = s.catalog, !c.isEmpty { Text("资料库：" + c).font(.caption).foregroundStyle(.secondary) }
-                    if let o = s.online, !o.isEmpty { Text("联网：" + o).font(.caption).foregroundStyle(.secondary) }
+                    if let c = s.catalog, !c.isEmpty { Text("资料库：\(c)").font(.caption).foregroundStyle(.secondary) }
+                    if let o = s.online, !o.isEmpty { Text("联网：\(o)").font(.caption).foregroundStyle(.secondary) }
                     if s.busy == true, let st = s.status { Label(st, systemImage: "hourglass").font(.caption) }
                 }
             }
@@ -218,7 +218,7 @@ struct IdentifyCenterView: View {
                 Button {
                     Task {
                         guard let api = store.api else { return }
-                        do { let _: OkResult = try await api.post("/v1/library/scan"); store.say("开始扫描曲库里的新文件") }
+                        do { let _: OkResult = try await api.post("/v1/library/scan"); store.say(L("开始扫描曲库里的新文件")) }
                         catch { store.say(error.localizedDescription) }
                     }
                 } label: { Label("扫描新文件并识别", systemImage: "arrow.triangle.2.circlepath") }
@@ -237,7 +237,7 @@ struct IdentifyCenterView: View {
         .refreshable { await store.reloadAlbums() }
     }
 
-    private func stat(_ name: String, _ v: Int?) -> some View {
+    private func stat(_ name: LocalizedStringKey, _ v: Int?) -> some View {
         VStack(spacing: 2) {
             Text("\(v ?? 0)").font(.title3.monospacedDigit().weight(.semibold))
             Text(name).font(.caption2).foregroundStyle(.secondary)

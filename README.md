@@ -1,6 +1,6 @@
 # MIAOW 遥控（iPhone / iPad）
 
-在 iPhone、iPad 上遥控家里的 MIAOW 播放器（Windows 电脑上的 MIAOW播放器.exe）：浏览专辑墙、点歌、控制播放、看卡带库，也能改专辑资料、换封面、对照识别候选。
+在 iPhone、iPad 上遥控家里的 MIAOW 播放器（Windows 或 Mac 电脑）：浏览专辑墙、点歌、控制播放、看卡带库，也能改专辑资料、换封面、对照识别候选。
 只在家里 Wi-Fi 上用，不配对。接口说明见播放器源码旁的 `遥控接口.md`。
 
 ## 播放器那边
@@ -22,13 +22,19 @@
 - 也认直接写地址的二维码（`http://192.168.1.124:47880/`），只认局域网地址。
 - 第一次扫要允许相机；没给权限时连接页照样能自动找、手填。
 
+## 演示模式和界面语言（1.0.0 起）
+
+- 连接页点“没有播放器？先看看演示”，用手机里自带的假播放器（`DemoPlayer.swift`）试全部页面：不联网，不出声，专辑和封面都是编的。App Store 审核员手里没有播放器，靠这个审核。退出在 更多 → 退出演示。
+- 界面有简体中文、繁体中文、英文，跟着手机的语言走，其他语言显示英文。代码里写中文原文，译文在 `MIAOWRemote/*.lproj/Localizable.strings`；改了代码里的文字要跟着改，`python3 tools/check_strings.py` 会查有没有漏。
+
 ## 编译（没有 Mac）
 
 这台 Windows 电脑编不了 iPhone App。代码推到 GitHub 后，`.github/workflows/ios.yml` 在 GitHub 的 Mac 机器上：
 
-1. 用 XcodeGen 按 `project.yml` 生成工程，编译给模拟器；
-2. 起一个假播放器（`mock/mock_server.py`，数据都是编的），在 iPhone、iPad 模拟器上打开 App 截图；
-3. 编一个**没签名**的 `MIAOW-unsigned.ipa`。
+1. 查翻译齐不齐，用 XcodeGen 按 `project.yml` 生成工程，用 Xcode 26 编译给模拟器；
+2. 编一个**没签名**的 `MIAOW-unsigned.ipa`；
+3. 起一个假播放器（`mock/mock_server.py`，数据都是编的），在多种 iPhone、iPad 模拟器上截图看排版；
+4. 用演示模式截 App Store 要传的图（三种语言，6.9 寸 iPhone 和 13 寸 iPad）。
 
 截图和 ipa 在那次运行页面下面的 Artifacts 里。
 
@@ -44,6 +50,9 @@
 | `MIAOWRemote/*.swift` | App（SwiftUI，iOS 16 起，iPhone + iPad） |
 | `project.yml` | XcodeGen 工程描述 |
 | `mock/mock_server.py` | 假播放器，云端截图用 |
-| `tools/screenshots.sh` | 模拟器截图 |
+| `tools/screenshots.sh` | 模拟器截图（看排版） |
+| `tools/store_shots.sh` | App Store 要传的截图 |
+| `tools/check_strings.py` | 查翻译有没有漏 |
+| `docs/privacy.md`、`docs/support.md` | 隐私政策、使用帮助（App Store 和 App 里都链到这里） |
 | `tools/make_icon.ps1` | 画 App 图标（Windows 上跑） |
 | `tools/ExportOptions.plist` | 传 TestFlight 的导出设置 |

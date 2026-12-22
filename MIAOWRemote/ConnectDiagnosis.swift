@@ -25,7 +25,7 @@ enum ConnectDiagnosis {
             guard (resp as? HTTPURLResponse)?.statusCode == 200,
                   let info = try? API.decoder.decode(ServerInfo.self, from: data), info.api != nil
             else { return .notPlayer }
-            return .player(FoundPlayer(url: base, name: info.name ?? "MIAOW 播放器", host: info.host ?? base.host ?? ""))
+            return .player(FoundPlayer(url: base, name: info.name ?? "MIAOW", host: info.host ?? base.host ?? ""))
         } catch let e as URLError {
             switch e.code {
             case .cannotConnectToHost: return .refused
@@ -45,12 +45,12 @@ enum ConnectDiagnosis {
     /// 地址都试过、一个都没连上之后调用。shown = 提示里怎么称呼这些地址
     static func explain(_ candidates: [URL], scanned: Bool) async -> String {
         let hosts = candidates.compactMap { $0.host }
-        let list = hosts.joined(separator: "、")
-        let what = scanned ? "二维码里电脑的地址是 \(list)，但手机连不上它。" : "手机连不上 \(list)。"
+        let list = hosts.joined(separator: ", ")
+        let what = scanned ? L("二维码里电脑的地址是 \(list)，但手机连不上它。") : L("手机连不上 \(list)。")
 
         // 1. 手机自己在不在局域网里
         guard let (mine, mask) = Discovery.localNet() else {
-            return what + "手机现在没有连 Wi-Fi（可能在用蜂窝网络）。请把手机连到和电脑同一个 Wi-Fi，或者让电脑连这台手机的热点，再扫一次。"
+            return what + L("手机现在没有连 Wi-Fi（可能在用蜂窝网络）。请把手机连到和电脑同一个 Wi-Fi，或者让电脑连这台手机的热点，再扫一次。")
         }
         let myIP = Discovery.ipString(mine)
 
@@ -61,7 +61,7 @@ enum ConnectDiagnosis {
             return a & mask == mine & mask
         }
         if !ips.isEmpty && sameNet.isEmpty {
-            return what + "手机（\(myIP)）和电脑（\(list)）不在同一个网络里，常见于连了不同的 Wi-Fi，或者一个连主网络、一个连访客网络。请让两边连同一个 Wi-Fi；也可以让电脑连这台手机的热点。"
+            return what + L("手机（\(myIP)）和电脑（\(list)）不在同一个网络里，常见于连了不同的 Wi-Fi，或者一个连主网络、一个连访客网络。请让两边连同一个 Wi-Fi；也可以让电脑连这台手机的热点。")
         }
 
         // 3. 同一个网段：看是怎么失败的
@@ -71,14 +71,14 @@ enum ConnectDiagnosis {
             for await r in g { results.append(r) }
         }
         if results.contains(where: { if case .prohibited = $0 { return true }; return false }) {
-            return what + "iPhone 没让 MIAOW 访问局域网。请到 iPhone 的 设置 → 隐私与安全性 → 本地网络，把 MIAOW 打开，再回来重试。"
+            return what + L("iPhone 没让 MIAOW 访问局域网。请到 iPhone 的 设置 → 隐私与安全性 → 本地网络，把 MIAOW 打开，再回来重试。")
         }
         if results.contains(where: { if case .refused = $0 { return true }; return false }) {
-            return what + "电脑在网络上，但播放器没有在听：请确认电脑上的 MIAOW 播放器开着，并且 设置 → 手机遥控 是打开的。"
+            return what + L("电脑在网络上，但播放器没有在听：请确认电脑上的 MIAOW 播放器开着，并且 设置 → 手机遥控 是打开的。")
         }
         if results.contains(where: { if case .notPlayer = $0 { return true }; return false }) {
-            return what + "这个地址上回话的不是 MIAOW 播放器，可能电脑换了地址。请在电脑上 设置 → 手机遥控 重新扫一次二维码。"
+            return what + L("这个地址上回话的不是 MIAOW 播放器，可能电脑换了地址。请在电脑上 设置 → 手机遥控 重新扫一次二维码。")
         }
-        return what + "手机（\(myIP)）和电脑在同一个网络里，但电脑一点回应都没有。最常见的两种原因：电脑的防火墙挡住了（在电脑上 MIAOW → 设置 → 手机遥控 点“修复连接”）；或者这是酒店、机场这类把设备互相隔开的 Wi-Fi（让电脑连这台手机的热点）。"
+        return what + L("手机（\(myIP)）和电脑在同一个网络里，但电脑一点回应都没有。最常见的两种原因：电脑的防火墙挡住了（在电脑上 MIAOW → 设置 → 手机遥控 点“修复连接”）；或者这是酒店、机场这类把设备互相隔开的 Wi-Fi（让电脑连这台手机的热点）。")
     }
 }

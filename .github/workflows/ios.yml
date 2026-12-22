@@ -1,22 +1,29 @@
 # 云端编译：每次推上来就在 GitHub 的 Mac 机器上
-#   1. 用 XcodeGen 生成工程，编译给模拟器（查编译错误）
-#   2. 起一个假播放器（mock/mock_server.py），在 iPhone 和 iPad 模拟器上打开 App 截图
-#   3. 编一个没签名的 .ipa（用 Sideloadly / AltStore 拿自己的 Apple ID 签了装到手机）
-#   4. 仓库 Secrets 里放了开发者账号的 API 密钥时：签名并传到 TestFlight（main 分支才传；没放密钥就跳过）
+#   1. build：查翻译齐不齐，用 XcodeGen 生成工程，编译给模拟器；再编一个没签名的 .ipa（Sideloadly / AltStore 用）
+#   2. shots：模拟器截图。check = 连假播放器（mock/mock_server.py），多种机型看排版；
+#      iphone / ipad = App Store 要传的截图（演示模式，三种语言）
+#   3. testflight：仓库 Secrets 里放了开发者账号的 API 密钥时，签名并传到 TestFlight（main 分支才传；没放密钥就跳过）
 # 截图和 .ipa 在这次运行页面最下面的 Artifacts 里。怎么放密钥见 开发者账号和TestFlight.md。
+# 苹果从 2026-04-28 起只收 Xcode 26（iOS 26 SDK）以上编出来的包，所以要用 macos-26（macos-15 默认还是 Xcode 16）。
 name: iOS
 
 on:
   push:
+    paths-ignore: ['preview/**', 'docs/**', '**.md']
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: macos-15
-    # 截图那步平时就要 29–39 分钟（4 种机型横竖屏），45 分钟太紧，GitHub 的 Mac 机器一忙就超时被取消
-    timeout-minutes: 75
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      - name: 查翻译
+        run: python3 tools/check_strings.py
 
       - name: 生成 Xcode 工程
         run: |
@@ -26,19 +33,20 @@ jobs:
 
       - name: 编译（模拟器）
         run: |
-          set -o pipefail
+          mkdir -p build
           xcodebuild -project MIAOWRemote.xcodeproj -scheme MIAOWRemote -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build/sim.log | grep -E "error:|warning: .*MIAOWRemote/|BUILD" || true
+            -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO build > build/sim.log 2>&1 || true
+          # 错误显示在运行页面上，不用下载日志
+          grep -E "error:" build/sim.log | sort -u | head -30 | sed 's/^/::error::/' || true
+          grep -E "warning: .*|BUILD" build/sim.log | grep -E "MIAOWRemote/|BUILD" | sort -u | head -40 || true
           test -d build/sim/Build/Products/Debug-iphonesimulator/MIAOW.app
+          tar -C build/sim/Build/Products/Debug-iphonesimulator -czf build/MIAOW-sim.tgz MIAOW.app
 
-      - name: 模拟器截图（连假播放器）
-        run: |
-          python3 mock/mock_server.py 8099 > build/mock.log 2>&1 &
-          # 像真播放器一样用 Bonjour 广播自己，连接页截图里应该列出 MOCK-PC
-          dns-sd -R "MIAOW 播放器 (MOCK-PC)" _miaow._tcp local 8099 a=127.0.0.1:8099 h=MOCK-PC api=1 > build/dnssd.log 2>&1 &
-          sleep 2
-          bash tools/screenshots.sh build/sim/Build/Products/Debug-iphonesimulator/MIAOW.app shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MIAOW-sim
+          path: build/MIAOW-sim.tgz
 
       - name: 编没签名的 ipa（真机用）
         run: |
@@ -53,13 +61,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots
-          path: shots/
-          if-no-files-found: ignore
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
           name: logs
           path: build/*.log
           if-no-files-found: ignore
@@ -69,10 +70,81 @@ jobs:
           name: MIAOW-unsigned-ipa
           path: out/MIAOW-unsigned.ipa
 
+  shots:
+    needs: build
+    runs-on: macos-26
+    # check 那组平时就要 29–39 分钟（多种机型横竖屏）
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [check, iphone, ipad]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MIAOW-sim
+      - name: 截图
+        run: |
+          tar -xzf MIAOW-sim.tgz
+          mkdir -p shots
+          if [ "${{ matrix.kind }}" = check ]; then
+            python3 mock/mock_server.py 8099 > mock.log 2>&1 &
+            # 像真播放器一样用 Bonjour 广播自己，连接页截图里应该列出 MOCK-PC
+            dns-sd -R "MIAOW 播放器 (MOCK-PC)" _miaow._tcp local 8099 a=127.0.0.1:8099 h=MOCK-PC api=1 > dnssd.log 2>&1 &
+            sleep 2
+            bash tools/screenshots.sh MIAOW.app shots
+          else
+            bash tools/store_shots.sh MIAOW.app shots "${{ matrix.kind }}"
+          fi
+      - name: 缩小一份预览
+        if: always()
+        run: |
+          mkdir -p "preview/${{ matrix.kind }}"
+          find shots -name '*.png' | while read -r f; do
+            n=$(echo "${f#shots/}" | tr '/' '_'); sips -Z 1000 -s format jpeg -s formatOptions 70 "$f" --out "preview/${{ matrix.kind }}/${n%.png}.jpg" >/dev/null
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.kind }}
+          path: shots/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preview-${{ matrix.kind }}
+          path: preview/
+          if-no-files-found: ignore
+
+  # 开发分支：把缩小的截图提交回这个分支的 preview/，改界面时直接在仓库里看。合并前删掉，不进 main
+  preview:
+    needs: shots
+    if: always() && startsWith(github.ref, 'refs/heads/claude/') && needs.shots.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - run: rm -rf preview
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: preview-*
+          path: preview
+          merge-multiple: true
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A preview
+          git commit -m "截图预览（第 ${{ github.run_number }} 次云端编译）" || exit 0
+          git push
+
   testflight:
     needs: build
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -125,7 +197,7 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             2>&1 | tee build/upload.log
-          echo "已上传：版本 0.1.0，编号 ${{ github.run_number }}。苹果处理完（一般 5~30 分钟）手机上的 TestFlight 会出现"
+          echo "已上传：编号 ${{ github.run_number }}。苹果处理完（一般 5~30 分钟）手机上的 TestFlight 会出现"
 
       - name: 删掉密钥文件
         if: always()

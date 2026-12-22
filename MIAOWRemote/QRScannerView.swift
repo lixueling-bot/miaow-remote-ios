@@ -13,9 +13,9 @@ struct QRScanSheet: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if denied {
-                    NoteView(icon: "camera", text: "没有相机权限。请到 设置 → MIAOW → 相机 打开，或者回去手填地址。")
+                    NoteView(icon: "camera", text: L("没有相机权限。请到 设置 → MIAOW → 相机 打开，或者回去手填地址。"))
                 } else if failed {
-                    NoteView(icon: "camera", text: "这台设备打不开相机（模拟器上没有相机）。请手填地址。")
+                    NoteView(icon: "camera", text: L("这台设备打不开相机（模拟器上没有相机）。请手填地址。"))
                 } else {
                     QRCameraView(onCode: { s in dismiss(); onCode(s) }, onFail: { failed = true })
                         .ignoresSafeArea()

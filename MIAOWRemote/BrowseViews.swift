@@ -141,7 +141,7 @@ struct CardsView: View {
         List {
             if let p = page {
                 if !p.connected {
-                    NoteView(icon: "sdcard", text: p.wanted == true ? "卡带库没连上（播放器在等它）" : "这台播放器现在没用卡带库")
+                    NoteView(icon: "sdcard", text: p.wanted == true ? L("卡带库没连上（播放器在等它）") : L("这台播放器现在没用卡带库"))
                 } else {
                     Section {
                         if let f = p.firmware { LabeledContent("固件", value: f) }
@@ -184,7 +184,7 @@ struct SlotRow: View {
                 .frame(width: 30, height: 30)
                 .background(Circle().strokeBorder(slot.current == true ? Theme.accent : Color(white: 0.3), lineWidth: 1.5))
             VStack(alignment: .leading, spacing: 3) {
-                Text(slot.track?.name ?? slot.title ?? "卡位 \(slot.n)").lineLimit(2).foregroundStyle(slot.track == nil && slot.title == nil ? Color.secondary : Color.primary)
+                Text(slot.track?.name ?? slot.title ?? L("卡位 \(slot.n)")).lineLimit(2).foregroundStyle(slot.track == nil && slot.title == nil ? Color.secondary : Color.primary)
                 HStack(spacing: 8) {
                     Text(stateText).foregroundStyle(stateColor)
                     if let p = slot.routedTo, p == "A" || p == "B" { Text("接 \(p) 口") }
@@ -199,17 +199,17 @@ struct SlotRow: View {
     }
 
     private var stateText: String {
-        if let w = slot.writingPct { return "写入 \(w)%" }
-        if let e = slot.erasingS { return "擦除中 \(Int(e)) 秒" }
+        if let w = slot.writingPct { return L("写入 \(w)%") }
+        if let e = slot.erasingS { return L("擦除中 \(Int(e)) 秒") }
         let s = slot.state ?? ""
         switch s.uppercased() {
-        case "READY": return "已写好"
-        case "BLANK": return "空卡"
-        case "DIRTY": return "待擦"
-        case "ERASING": return "擦除中"
-        case "WRITING": return "写入中"
-        case "EMPTY": return "没插卡"
-        case "UNKNOWN": return "状态不明"
+        case "READY": return L("已写好")
+        case "BLANK": return L("空卡")
+        case "DIRTY": return L("待擦")
+        case "ERASING": return L("擦除中")
+        case "WRITING": return L("写入中")
+        case "EMPTY": return L("没插卡")
+        case "UNKNOWN": return L("状态不明")
         case "": return "—"
         default: return s
         }
@@ -220,6 +220,11 @@ struct SlotRow: View {
         if slot.erasingS != nil { return Theme.warn }        // 擦卡中：黄
         return slot.state?.uppercased() == "READY" ? Theme.ok : .secondary
     }
+}
+
+enum Links {
+    static let help = URL(string: "https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/support.md")!
+    static let privacy = URL(string: "https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/privacy.md")!
 }
 
 struct MoreView: View {
@@ -234,12 +239,24 @@ struct MoreView: View {
                 NavigationLink { HistoryView() } label: { Label("最近播放", systemImage: "clock") }
             }
             Section("播放器") {
-                LabeledContent("地址", value: store.server)
-                if let i = store.info {
+                if store.isDemo {
+                    Text("演示模式：专辑和卡带库都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("地址", value: store.server)
+                }
+                if let i = store.info, !store.isDemo {
                     if let h = i.host { LabeledContent("电脑", value: h) }
                     if let b = i.build { LabeledContent("播放器版本", value: b) }
                 }
-                Button("换一台播放器", role: .destructive) { confirmForget = true }
+                if store.isDemo {
+                    Button("退出演示，连接播放器") { store.forget() }
+                } else {
+                    Button("换一台播放器", role: .destructive) { confirmForget = true }
+                }
+            }
+            Section {
+                Link(destination: Links.help) { Label("使用帮助", systemImage: "questionmark.circle") }
+                Link(destination: Links.privacy) { Label("隐私政策", systemImage: "hand.raised") }
             }
             Section {
                 HStack {
@@ -247,7 +264,7 @@ struct MoreView: View {
                     VStack(spacing: 6) {
                         MiaowLogo(width: 70).foregroundStyle(.secondary)
                         Text("Minimal Interference, Absolute Original Wave").font(.caption2).foregroundStyle(.secondary)
-                        Text("遥控 " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")).font(.caption2).foregroundStyle(.secondary)
+                        Text("遥控 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")").font(.caption2).foregroundStyle(.secondary)
                     }
                     Spacer()
                 }

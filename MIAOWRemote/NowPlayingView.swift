@@ -10,6 +10,10 @@ struct MiniPlayer: View {
         let s = store.state
         let t = s?.track ?? s?.pending
         VStack(spacing: 0) {
+            if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") {
+                Text("演示模式 · 不会出声").font(.caption2).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 3)
+            }
             if let e = store.linkError {
                 Text(e).font(.caption).foregroundStyle(Theme.warn).lineLimit(2)
                     .frame(maxWidth: .infinity).padding(.vertical, 4).background(Color.black.opacity(0.6))
@@ -22,7 +26,7 @@ struct MiniPlayer: View {
             HStack(spacing: 12) {
                 CoverView(album: t?.albumId, rev: t?.cover, size: 120, corner: 4).frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(t?.name ?? "没有在放").font(.subheadline.weight(.medium)).lineLimit(1)
+                    Text(t?.name ?? L("没有在放")).font(.subheadline.weight(.medium)).lineLimit(1)
                     Text(subtitle(s)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -42,8 +46,8 @@ struct MiniPlayer: View {
     }
 
     private func subtitle(_ s: PlayerState?) -> String {
-        guard let s = s else { return store.linkError == nil ? "正在连接…" : "连不上" }
-        if s.preparing == true, let p = s.pending { return "正在写卡：\(p.name)" }
+        guard let s = s else { return store.linkError == nil ? L("正在连接…") : L("连不上") }
+        if s.preparing == true, let p = s.pending { return L("正在写卡：\(p.name)") }
         if let n = s.nextText, !n.isEmpty { return n }
         return [s.track?.artist, s.track?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -135,7 +139,7 @@ struct NowPlayingControls: View {
         let t = s?.track
         VStack(spacing: 18) {
             VStack(spacing: 6) {
-                Text(t?.name ?? (s?.pending != nil ? "正在写卡…" : "没有在放")).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                Text(t?.name ?? (s?.pending != nil ? L("正在写卡…") : L("没有在放"))).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
                 Text(t?.artist ?? "").font(.body).foregroundStyle(Theme.accentText).multilineTextAlignment(.center)
                 Text(t?.album ?? "").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let f = t?.formatText, !f.isEmpty { Text(f).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.top, 2) }
@@ -208,7 +212,7 @@ struct NowPlayingControls: View {
         }
     }
 
-    private func row(_ icon: String, _ label: String, _ text: String) -> some View {
+    private func row(_ icon: String, _ label: LocalizedStringKey, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon).frame(width: 22).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
@@ -219,7 +223,7 @@ struct NowPlayingControls: View {
     }
 
     private func repeatText(_ m: String?) -> String {
-        switch m ?? "" { case "album": return "整张循环"; case "track": return "单曲循环"; default: return "不循环" }
+        switch m ?? "" { case "album": return L("整张循环"); case "track": return L("单曲循环"); default: return L("不循环") }
     }
 }
 

@@ -25,7 +25,7 @@ struct Track: Codable, Identifiable, Hashable {
     var lossless: Bool?
     var load: LoadInfo?
 
-    var name: String { title?.isEmpty == false ? title! : "（无标题）" }
+    var name: String { title?.isEmpty == false ? title! : L("（无标题）") }
     var formatText: String {
         var parts: [String] = []
         if let f = format, !f.isEmpty { parts.append(f.uppercased()) }
@@ -47,7 +47,7 @@ struct AlbumBrief: Codable, Identifiable, Hashable {
     var quality: String?
     var added: Int64?
 
-    var name: String { title?.isEmpty == false ? title! : "（无标题）" }
+    var name: String { title?.isEmpty == false ? title! : L("（无标题）") }
 }
 
 struct EditField: Codable, Hashable {
@@ -85,7 +85,7 @@ struct AlbumDetail: Codable, Identifiable {
     var edit: EditInfo?
     var tracks: [Track]
 
-    var name: String { title?.isEmpty == false ? title! : "（无标题）" }
+    var name: String { title?.isEmpty == false ? title! : L("（无标题）") }
     var brief: AlbumBrief {
         AlbumBrief(id: id, title: title, artist: artist, year: year, tracks: tracks.count, durationS: durationS,
                    cover: cover, idState: idState, quality: quality, added: nil)

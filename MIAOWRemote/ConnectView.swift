@@ -78,6 +78,13 @@ struct ConnectView: View {
                 }
                 .frame(maxWidth: 420, alignment: .leading)
 
+                VStack(spacing: 6) {
+                    Button { store.startDemo() } label: { Label("没有播放器？先看看演示", systemImage: "play.rectangle") }
+                        .buttonStyle(.bordered)
+                    Text("用编好的曲库试一遍全部页面，不联网，也不出声").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: 420)
+
                 VStack(alignment: .leading, spacing: 10) {
                     tip("1", "电脑上打开 MIAOW 播放器，点“连接手机”（设置 → 手机遥控 里也有）。它会自动检查、需要时让你点一下修复，然后显示二维码，点上面的“扫码连接”扫一下就行。")
                     tip("2", "第一次打开时电脑会弹出 Windows 防火墙，点“允许”。连不上的话，在电脑设置页那一段点“修复连接”。")
@@ -97,7 +104,7 @@ struct ConnectView: View {
         }
     }
 
-    private func tip(_ n: String, _ s: String) -> some View {
+    private func tip(_ n: String, _ s: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text(n).font(.caption.bold()).frame(width: 20, height: 20).background(Circle().fill(Color(white: 0.2)))
             Text(s).font(.footnote).foregroundStyle(.secondary)
@@ -122,7 +129,7 @@ struct ConnectView: View {
 
     private func handleScan(_ code: String) {
         guard let link = QRLink(code) else {
-            error = "这个二维码不是 MIAOW 播放器的。请扫电脑上 设置 → 手机 / 平板遥控 那一行的二维码。"
+            error = L("这个二维码不是 MIAOW 播放器的。请扫电脑上 设置 → 手机 / 平板遥控 那一行的二维码。")
             return
         }
         busy = true
