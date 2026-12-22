@@ -5,6 +5,7 @@ import PhotosUI
 struct AlbumDetailView: View {
     @EnvironmentObject var store: Store
     @Environment(\.windowHeight) private var windowHeight
+    @Environment(\.navPath) private var path
     let albumId: Int64
     @State private var album: AlbumDetail?
     @State private var error: String?
@@ -12,7 +13,6 @@ struct AlbumDetailView: View {
     @State private var showIdentify = UserDefaults.standard.bool(forKey: "shotIdentify")   // 截图自检用
     @State private var photo: PhotosPickerItem?
     @State private var uploading = false
-    @State private var showArtist = false
 
     var body: some View {
         Group {
@@ -34,7 +34,6 @@ struct AlbumDetailView: View {
         .sheet(isPresented: $showIdentify) {
             if let a = album { NavigationStack { CandidatesView(albumId: a.id) { album = $0 } }.environmentObject(store) }
         }
-        .navigationDestination(isPresented: $showArtist) { ArtistDetailView(name: album?.artist ?? "") }
         .onChange(of: photo) { item in
             guard let item = item else { return }
             Task { await upload(item) }
@@ -119,7 +118,7 @@ struct AlbumDetailView: View {
             Text(a.name).font(style == .row ? .title.weight(.semibold) : style == .stack ? .title3.weight(.semibold) : .headline)
                 .lineLimit(style == .compact ? 3 : nil).multilineTextAlignment(textAlign)
             if let ar = a.artist, !ar.isEmpty {
-                Button { showArtist = true } label: { Text(ar).font(style == .compact ? .subheadline : .body).foregroundStyle(Theme.accentText).multilineTextAlignment(textAlign) }.buttonStyle(.borderless)
+                Button { path.wrappedValue.append(ArtistRoute(name: ar)) } label: { Text(ar).font(style == .compact ? .subheadline : .body).foregroundStyle(Theme.accentText).multilineTextAlignment(textAlign) }.buttonStyle(.borderless)
             }
             Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)

@@ -6,7 +6,8 @@ struct AlbumsView: View {
     @Environment(\.horizontalSizeClass) private var hSize
     @State private var filter = ""
     @State private var ready: [Track] = []
-    @State private var openAlbum: Int64? = {
+    @Environment(\.navPath) private var path
+    @State private var shotAlbum: Int64? = {
         let v = UserDefaults.standard.integer(forKey: "shotAlbum")   // 截图自检用：-shotAlbum 12
         return v > 0 ? Int64(v) : nil
     }()
@@ -41,7 +42,7 @@ struct AlbumsView: View {
                                 .buttonStyle(.plain)
                                 .contextMenu {
                                     Button { Task { await store.playTrack(t.id, single: true) } } label: { Label("只播这一首", systemImage: "1.circle") }
-                                    if let a = t.albumId { Button { openAlbum = a } label: { Label("打开专辑", systemImage: "square.stack") } }
+                                    if let a = t.albumId { Button { path.wrappedValue.append(AlbumRoute(id: a)) } label: { Label("打开专辑", systemImage: "square.stack") } }
                                 }
                             }
                         }
@@ -67,9 +68,7 @@ struct AlbumsView: View {
             }
         }
         .navigationTitle("专辑")
-        .navigationDestination(isPresented: Binding(get: { openAlbum != nil }, set: { if !$0 { openAlbum = nil } })) {
-            if let a = openAlbum { AlbumDetailView(albumId: a) }
-        }
+        .onAppear { if let a = shotAlbum { shotAlbum = nil; path.wrappedValue.append(AlbumRoute(id: a)) } }
         .searchable(text: $filter, prompt: "在专辑墙里找")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

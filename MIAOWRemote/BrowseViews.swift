@@ -5,7 +5,7 @@ struct ArtistsView: View {
     @EnvironmentObject var store: Store
     @State private var artists: [ArtistItem] = []
     @State private var selected: String?
-    @State private var pushed = false
+    @Environment(\.navPath) private var path
     @State private var error: String?
     @State private var filter = ""
 
@@ -21,30 +21,11 @@ struct ArtistsView: View {
                         .overlay(alignment: .leading) { if p.gap == 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5).ignoresSafeArea(edges: .bottom) } }
                 }
             }
-            .onChange(of: p.axis == .horizontal) { wide in if !wide, selected != nil { pushed = true } }
-        }
-        .navigationDestination(isPresented: $pushed) {
-            if let n = selected {
-                // 名单这时在底下，不会重新排版，所以由这一页自己看够不够宽
-                ArtistDetailView(name: n).background {
-                    GeometryReader { g in
-                        let wide = Panes(g).axis == .horizontal
-                        Color.clear.onAppear { if wide { unpush() } }.onChange(of: wide) { if $0 { unpush() } }
-                    }
-                }
-            }
+            .onChange(of: p.axis == .horizontal) { wide in if !wide, let n = selected, path.wrappedValue.isEmpty { path.wrappedValue.append(ArtistRoute(name: n, fromList: true)) } }
         }
         .navigationTitle("艺人")
         .searchable(text: $filter, prompt: "找艺人")
         .task(id: store.albumsRev) { await load() }
-    }
-
-    private func unpush() {
-        Task { @MainActor in
-            var t = Transaction()
-            t.disablesAnimations = true
-            withTransaction(t) { pushed = false }
-        }
     }
 
     private func list(wide: Bool) -> some View {
@@ -54,7 +35,7 @@ struct ArtistsView: View {
             }
             ForEach(artists.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }) { a in
                 let on = wide && a.name == (selected ?? artists.first?.name)
-                Button { selected = a.name; if !wide { pushed = true } } label: {
+                Button { selected = a.name; if !wide { path.wrappedValue.append(ArtistRoute(name: a.name, fromList: true)) } } label: {
                     HStack(spacing: 12) {
                         CoverView(album: a.coverAlbum, rev: a.coverAlbum.flatMap { store.album($0)?.cover }, size: 120, corner: 22).frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 2) {
@@ -84,8 +65,32 @@ struct ArtistsView: View {
 }
 
 struct ArtistDetailView: View {
+    @Environment(\.navPath) private var path
     let name: String
-    var body: some View { ArtistAlbumsGrid(name: name).navigationTitle(name) }
+    /// 从艺人名单点进来的：展开变宽时退回去，名单和专辑两栏都摆出来。
+    /// 名单这时在底下，不会重新排版，所以由这一页自己看够不够宽
+    var fromList = false
+
+    var body: some View {
+        ArtistAlbumsGrid(name: name).navigationTitle(name)
+            .background {
+                if fromList {
+                    GeometryReader { g in
+                        let wide = Panes(g).axis == .horizontal
+                        Color.clear.onAppear { if wide { backToPanes() } }.onChange(of: wide) { if $0 { backToPanes() } }
+                    }
+                }
+            }
+    }
+
+    private func backToPanes() {
+        Task { @MainActor in
+            guard path.wrappedValue.count == 1 else { return }    // 上面还盖着专辑页就别动
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { path.wrappedValue.removeLast() }
+        }
+    }
 }
 
 struct ArtistAlbumsGrid: View {

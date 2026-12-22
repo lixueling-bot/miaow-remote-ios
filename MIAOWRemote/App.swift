@@ -137,6 +137,7 @@ struct MainView: View {
 
     private func stack(_ sec: AppSection) -> some View {
         NavigationStack(path: $paths[sec.rawValue]) { sec.page.routes() }
+            .environment(\.navPath, $paths[sec.rawValue])
             .modifier(OldPlayerBar(on: !panel) { showNowPlaying = true })
     }
 }
@@ -168,15 +169,26 @@ struct OldPlayerBar: ViewModifier {
 }
 
 extension View {
-    /// 每个标签页的导航栈都认这两种跳转：专辑页、艺人页
+    /// 每个标签页的导航栈都认这两种跳转：专辑页、艺人页。
+    /// 只能用这两种（NavigationLink(value:) 或往 navPath 里加），别再用 navigationDestination(isPresented:)：
+    /// 两种混着用时，后点开的专辑会被压到艺人页底下，看着像没点动
     func routes() -> some View {
         navigationDestination(for: AlbumRoute.self) { AlbumDetailView(albumId: $0.id) }
-            .navigationDestination(for: ArtistRoute.self) { ArtistDetailView(name: $0.name) }
+            .navigationDestination(for: ArtistRoute.self) { ArtistDetailView(name: $0.name, fromList: $0.fromList) }
     }
 }
 
 struct AlbumRoute: Hashable { let id: Int64 }
-struct ArtistRoute: Hashable { let name: String }
+struct ArtistRoute: Hashable { let name: String; var fromList = false }
+
+/// 当前标签页走到哪了。代码里要推进、退回页面时用
+private struct NavPathKey: EnvironmentKey { static let defaultValue: Binding<NavigationPath> = .constant(NavigationPath()) }
+extension EnvironmentValues {
+    var navPath: Binding<NavigationPath> {
+        get { self[NavPathKey.self] }
+        set { self[NavPathKey.self] = newValue }
+    }
+}
 
 /// M.I.A.O.W 标志：一根等粗的线，两个尖是小猫耳，中间圆滑的凹谷是模拟波形（机箱\标志\miaow_mark.svg）
 struct MiaowMark: Shape {
