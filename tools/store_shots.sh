@@ -24,30 +24,37 @@ xcrun simctl ui "$DEV" appearance dark
 xcrun simctl status_bar "$DEV" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 2>/dev/null
 xcrun simctl install "$DEV" "$APP"
 
-shoot() {   # 语言 地区 名字 启动参数…
-  local lang=$1 loc=$2 name=$3; shift 3
+LOG="$(xcrun simctl get_app_container "$DEV" $BUNDLE data)/tmp/demo.log"
+
+# 云端机器有快有慢，不能死等几秒：App 把问过演示播放器的东西记进 demo.log，等到这一页要的都问过了再截
+ready() {   # 要问过的路径 至少几次
+  for _ in $(seq 120); do
+    if grep -qx /v1/state "$LOG" 2>/dev/null && [ "$(grep -cx "$1" "$LOG")" -ge "$2" ]; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+shoot() {   # 语言 地区 名字 等哪个路径 几次 启动参数…
+  local lang=$1 loc=$2 name=$3 path=$4 n=$5; shift 5
   local dir="$OUT/$lang/$KIND" f
   mkdir -p "$dir"; f="$dir/$name.png"
   xcrun simctl terminate "$DEV" $BUNDLE 2>/dev/null
-  xcrun simctl launch "$DEV" $BUNDLE -AppleLanguages "($lang)" -AppleLocale "$loc" -shotNoBanner YES "$@" >/dev/null
-  sleep "${WAIT:-25}"   # Intel 的云端机器慢，9 秒时有的页面还在转圈
-  xcrun simctl io "$DEV" screenshot "$f" >/dev/null
-  if [ "$(stat -f%z "$f")" -lt 90000 ]; then sleep 8; xcrun simctl io "$DEV" screenshot "$f" >/dev/null; echo "（$lang $name 像是黑屏，重截了）"; fi
+  rm -f "$LOG"
+  xcrun simctl launch "$DEV" $BUNDLE -AppleLanguages "($lang)" -AppleLocale "$loc" -shotNoBanner YES -server $DEMO "$@" >/dev/null
+  ready "$path" "$n" || { echo "::error::$lang $name 等了两分钟还没加载完"; FAILED=1; }
+  sleep 10   # 封面画出来、弹窗升起来
+  xcrun simctl io "$DEV" screenshot "$f" >/dev/null 2>&1
   echo "$lang $name $(sips -g pixelWidth -g pixelHeight "$f" | awk '/pixel/{printf "%s ", $2}')"
 }
 
-WAIT=40 shoot en en_US warmup -server $DEMO     # 模拟器刚开机时慢，第一张不要
-rm -f "$OUT/en/$KIND/warmup.png"
-# 连接页要列出一台播放器：像真播放器一样用 Bonjour 广播自己
-dns-sd -R "MIAOW (Living Room)" _miaow._tcp local 47880 a=192.168.1.20:47880 h="Living Room" api=1 >/dev/null 2>&1 &
-ADV=$!
-trap 'kill $ADV 2>/dev/null' EXIT
+FAILED=0
 for l in "en en_US" "zh-Hans zh_CN" "zh-Hant zh_TW"; do
-  shoot $l 1_albums      -server $DEMO -shotTab 0
-  shoot $l 2_now_playing -server $DEMO -shotTab 0 -shotNowPlaying YES
-  shoot $l 3_album       -server $DEMO -shotTab 0 -shotAlbum 3
-  shoot $l 4_cartridges  -server $DEMO -shotTab 3
-  shoot $l 5_identify    -server $DEMO -shotTab 0 -shotAlbum 5 -shotIdentify YES
-  shoot $l 6_connect     -server ""
+  shoot $l 1_albums      /v1/cover 6            -shotTab 0
+  shoot $l 2_now_playing /v1/cover 1            -shotTab 0 -shotNowPlaying YES
+  shoot $l 3_album       /v1/album 1            -shotTab 0 -shotAlbum 3
+  shoot $l 4_cartridges  /v1/cards 1            -shotTab 3
+  shoot $l 5_identify    /v1/album/candidates 1 -shotTab 0 -shotAlbum 5 -shotIdentify YES
 done
 xcrun simctl shutdown "$DEV"
+exit $FAILED

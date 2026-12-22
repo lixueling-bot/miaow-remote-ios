@@ -46,6 +46,7 @@ final class DemoPlayer {
     private var queued: Int64?
     private var pending: (album: Int64, index: Int, ready: Date, single: Bool)?   // 正在写卡，写好就放
     private var history: [(Date, Int64, Int)] = []
+    private var asked = ""
 
     init() {
         albums = DemoPlayer.library()
@@ -64,12 +65,20 @@ final class DemoPlayer {
         var q: [String: String] = [:]
         for i in c.queryItems ?? [] { q[i.name] = i.value ?? "" }
         advance()
+        noteForShots(c.path)
         if req.httpMethod == "POST" {
             if c.path == "/v1/album/cover" { return setCover(id(q["id"]), req.httpBody) }
             let b = req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
             return post(c.path, b)
         }
         return get(c.path, q)
+    }
+
+    /// 云端截商店图时（-shotNoBanner YES）把问过的东西记进 tmp/demo.log，截图脚本看到这一页要的都问过了才截
+    private func noteForShots(_ path: String) {
+        guard UserDefaults.standard.bool(forKey: "shotNoBanner") else { return }
+        asked += path + "\n"
+        try? asked.write(toFile: NSTemporaryDirectory() + "demo.log", atomically: true, encoding: .utf8)
     }
 
     private func id(_ s: String?) -> Int64 { Int64(s ?? "") ?? 0 }

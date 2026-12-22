@@ -28,6 +28,10 @@ on:
         description: 截商店截图，连同 fastlane/metadata 的文字填到 App Store Connect（只填草稿，不提交审核）
         type: boolean
         default: false
+      shots_run:
+        description: （和 store 一起选）不重新截图，用这次运行（填 run id）截好的
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -47,7 +51,7 @@ jobs:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
 
   build:
-    if: ${{ !inputs.status }}
+    if: ${{ !inputs.status && !inputs.shots_run }}
     # Intel 的机器：苹果芯片那批（macos-26）紧张时会排 15 分钟队然后被取消。编出来的包一样，两种芯片都有
     runs-on: macos-26-intel
     timeout-minutes: 45
@@ -181,8 +185,11 @@ jobs:
   # 手动运行时选了 store 才跑：把文字和截图填进 App Store Connect 的草稿，提交审核在网页上按
   store:
     needs: shots
-    if: inputs.store
+    if: ${{ !cancelled() && inputs.store && (needs.shots.result == 'success' || inputs.shots_run) }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 45
     env:
       FASTLANE_SKIP_UPDATE_CHECK: '1'
@@ -196,14 +203,16 @@ jobs:
           pattern: shots-*
           path: shots
           merge-multiple: true
+          run-id: ${{ inputs.shots_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: 按苹果的语言代码放好截图
         run: |
           for pair in en:en-US zh-Hans:zh-Hans zh-Hant:zh-Hant; do
             src=${pair%%:*}; dst=fastlane/screenshots/${pair##*:}; mkdir -p "$dst"
             for kind in iphone ipad; do
-              for f in shots/$src/$kind/*.png; do cp "$f" "$dst/${kind}_$(basename "$f")"; done
+              for f in shots/$src/$kind/[1-5]_*.png; do cp "$f" "$dst/${kind}_$(basename "$f")"; done
             done
-            test "$(ls "$dst" | wc -l)" = 12
+            test "$(ls "$dst" | wc -l)" = 10
           done
       - run: sudo gem install fastlane -v 2.243.0 --no-document
       # 密钥只给这一步

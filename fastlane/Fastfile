@@ -12,6 +12,17 @@ platform :ios do
       key_content: ENV.fetch('ASC_KEY_P8')
     )
     version = File.read('../project.yml')[/MARKETING_VERSION: "([^"]+)"/, 1]
+    # 先给每种语言建好名字：deliver 加语言时会拿主要语言的名字“MIAOW”去占，英文里这个名字已经被别的 App 用了
+    app = Spaceship::ConnectAPI::App.find(BUNDLE)
+    info = app.fetch_edit_app_info
+    have = info.get_app_info_localizations.map(&:locale)
+    Dir['metadata/*/name.txt'].each do |f|
+      locale = f.split('/')[1]
+      next if have.include?(locale)
+      name = File.read(f).strip
+      UI.message("新建语言 #{locale}：#{name}")
+      info.create_app_info_localization(attributes: { locale: locale, name: name })
+    end
     deliver(
       app_identifier: BUNDLE,
       app_version: version,
@@ -26,7 +37,6 @@ platform :ios do
       force: true
     )
     # 没有翻译的国家显示主要语言：全球上架用英文
-    app = Spaceship::ConnectAPI::App.find(BUNDLE)
     app.update(attributes: { primary_locale: 'en-US' }) unless app.primary_locale == 'en-US'
   end
 end
