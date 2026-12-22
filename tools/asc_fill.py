@@ -38,8 +38,8 @@ for info in call("GET", f"v1/apps/{app}/appInfos")["data"]:
         continue
     d = call("GET", f"v1/appInfos/{info['id']}/ageRatingDeclaration")["data"]
     fields = d["attributes"]
-    # 这几项不是“有没有”的问题，不动：儿童类别、另外指定的分级、说明网址
-    other = [k for k in fields if "verride" in k or "Url" in k or k == "kidsAgeBand"]
+    # 这几项不是“有没有”的问题，不动：儿童类别、另外指定的分级、说明网址、韩国分级编号
+    other = [k for k in fields if "verride" in k or "Url" in k or "Number" in k or k == "kidsAgeBand"]
     want = {k: ("NONE" if k in FREQ else False) for k in fields if k not in other}
     print("年龄分级 要填的:", want, "不动:", other)
     call("PATCH", "v1/ageRatingDeclarations/" + d["id"], {"data": {"type": "ageRatingDeclarations", "id": d["id"], "attributes": want}}, "年龄分级")
