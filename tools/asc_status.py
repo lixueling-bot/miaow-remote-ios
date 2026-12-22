@@ -79,6 +79,10 @@ for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
 for v in get(f"apps/{app['id']}/appStoreVersions", limit=5)["data"]:
     a = v["attributes"]
     print("商店版本", a["versionString"], a.get("appVersionState") or a.get("appStoreState"))
+    # 联系人只说填没填，不印内容
+    rd = (get(f"appStoreVersions/{v['id']}/appStoreReviewDetail").get("data") or {}).get("attributes") or {}
+    print("商店版本 审核联系人:", {k: bool(rd.get(k)) for k in ("contactFirstName", "contactLastName", "contactPhone", "contactEmail")},
+          "需要登录:", rd.get("demoAccountRequired"), "审核说明:", len(rd.get("notes") or ""), "字，内容版权:", app["attributes"].get("contentRightsDeclaration"))
     build = get(f"appStoreVersions/{v['id']}/build").get("data")
     print("商店版本 选的构建:", build and build["attributes"]["version"])
     for l in get(f"appStoreVersions/{v['id']}/appStoreVersionLocalizations")["data"]:
