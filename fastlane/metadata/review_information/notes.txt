@@ -1,0 +1,17 @@
+MIAOW Remote is a companion app for the MIAOW music player, a free desktop app for Windows and macOS (https://github.com/lixueling-bot/miaow-player/releases).
+
+HOW TO REVIEW WITHOUT THE PLAYER
+1. Open the app and tap "No player? Try the demo" on the first screen.
+2. Every page now works with a built-in sample library: albums, artists, search, cartridges, now playing, queue, editing album info, changing a cover and identifying an album.
+3. To leave the demo, go to More > "Leave demo and connect to a player".
+
+The demo plays no sound. This is expected: the app is a remote control, and music always plays on the computer, never on the phone.
+
+PERMISSIONS
+- Local Network: to find and connect to the player on the same Wi-Fi (Bonjour service _miaow._tcp, HTTP to a private address).
+- Camera: only to scan the QR code shown by the player. Please use the demo if you have no player.
+- Photos: uses the system picker, only when the user changes an album cover.
+
+"Cartridges" are flash-memory cartridges in the user's own audio hardware connected to the computer. The app only shows their status.
+
+No login is required. All albums and artists in the demo and in the screenshots are fictional.
