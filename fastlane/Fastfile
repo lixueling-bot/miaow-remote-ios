@@ -36,6 +36,14 @@ platform :ios do
       run_precheck_before_submit: false,
       force: true
     )
+    # 给审核员的说明：苹果要求先有联系人（姓名、电话、邮箱），那些在网页上填，不放进公开仓库
+    detail = app.get_edit_app_store_version.fetch_app_store_review_detail
+    if detail && detail.contact_first_name.to_s != ''
+      detail.update(attributes: { notes: File.read('review_notes.txt'), demo_account_required: false })
+      UI.success('审核说明已更新')
+    else
+      UI.important('还没填审核联系人，审核说明先不传')
+    end
     # 没有翻译的国家显示主要语言：全球上架用英文
     app.update(attributes: { primary_locale: 'en-US' }) unless app.primary_locale == 'en-US'
   end
