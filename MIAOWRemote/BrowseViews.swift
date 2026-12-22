@@ -5,6 +5,8 @@ struct ArtistsView: View {
     @EnvironmentObject var store: Store
     @State private var artists: [ArtistItem] = []
     @State private var selected: String?
+    /// 名单正被专辑页盖着，或者刚露出来、返回动画还没走完
+    @State private var covered = false
     @Environment(\.navPath) private var path
     @State private var error: String?
     @State private var filter = ""
@@ -21,7 +23,16 @@ struct ArtistsView: View {
                         .overlay(alignment: .leading) { if p.gap == 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5).ignoresSafeArea(edges: .bottom) } }
                 }
             }
-            .onChange(of: p.axis == .horizontal) { wide in if !wide, let n = selected, path.wrappedValue.isEmpty { path.wrappedValue.append(ArtistRoute(name: n, fromList: true)) } }
+            .onChange(of: p.axis == .horizontal) { wide in
+                // 盖着时合上的，要等返回露出来才量到变窄；那时再补一页会和返回动画打架，路径里多出一页，所以停在名单就好
+                if !wide, !covered, let n = selected, path.wrappedValue.isEmpty { path.wrappedValue.append(ArtistRoute(name: n, fromList: true)) }
+            }
+        }
+        .onDisappear { covered = true }
+        .task(id: path.wrappedValue.isEmpty) {
+            guard path.wrappedValue.isEmpty else { covered = true; return }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if !Task.isCancelled { covered = false }
         }
         .navigationTitle("艺人")
         .searchable(text: $filter, prompt: "找艺人")
