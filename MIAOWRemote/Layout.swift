@@ -9,7 +9,8 @@ struct Panes {
     var gap: CGFloat = 0        // 中间空多少：半折时让开折痕
 
     /// share：左边占几成。stackOnFold：像笔记本那样半折（折痕横着）时要不要上下分开
-    init(_ geo: GeometryProxy, share: CGFloat = 0.42, stackOnFold: Bool = false) {
+    /// between：没有折痕时两半之间空多少（两边都是圆角卡片时要留缝）
+    init(_ geo: GeometryProxy, share: CGFloat = 0.42, between: CGFloat = 0, stackOnFold: Bool = false) {
         let size = geo.size
         if let f = Panes.fold(geo) {
             if f.height > f.width, f.minX > 200, size.width - f.maxX > 200 {
@@ -20,7 +21,7 @@ struct Panes {
             }
         }
         if size.width >= 560, size.width > size.height {
-            axis = .horizontal; first = (size.width * share).rounded()
+            axis = .horizontal; first = ((size.width - between) * share).rounded(); gap = between
         }
     }
 
@@ -36,7 +37,7 @@ struct Panes {
     }
 }
 
-/// iPhone Duo 合上、展开横放时，系统把标签栏和按钮竖着摆在侧边。横着滚的一排别钻到它底下去
+/// iPhone Duo 合上、展开横放时，系统把标签栏和按钮竖着摆在侧边。横着滚的一排到它跟前就淡出，别钻到底下去
 struct ClearOfSideBar: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 27.1, *) { Clip(content: content) } else { content }
@@ -45,7 +46,16 @@ struct ClearOfSideBar: ViewModifier {
     private struct Clip<C: View>: View {
         @Environment(\.toolbarVerticalEdge) private var edge
         let content: C
-        var body: some View { content.clipShape(Rectangle().inset(by: edge == nil ? -2000 : 0)) }
+        var body: some View {
+            content.mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 14)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 14)
+                }
+                .padding(.horizontal, edge == nil ? -2000 : 0)
+            }
+        }
     }
 }
 

@@ -54,9 +54,9 @@ struct AlbumDetailView: View {
             p.layout {
                 if p.axis == .horizontal {
                     ScrollView {
-                        // 矮的时候（手机横着）封面让小一点，“播放”按钮不滚就要看得到
+                        // 矮的时候（手机横着）换紧凑的排法，“播放”按钮不滚就要看得到
                         let low = geo.size.height < 520
-                        header(a, row: false, cover: min(p.first - 56, geo.size.height * (low ? 0.36 : 0.55)))
+                        header(a, low ? .compact : .stack, cover: low ? 88 : min(p.first - 56, geo.size.height * 0.55))
                             .padding(.horizontal, 20)
                             .frame(minHeight: low ? nil : geo.size.height)
                     }
@@ -72,7 +72,9 @@ struct AlbumDetailView: View {
             if let size {
                 let row = size.width >= 560
                 Section {
-                    header(a, row: row, cover: row ? 240 : min(360, size.width - 96, size.height * 0.42))
+                    // 左右各让 16：这一行会被系统裁成大圆角，贴边的话封面的角会缺一块
+                    header(a, row ? .row : .stack, cover: row ? 240 : min(360, size.width - 96, size.height * 0.42))
+                        .padding(.horizontal, row ? 16 : 0)
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
             }
@@ -98,9 +100,11 @@ struct AlbumDetailView: View {
         .refreshable { await load() }
     }
 
-    /// row：封面在左、资料和按钮在右；不然上下排、居中
-    private func header(_ a: AlbumDetail, row wide: Bool, cover side: CGFloat) -> some View {
-        let playingOther = store.state?.track != nil && store.state?.track?.albumId != a.id
+    /// stack：上下排、居中；row：封面在左、资料和按钮在右；compact：小封面挨着资料，按钮在下面
+    private enum HeaderStyle { case stack, row, compact }
+
+    private func header(_ a: AlbumDetail, _ style: HeaderStyle, cover side: CGFloat) -> some View {
+        let wide = style != .stack
         let first = a.tracks.first?.load
         let align: HorizontalAlignment = wide ? .leading : .center
         let textAlign: TextAlignment = wide ? .leading : .center
@@ -109,58 +113,79 @@ struct AlbumDetailView: View {
             if uploading { ProgressView().scaleEffect(1.4).padding(30).background(.ultraThinMaterial, in: Circle()) }
         }
         .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
-        let info = VStack(alignment: align, spacing: 14) {
-            VStack(alignment: align, spacing: 4) {
-                Text(a.name).font(wide ? .title.weight(.semibold) : .title3.weight(.semibold)).multilineTextAlignment(textAlign)
-                if let ar = a.artist, !ar.isEmpty {
-                    Button { showArtist = true } label: { Text(ar).foregroundStyle(Theme.accentText) }.buttonStyle(.borderless)
-                }
-                Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-                if let s = a.idState, s != "matched" {
-                    Button { showIdentify = true } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "questionmark.circle")
-                            Text(s == "candidates" ? "有 \(a.candidates ?? 0) 个识别候选待确认" : s == "unknown" ? "没认出来，手动找" : "还没识别")
-                        }
-                        .font(.caption)
-                    }
-                    .padding(.top, 2)
-                }
+        let info = VStack(alignment: align, spacing: 4) {
+            Text(a.name).font(style == .row ? .title.weight(.semibold) : style == .stack ? .title3.weight(.semibold) : .headline)
+                .lineLimit(style == .compact ? 3 : nil).multilineTextAlignment(textAlign)
+            if let ar = a.artist, !ar.isEmpty {
+                Button { showArtist = true } label: { Text(ar).foregroundStyle(Theme.accentText) }.buttonStyle(.borderless)
             }
-            HStack(spacing: 12) {
-                Button { Task { await store.playAlbum(a.id) } } label: {
-                    HStack(spacing: 6) { Image(systemName: "play.fill"); Text("播放") }.frame(minWidth: 110).padding(.vertical, 4)
-                }
-                .buttonStyle(.borderedProminent)
-                if playingOther {
-                    Button { Task { await store.queueAlbum(a.id, on: a.queued != true); await load() } } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: a.queued == true ? "checkmark" : "text.append")
-                            Text(a.queued == true ? "已排好" : "接着放这张")
-                        }
-                        .padding(.vertical, 4)
+            Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
+            if let s = a.idState, s != "matched" {
+                Button { showIdentify = true } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "questionmark.circle")
+                        Text(s == "candidates" ? "有 \(a.candidates ?? 0) 个识别候选待确认" : s == "unknown" ? "没认出来，手动找" : "还没识别")
                     }
-                    .buttonStyle(.bordered)
+                    .font(.caption)
                 }
+                .padding(.top, 2)
             }
-            if let f = first { Text(waitText(f)).font(.caption).foregroundStyle(.secondary) }
         }
+        let wait = first.map { Text(waitText($0)).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign) }
         return Group {
-            if wide {
+            switch style {
+            case .row:
                 HStack(alignment: .center, spacing: 28) {
                     cover.frame(width: side, height: side)
-                    info.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 14) { info; buttons(a); wait }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-            } else {
+            case .stack:
                 VStack(spacing: 14) {
                     cover.frame(width: max(side, 120), height: max(side, 120))
                     info
+                    buttons(a)
+                    wait
+                }
+            case .compact:
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center, spacing: 14) { cover.frame(width: side, height: side); info }
+                    buttons(a).frame(maxWidth: .infinity)
+                    wait
                 }
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
+    }
+
+    /// “播放”和“接着放这张”：放得下就并排，放不下就上下排，字不折行
+    private func buttons(_ a: AlbumDetail) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { playButton(a, fill: false); queueButton(a, fill: false) }
+            VStack(spacing: 10) { playButton(a, fill: true); queueButton(a, fill: true) }
+        }
+    }
+
+    private func playButton(_ a: AlbumDetail, fill: Bool) -> some View {
+        Button { Task { await store.playAlbum(a.id) } } label: {
+            HStack(spacing: 6) { Image(systemName: "play.fill"); Text("播放").lineLimit(1) }
+                .frame(minWidth: 110, maxWidth: fill ? .infinity : nil).padding(.vertical, 4)
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
+    @ViewBuilder private func queueButton(_ a: AlbumDetail, fill: Bool) -> some View {
+        if let t = store.state?.track, t.albumId != a.id {
+            Button { Task { await store.queueAlbum(a.id, on: a.queued != true); await load() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: a.queued == true ? "checkmark" : "text.append")
+                    Text(a.queued == true ? "已排好" : "接着放这张").lineLimit(1)
+                }
+                .frame(maxWidth: fill ? .infinity : nil).padding(.vertical, 4)
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     private func waitText(_ l: LoadInfo) -> String {
@@ -183,8 +208,11 @@ struct AlbumDetailView: View {
             Divider()
             Button { showIdentify = true } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
             Button { Task { await runIdentify() } } label: { Label("重新识别", systemImage: "arrow.clockwise") }
-        } label: { Image(systemName: "ellipsis.circle") }
+        } label: { Label("更多", systemImage: moreIcon) }
     }
+
+    /// iOS 26 起按钮自带圆底，再套一个圈就重了
+    private var moreIcon: String { if #available(iOS 26.0, *) { return "ellipsis" } else { return "ellipsis.circle" } }
 
     private func load() async {
         guard let api = store.api else { return }

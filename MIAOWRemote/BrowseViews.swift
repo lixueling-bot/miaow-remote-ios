@@ -5,27 +5,46 @@ struct ArtistsView: View {
     @EnvironmentObject var store: Store
     @State private var artists: [ArtistItem] = []
     @State private var selected: String?
+    @State private var pushed = false
     @State private var error: String?
     @State private var filter = ""
 
-    /// 宽的时候左边名单、右边这位的专辑；窄的时候点进去。选中的是谁只有这一份，开合之间不会丢
+    /// 宽的时候左边名单、右边这位的专辑；窄的时候点进去。选中的是谁只有这一份，开合之间不会丢：
+    /// 展开时点进去的那页退回两栏，合上时再点回这一位
     var body: some View {
         GeometryReader { geo in
             let p = Panes(geo, share: 0.38)
             p.layout {
                 list(wide: p.axis == .horizontal).firstPane(p)
                 if p.axis == .horizontal {
-                    Divider().ignoresSafeArea()
-                    if let n = selected ?? artists.first?.name { ArtistAlbumsGrid(name: n).id(n) } else { Color.clear }
+                    Group { if let n = selected ?? artists.first?.name { ArtistAlbumsGrid(name: n).id(n) } else { Color.clear } }
+                        .overlay(alignment: .leading) { if p.gap == 0 { Divider().ignoresSafeArea(edges: .bottom) } }
                 }
             }
-            .navigationDestination(isPresented: Binding(get: { p.axis == nil && selected != nil }, set: { if !$0 && p.axis == nil { selected = nil } })) {
-                if let n = selected { ArtistDetailView(name: n) }
+            .onChange(of: p.axis == .horizontal) { wide in if !wide, selected != nil { pushed = true } }
+        }
+        .navigationDestination(isPresented: $pushed) {
+            if let n = selected {
+                // 名单这时在底下，不会重新排版，所以由这一页自己看够不够宽
+                ArtistDetailView(name: n).background {
+                    GeometryReader { g in
+                        let wide = Panes(g).axis == .horizontal
+                        Color.clear.onAppear { if wide { unpush() } }.onChange(of: wide) { if $0 { unpush() } }
+                    }
+                }
             }
         }
         .navigationTitle("艺人")
         .searchable(text: $filter, prompt: "找艺人")
         .task(id: store.albumsRev) { await load() }
+    }
+
+    private func unpush() {
+        Task { @MainActor in
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { pushed = false }
+        }
     }
 
     private func list(wide: Bool) -> some View {
@@ -35,7 +54,7 @@ struct ArtistsView: View {
             }
             ForEach(artists.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }) { a in
                 let on = wide && a.name == (selected ?? artists.first?.name)
-                Button { selected = a.name } label: {
+                Button { selected = a.name; if !wide { pushed = true } } label: {
                     HStack(spacing: 12) {
                         CoverView(album: a.coverAlbum, rev: a.coverAlbum.flatMap { store.album($0)?.cover }, size: 120, corner: 22).frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 2) {
@@ -48,7 +67,9 @@ struct ArtistsView: View {
                     .contentShape(Rectangle())
                 }
                 .foregroundStyle(.primary)
-                .listRowBackground(on ? Theme.accent.opacity(0.22) : Color.clear)
+                .listRowInsets(wide ? EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12) : nil)
+                .listRowSeparator(wide ? .hidden : .automatic)
+                .listRowBackground(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(on ? Theme.accent.opacity(0.28) : .clear).padding(.horizontal, 6))
             }
         }
         .listStyle(.plain)
@@ -168,19 +189,19 @@ struct CardsView: View {
     /// 宽的时候左边卡位、右边卡里的歌；窄的时候一列到底
     var body: some View {
         GeometryReader { geo in
-            let two = Panes(geo, share: 0.5)
+            let two = Panes(geo, share: 0.5, between: 16)
             two.layout {
                 List {
                     if let p = page {
                         if !p.connected {
                             NoteView(icon: "sdcard", text: p.wanted == true ? L("卡带库没连上（播放器在等它）") : L("这台播放器现在没用卡带库"))
                         } else {
-                            Section {
-                                if let f = p.firmware { LabeledContent("固件", value: f) }
-                                if let w = p.writing, !w.isEmpty { LabeledContent("写卡", value: w) }
-                            }
                             Section("卡位") { ForEach(p.slots) { s in SlotRow(slot: s) } }
                             if two.axis == nil { songs(p) }
+                            Section {
+                                if let w = p.writing, !w.isEmpty { LabeledContent("写卡", value: w) }
+                                if let f = p.firmware { LabeledContent("固件", value: f) }
+                            }
                         }
                     } else if let e = error {
                         NoteView(icon: "wifi.exclamationmark", text: e)
@@ -272,10 +293,10 @@ struct MoreView: View {
     /// 宽的时候左边是能点进去的，右边是这台播放器和帮助
     var body: some View {
         GeometryReader { geo in
-            let two = Panes(geo, share: 0.5)
+            let two = Panes(geo, share: 0.5, between: 16)
             two.layout {
-                List { tools; if two.axis == nil { player; about } }.firstPane(two)
-                if two.axis == .horizontal { List { player; about } }
+                List { tools; if two.axis == nil { player; links; logo } }.firstPane(two)
+                if two.axis == .horizontal { List { links; player; logo } }
             }
         }
         .navigationTitle("更多")
@@ -311,11 +332,14 @@ struct MoreView: View {
         }
     }
 
-    @ViewBuilder private var about: some View {
+    private var links: some View {
         Section {
             Link(destination: Links.help) { Label("使用帮助", systemImage: "questionmark.circle") }
             Link(destination: Links.privacy) { Label("隐私政策", systemImage: "hand.raised") }
         }
+    }
+
+    private var logo: some View {
         Section {
             HStack {
                 Spacer()
