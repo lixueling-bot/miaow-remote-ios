@@ -24,7 +24,8 @@ struct AlbumDetailView: View {
                 ProgressView()
             }
         }
-        .navigationTitle(album?.name ?? "")
+        // 标题一开始就要有字：空着的话系统先不留标题栏的位置，取到名字后标题栏才冒出来，整页往下掉一截
+        .navigationTitle(album?.name ?? store.album(albumId)?.name ?? " ")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album { menu(a) } } }
         .sheet(isPresented: $showEdit) {
