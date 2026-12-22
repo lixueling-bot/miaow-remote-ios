@@ -24,6 +24,10 @@ on:
         description: （和 status 一起选）给还没接受的内部测试员重发 TestFlight 邀请
         type: boolean
         default: false
+      fill:
+        description: （和 status 一起选）草稿里填年龄分级、免费、上架地区、版权（不提交审核）
+        type: boolean
+        default: false
       add_domain:
         description: （和 status 一起选）把后台用户里邮箱是这个域名的人加进内部测试组，如 me.com
         type: string
@@ -52,6 +56,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install -q pyjwt cryptography requests
+      - run: python3 tools/asc_fill.py
+        if: inputs.fill
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
       - run: python3 tools/asc_status.py ${{ inputs.reinvite && '--reinvite' || '' }} ${ADD_DOMAIN:+--add-domain "$ADD_DOMAIN"} ${TRY_NAMES:+--try-names "$TRY_NAMES"}
         env:
           ADD_DOMAIN: ${{ inputs.add_domain }}
