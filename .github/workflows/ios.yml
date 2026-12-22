@@ -36,6 +36,10 @@ on:
         description: （和 status 一起选）英文商店名按顺序试，竖线隔开，第一个能用的就填进草稿
         type: string
         default: ''
+      submit:
+        description: （和 status 一起选）选最新构建，正式提交审核（审核通过后手动发布）。不选时只检查还缺什么
+        type: boolean
+        default: false
       store:
         description: 截商店截图，连同 fastlane/metadata 的文字填到 App Store Connect（只填草稿，不提交审核）
         type: boolean
@@ -66,6 +70,11 @@ jobs:
         env:
           ADD_DOMAIN: ${{ inputs.add_domain }}
           TRY_NAMES: ${{ inputs.try_names }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      - run: python3 tools/asc_submit.py ${{ inputs.submit && '--go' || '' }}
+        env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
