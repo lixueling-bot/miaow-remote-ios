@@ -39,6 +39,11 @@ for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
     print("测试组", a["name"], "内部" if a["isInternalGroup"] else "外部", "自动分发:", a.get("hasAccessToAllBuilds"),
           "人数:", len(testers), [t["attributes"].get("state") for t in testers], "版本:", [x["attributes"]["version"] for x in builds])
 
+    # 只印邮箱 @ 后面的部分，看邀请发到哪种邮箱；和后台用户是不是同一个人
+    users = {(u["attributes"].get("username") or "").lower(): u["attributes"].get("roles") for u in get("users", limit=100)["data"]}
+    for t in testers:
+        mail = (t["attributes"].get("email") or "").lower()
+        print("测试组 成员邮箱 @" + mail.split("@")[-1], "后台用户:", users.get(mail), "邀请方式:", t["attributes"].get("inviteType"))
     if "--reinvite" in sys.argv and a["isInternalGroup"]:
         for t in testers:
             if t["attributes"].get("state") in ("INVITED", "NOT_INVITED"):
