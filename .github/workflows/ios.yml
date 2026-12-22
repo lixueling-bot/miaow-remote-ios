@@ -16,6 +16,10 @@ on:
         description: 签名并传到 TestFlight（不管哪个分支）
         type: boolean
         default: false
+      status:
+        description: 只查 App Store Connect 上的状态，不编译
+        type: boolean
+        default: false
       store:
         description: 截商店截图，连同 fastlane/metadata 的文字填到 App Store Connect（只填草稿，不提交审核）
         type: boolean
@@ -25,7 +29,21 @@ permissions:
   contents: read
 
 jobs:
+  status:
+    if: inputs.status
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q pyjwt cryptography requests
+      - run: python3 tools/asc_status.py
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+
   build:
+    if: ${{ !inputs.status }}
     # Intel 的机器：苹果芯片那批（macos-26）紧张时会排 15 分钟队然后被取消。编出来的包一样，两种芯片都有
     runs-on: macos-26-intel
     timeout-minutes: 45
