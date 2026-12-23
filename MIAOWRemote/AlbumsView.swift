@@ -112,7 +112,8 @@ struct AlbumWall: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .background { GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 } } }
+        // 别用 GeometryReader + onChange：iPhone Duo 半折着合上时宽度连变几次，最后一次会漏掉，就卡成一列
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 
