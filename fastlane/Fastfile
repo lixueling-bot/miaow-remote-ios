@@ -14,7 +14,11 @@ platform :ios do
     version = File.read('../project.yml')[/MARKETING_VERSION: "([^"]+)"/, 1]
     # 先给每种语言建好名字：deliver 加语言时会拿主要语言的名字“MIAOW”去占，英文里这个名字已经被别的 App 用了
     app = Spaceship::ConnectAPI::App.find(BUNDLE)
-    info = app.fetch_edit_app_info
+    # 上一版已经上架时，要先建好新版本，才有可以改的资料
+    app.ensure_version!(version, platform: Spaceship::ConnectAPI::Platform::IOS)
+    info = nil
+    12.times { break if (info = app.fetch_edit_app_info); sleep 5 }
+    UI.user_error!('苹果还没准备好新版本的资料，过几分钟再试') unless info
     have = info.get_app_info_localizations.map(&:locale)
     Dir['metadata/*/name.txt'].each do |f|
       locale = f.split('/')[1]
