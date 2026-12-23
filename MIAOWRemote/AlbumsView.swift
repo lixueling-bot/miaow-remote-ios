@@ -20,7 +20,6 @@ struct AlbumsView: View {
 
     /// “卡里有的歌”那一排封面：手机 120，iPad 这类宽屏 160
     private var strip: CGFloat { hSize == .regular ? 160 : 120 }
-    private var cell: GridItem { .albumCell(hSize) }
 
     var body: some View {
         ScrollView {
@@ -58,13 +57,9 @@ struct AlbumsView: View {
             } else if store.albums.isEmpty {
                 ProgressView().padding(60)
             } else {
-                LazyVGrid(columns: [cell], spacing: 20) {
-                    ForEach(shown) { a in
-                        NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a) }.buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
-                .padding(.bottom, 20)
+                AlbumWall(albums: shown)
+                    .padding(.horizontal)
+                    .padding(.bottom, 20)
             }
         }
         .navigationTitle("专辑")
@@ -94,23 +89,45 @@ struct AlbumsView: View {
     }
 }
 
-struct AlbumCell: View {
-    let album: AlbumBrief
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            CoverView(album: album.id, rev: album.cover, size: 400)
-            Text(album.name).font(.subheadline.weight(.medium)).lineLimit(1)
-            Text([album.artist, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+/// 一面专辑墙：能放几列放几列，再窄也至少两列。
+/// iPhone 的“显示缩放”调成大字版时，整个屏幕只当 320 点宽来用，按原来的格子宽度只放得下一列，封面就占满一屏
+struct AlbumWall: View {
+    let albums: [AlbumBrief]
+    @Environment(\.horizontalSizeClass) private var hSize
+    @State private var width: CGFloat = 0
+
+    /// 宽屏上封面大一些，不至于一排挤十几张小图
+    private var columns: [GridItem] {
+        let (low, high, gap): (CGFloat, CGFloat, CGFloat) = hSize == .regular ? (180, 260, 20) : (150, 240, 16)
+        if width > 0, width < low * 2 + gap {
+            return Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2)
         }
-        .contentShape(Rectangle())
+        return [GridItem(.adaptive(minimum: low, maximum: high), spacing: gap, alignment: .top)]
+    }
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 20) {
+            ForEach(albums) { a in
+                NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a) }.buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background { GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 } } }
     }
 }
 
-extension GridItem {
-    /// 专辑墙每格的宽度范围：宽屏上封面大一些，不至于一排挤十几张小图
-    static func albumCell(_ h: UserInterfaceSizeClass?) -> GridItem {
-        h == .regular ? GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 20)
-                      : GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16)
+struct AlbumCell: View {
+    let album: AlbumBrief
+    @Environment(\.dynamicTypeSize) private var type
+    /// 字调得很大时一行放不下几个字，多给一行
+    private var lines: Int { type.isAccessibilitySize ? 2 : 1 }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            CoverView(album: album.id, rev: album.cover, size: 400)
+            Text(album.name).font(.subheadline.weight(.medium)).lineLimit(lines)
+            Text([album.artist, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(lines)
+        }
+        .contentShape(Rectangle())
     }
 }
