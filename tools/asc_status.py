@@ -25,6 +25,7 @@ def get(path, **params):
 
 app = get("apps", **{"filter[bundleId]": BUNDLE})["data"][0]
 print("App:", app["attributes"]["name"], app["attributes"]["primaryLocale"])
+print("商店版本 链接: https://apps.apple.com/app/id" + app["id"])
 
 for b in get("builds", **{"filter[app]": app["id"], "sort": "-uploadedDate", "limit": 5})["data"]:
     a = b["attributes"]
