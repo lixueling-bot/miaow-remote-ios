@@ -2,3 +2,5 @@
 • Fixed: an album could fail to open from an artist's page.
 • Album covers no longer jump in size when you open an album.
 • iPhone held sideways: track and artist names no longer run under the title or the search field, and the start-time hint is no longer hidden.
+• Fixed: “Change cover” and other menu items sometimes did nothing, and tapping an album's cover could open the match list by mistake.
+• Very large text sizes and artist search on iPad now display correctly.

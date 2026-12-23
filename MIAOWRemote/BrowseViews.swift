@@ -12,6 +12,10 @@ struct ArtistsView: View {
     @State private var error: String?
     @State private var filter = ""
 
+    /// 筛出来的名单，和右边那栏该显示谁：选中的那位不在筛出来的里面，就显示第一位
+    private var shown: [ArtistItem] { artists.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) } }
+    private var current: String? { let l = shown; return l.first { $0.name == selected }?.name ?? l.first?.name }
+
     /// 宽的时候左边名单、右边这位的专辑；窄的时候点进去。选中的是谁只有这一份，开合之间不会丢：
     /// 展开时点进去的那页退回两栏，合上时再点回这一位
     var body: some View {
@@ -21,7 +25,7 @@ struct ArtistsView: View {
             p.layout {
                 list(wide: p.axis == .horizontal).softTopEdge(p.axis == .horizontal).cutTop(low).firstPane(p)
                 if p.axis == .horizontal {
-                    Group { if let n = selected ?? artists.first?.name { ArtistAlbumsGrid(name: n).id(n) } else { Color.clear } }
+                    Group { if let n = current { ArtistAlbumsGrid(name: n).id(n) } else { Color.clear } }
                         .softTopEdge(true).cutTop(low)
                         .overlay(alignment: .leading) { if p.gap == 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5).ignoresSafeArea(edges: .bottom) } }
                 }
@@ -43,12 +47,13 @@ struct ArtistsView: View {
     }
 
     private func list(wide: Bool) -> some View {
-        List {
+        let now = current
+        return List {
             if artists.isEmpty, let e = error {
                 NoteView(icon: "wifi.exclamationmark", text: e) { Task { await load() } }
             }
-            ForEach(artists.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }) { a in
-                let on = wide && a.name == (selected ?? artists.first?.name)
+            ForEach(shown) { a in
+                let on = wide && a.name == now
                 Button { selected = a.name; if !wide { path.wrappedValue.append(ArtistRoute(name: a.name, fromList: true)) } } label: {
                     HStack(spacing: 12) {
                         CoverView(album: a.coverAlbum, rev: a.coverAlbum.flatMap { store.album($0)?.cover }, size: 120, corner: 22).frame(width: 44, height: 44)
@@ -260,6 +265,7 @@ struct SlotRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Text("\(slot.n)").font(.title3.monospacedDigit().weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)    // 圈是定死的 30 点
                 .frame(width: 30, height: 30)
                 .background(Circle().strokeBorder(slot.current == true ? Theme.accent : Color(white: 0.3), lineWidth: 1.5))
             VStack(alignment: .leading, spacing: 3) {

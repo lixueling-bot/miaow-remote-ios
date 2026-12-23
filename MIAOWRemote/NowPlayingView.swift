@@ -36,6 +36,7 @@ struct MiniPlayer: View {
         .buttonStyle(.plain)
         .padding(.horizontal, narrow ? 10 : 14)
         .background { GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 } } }
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)   // 播放栏高度是系统定死的，字再大就被切掉、按钮叠在一起
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
     }
@@ -172,16 +173,12 @@ struct NowPlayingControls: View {
             .foregroundStyle(.primary)
 
             HStack {
-                Menu {
-                    Picker("循环", selection: Binding(get: { s?.repeat ?? "off" }, set: { m in Task { await store.setRepeat(m) } })) {
-                        Text("不循环").tag("off")
-                        Text("整张循环").tag("album")
-                        Text("单曲循环").tag("track")
-                    }
-                } label: {
-                    Label(repeatText(s?.repeat), systemImage: s?.repeat == "track" ? "repeat.1" : "repeat")
-                        .foregroundStyle(s?.repeat == nil || s?.repeat == "off" ? Color.secondary : Theme.accent)
+                PickMenu(title: "循环", items: [("off", "不循环"), ("album", "整张循环"), ("track", "单曲循环")],
+                         current: s?.repeat ?? "off", pick: { m in Task { await store.setRepeat(m) } }) { m in
+                    Label(repeatText(m), systemImage: m == "track" ? "repeat.1" : "repeat")
+                        .foregroundStyle(m == "off" ? Color.secondary : Theme.accent)
                 }
+                .equatable()
                 Spacer()
                 if s?.output == "cart" {
                     Label("卡带库", systemImage: "sdcard").foregroundStyle(.secondary)

@@ -20,7 +20,9 @@ struct Panes {
                 axis = .vertical; first = f.minY; gap = f.height; return
             }
         }
-        if size.width >= 560, size.width > size.height {
+        // 键盘弹出来会把高度吃掉一大截，要加回去，不然 iPad 竖着一打字就被当成横着、变成两栏
+        let keyboard = geo.safeAreaInsets.bottom > 200 ? geo.safeAreaInsets.bottom : 0
+        if size.width >= 560, size.width > size.height + keyboard {
             axis = .horizontal; first = ((size.width - between) * share).rounded(); gap = between
         }
     }
@@ -102,5 +104,25 @@ extension View {
     func firstPane(_ p: Panes) -> some View {
         frame(width: p.axis == .horizontal ? p.first : nil, height: p.axis == .vertical ? p.first : nil)
             .frame(maxWidth: p.axis == .horizontal ? nil : .infinity)
+    }
+}
+
+/// 几选一的菜单。播放状态每秒刷新，页面跟着重画；菜单正开着时要是也被重建，点菜单项就会落空。
+/// 所以单独成一个视图，选中的那项变了才重画（用的时候接上 .equatable()）
+struct PickMenu<Face: View>: View, Equatable {
+    let title: LocalizedStringKey
+    let items: [(tag: String, name: LocalizedStringKey)]
+    let current: String
+    let pick: (String) -> Void
+    @ViewBuilder let face: (String) -> Face
+
+    static func == (a: Self, b: Self) -> Bool { a.current == b.current }
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: Binding(get: { current }, set: { pick($0) })) {
+                ForEach(items, id: \.tag) { Text($0.name).tag($0.tag) }
+            }
+        } label: { face(current) }
     }
 }

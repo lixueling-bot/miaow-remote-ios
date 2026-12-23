@@ -63,7 +63,7 @@ struct EditInfo: Codable, Hashable {
     var genre: EditField?
 }
 
-struct AlbumDetail: Codable, Identifiable {
+struct AlbumDetail: Codable, Identifiable, Hashable {
     var id: Int64
     var title: String?
     var artist: String?
@@ -92,7 +92,7 @@ struct AlbumDetail: Codable, Identifiable {
     }
 }
 
-struct PlayerState: Codable {
+struct PlayerState: Codable, Hashable {
     var rev: Int?
     var output: String?         // cart / cart_offline / local
     var state: String?          // playing / paused / stopped

@@ -12,6 +12,7 @@ struct AlbumDetailView: View {
     @State private var showEdit = false
     @State private var showIdentify = UserDefaults.standard.bool(forKey: "shotIdentify")   // 截图自检用
     @State private var photo: PhotosPickerItem?
+    @State private var showPhotos = false
     @State private var uploading = false
 
     var body: some View {
@@ -34,6 +35,8 @@ struct AlbumDetailView: View {
         .sheet(isPresented: $showIdentify) {
             if let a = album { NavigationStack { CandidatesView(albumId: a.id) { album = $0 } }.environmentObject(store) }
         }
+        // 相册从页面上打开。PhotosPicker 直接放进菜单里的话，菜单一收起它也没了，常常点了没反应
+        .photosPicker(isPresented: $showPhotos, selection: $photo, matching: .images)
         .onChange(of: photo) { item in
             guard let item = item else { return }
             Task { await upload(item) }
@@ -132,6 +135,7 @@ struct AlbumDetailView: View {
                     }
                     .font(.caption)
                 }
+                .buttonStyle(.borderless)     // 不写的话，列表里整行（连封面）都会变成这个按钮
                 .padding(.top, 2)
             }
         }
@@ -202,24 +206,26 @@ struct AlbumDetailView: View {
     }
 
     private func menu(_ a: AlbumDetail) -> some View {
-        Menu {
-            Button { showEdit = true } label: { Label("编辑资料", systemImage: "pencil") }
-            PhotosPicker(selection: $photo, matching: .images) { Label("换封面（从相册选）", systemImage: "photo") }
-            if a.coverSource == "user" {
-                Button { Task { await post("/v1/album/cover_reset", L("恢复了原来的封面")) } } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+        AlbumMenu(ownCover: a.coverSource == "user") { item in
+            switch item {
+            case .edit: showEdit = true
+            case .cover: showPhotos = true
+            case .resetCover: Task { await post("/v1/album/cover_reset", L("恢复了原来的封面")) }
+            case .candidates: showIdentify = true
+            case .identify: Task { await runIdentify() }
             }
-            Divider()
-            Button { showIdentify = true } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
-            Button { Task { await runIdentify() } } label: { Label("重新识别", systemImage: "arrow.clockwise") }
-        } label: { Label("更多", systemImage: moreIcon) }
+        }
+        .equatable()
     }
 
-    /// iOS 26 起按钮自带圆底，再套一个圈就重了
-    private var moreIcon: String { if #available(iOS 26.0, *) { return "ellipsis" } else { return "ellipsis.circle" } }
 
     private func load() async {
         guard let api = store.api else { return }
-        do { album = try await api.get("/v1/album", ["id": String(albumId)]); error = nil }
+        do {
+            let a: AlbumDetail = try await api.get("/v1/album", ["id": String(albumId)])
+            if a != album { album = a }     // 每 3 秒来一次，没变就别重画
+            if error != nil { error = nil }
+        }
         catch { if album == nil { self.error = error.localizedDescription } }
     }
 
@@ -385,5 +391,31 @@ struct EditAlbumView: View {
             store.say(L("资料改好了"))
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// 右上角的菜单。播放状态每秒刷新，专辑页跟着重画；菜单正开着时要是也被重建，点菜单项就会落空。
+/// 所以单独成一个视图，只有菜单里的内容真变了才重画
+private struct AlbumMenu: View, Equatable {
+    enum Item { case edit, cover, resetCover, candidates, identify }
+    let ownCover: Bool
+    let pick: (Item) -> Void
+
+    /// iOS 26 起按钮自带圆底，再套一个圈就重了
+    private var moreIcon: String { if #available(iOS 26.0, *) { return "ellipsis" } else { return "ellipsis.circle" } }
+
+    static func == (a: Self, b: Self) -> Bool { a.ownCover == b.ownCover }
+
+    var body: some View {
+        Menu {
+            Button { pick(.edit) } label: { Label("编辑资料", systemImage: "pencil") }
+            Button { pick(.cover) } label: { Label("换封面（从相册选）", systemImage: "photo") }
+            if ownCover {
+                Button { pick(.resetCover) } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+            }
+            Divider()
+            Button { pick(.candidates) } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
+            Button { pick(.identify) } label: { Label("重新识别", systemImage: "arrow.clockwise") }
+        } label: { Label("更多", systemImage: moreIcon) }
     }
 }

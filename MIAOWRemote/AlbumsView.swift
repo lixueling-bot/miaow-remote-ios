@@ -72,14 +72,9 @@ struct AlbumsView: View {
         .searchable(text: $filter, prompt: "在专辑墙里找")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Picker("排序", selection: $store.sort) {
-                        Text("按专辑名").tag("title")
-                        Text("按艺人").tag("artist")
-                        Text("按年份").tag("year")
-                        Text("最近加入").tag("added")
-                    }
-                } label: { Image(systemName: "arrow.up.arrow.down") }
+                PickMenu(title: "排序", items: [("title", "按专辑名"), ("artist", "按艺人"), ("year", "按年份"), ("added", "最近加入")],
+                         current: store.sort, pick: { store.sort = $0 }) { _ in Image(systemName: "arrow.up.arrow.down") }
+                    .equatable()
             }
         }
         .refreshable { await store.reloadAlbums(); await loadReady() }
