@@ -171,6 +171,7 @@ struct NowPlayingControls: View {
                 Button { Task { await store.next() } } label: { Image(systemName: "forward.fill").font(.title) }
             }
             .foregroundStyle(.primary)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)    // 再大，这一排就比 320 点的屏幕宽，整页的字都被撑出右边
 
             HStack {
                 PickMenu(title: "循环", items: [("off", "不循环"), ("album", "整张循环"), ("track", "单曲循环")],
