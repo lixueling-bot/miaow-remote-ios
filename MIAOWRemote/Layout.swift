@@ -70,8 +70,18 @@ struct ClearOfSideBar: ViewModifier {
     }
 }
 
+/// 分两栏时，两栏都写明顶上要淡出。不写的话：竖着打开再转成横的，系统不给右边那栏做淡出，
+/// 字会从标题底下穿过去；只滚一栏时，标题栏的底色也只有半截、带硬边
+struct SoftTopEdge: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) { content.scrollEdgeEffectStyle(on ? .soft : nil, for: .top) } else { content }
+    }
+}
+
 extension View {
     func clearOfSideBar() -> some View { modifier(ClearOfSideBar()) }
+    func softTopEdge(_ on: Bool) -> some View { modifier(SoftTopEdge(on: on)) }
 
     /// 放在 Panes 前一半里
     func firstPane(_ p: Panes) -> some View {

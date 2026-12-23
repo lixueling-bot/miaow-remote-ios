@@ -61,9 +61,11 @@ struct AlbumDetailView: View {
                             .padding(.horizontal, low ? 12 : 20)
                             .frame(minHeight: low ? nil : geo.size.height)
                     }
+                    .softTopEdge(p.axis == .horizontal)
                     .firstPane(p)
                 }
                 tracks(a, header: p.axis == .horizontal ? nil : geo.size)
+                    .softTopEdge(p.axis == .horizontal)
             }
         }
     }
@@ -151,12 +153,12 @@ struct AlbumDetailView: View {
             case .compact:
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .center, spacing: 12) { cover.frame(width: side, height: side); info }
-                    VStack(spacing: 10) { playButton(a, fill: true); queueButton(a, fill: true) }
+                    buttons(a)       // 放得下就并排，省一行：手机横着时下面那句话才不会被播放栏盖住
                     wait
                 }
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: style == .compact ? .leading : .center)
         .padding(.vertical, 12)
     }
 

@@ -17,9 +17,10 @@ struct ArtistsView: View {
         GeometryReader { geo in
             let p = Panes(geo, share: 0.38)
             p.layout {
-                list(wide: p.axis == .horizontal).firstPane(p)
+                list(wide: p.axis == .horizontal).softTopEdge(p.axis == .horizontal).firstPane(p)
                 if p.axis == .horizontal {
                     Group { if let n = selected ?? artists.first?.name { ArtistAlbumsGrid(name: n).id(n) } else { Color.clear } }
+                        .softTopEdge(true)
                         .overlay(alignment: .leading) { if p.gap == 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5).ignoresSafeArea(edges: .bottom) } }
                 }
             }
@@ -225,8 +226,9 @@ struct CardsView: View {
                         ProgressView().frame(maxWidth: .infinity)
                     }
                 }
+                .softTopEdge(two.axis == .horizontal)
                 .firstPane(two)
-                if two.axis == .horizontal { List { if let p = page, p.connected { songs(p) } } }
+                if two.axis == .horizontal { List { if let p = page, p.connected { songs(p) } }.softTopEdge(true) }
             }
         }
         .navigationTitle("卡带库")
@@ -311,8 +313,8 @@ struct MoreView: View {
         GeometryReader { geo in
             let two = Panes(geo, share: 0.5, between: 16)
             two.layout {
-                List { tools; if two.axis == nil { player; links; logo } }.firstPane(two)
-                if two.axis == .horizontal { List { links; player; logo } }
+                List { tools; if two.axis == nil { player; links; logo } }.softTopEdge(two.axis == .horizontal).firstPane(two)
+                if two.axis == .horizontal { List { links; player; logo }.softTopEdge(true) }
             }
         }
         .navigationTitle("更多")
