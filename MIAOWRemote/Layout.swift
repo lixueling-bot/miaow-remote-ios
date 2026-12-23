@@ -79,8 +79,23 @@ struct SoftTopEdge: ViewModifier {
     }
 }
 
+/// 滚上去的内容到标题栏（和搜索框）跟前就淡掉，不钻到底下去。只管上边，左右和下边照旧伸出去
+struct CutTop: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        content.mask {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [on ? .clear : .black, .black], startPoint: .top, endPoint: .bottom).frame(height: 8)
+                Color.black
+            }
+            .padding(.top, on ? -8 : -2000).padding(.bottom, -2000).padding(.horizontal, -2000)
+        }
+    }
+}
+
 extension View {
     func clearOfSideBar() -> some View { modifier(ClearOfSideBar()) }
+    func cutTop(_ on: Bool) -> some View { modifier(CutTop(on: on)) }
     func softTopEdge(_ on: Bool) -> some View { modifier(SoftTopEdge(on: on)) }
 
     /// 放在 Panes 前一半里

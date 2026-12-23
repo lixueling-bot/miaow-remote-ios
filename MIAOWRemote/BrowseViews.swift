@@ -8,6 +8,7 @@ struct ArtistsView: View {
     /// 名单正被专辑页盖着，或者刚露出来、返回动画还没走完
     @State private var covered = false
     @Environment(\.navPath) private var path
+    @Environment(\.windowHeight) private var windowHeight
     @State private var error: String?
     @State private var filter = ""
 
@@ -15,12 +16,13 @@ struct ArtistsView: View {
     /// 展开时点进去的那页退回两栏，合上时再点回这一位
     var body: some View {
         GeometryReader { geo in
-            let p = Panes(geo, share: 0.38)
+            // 手机横着：搜索框横在两栏上面，只跟着右边那栏收起。滚左边名单时名字会钻到它底下，所以两栏都到它跟前为止
+            let p = Panes(geo, share: 0.38), low = p.axis == .horizontal && windowHeight < 520
             p.layout {
-                list(wide: p.axis == .horizontal).softTopEdge(p.axis == .horizontal).firstPane(p)
+                list(wide: p.axis == .horizontal).softTopEdge(p.axis == .horizontal).cutTop(low).firstPane(p)
                 if p.axis == .horizontal {
                     Group { if let n = selected ?? artists.first?.name { ArtistAlbumsGrid(name: n).id(n) } else { Color.clear } }
-                        .softTopEdge(true)
+                        .softTopEdge(true).cutTop(low)
                         .overlay(alignment: .leading) { if p.gap == 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5).ignoresSafeArea(edges: .bottom) } }
                 }
             }
