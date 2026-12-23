@@ -108,9 +108,10 @@ struct MainView: View {
             }
         }
         .environment(\.windowHeight, height)
-        .background { GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 } } }
+        // 量大小都用 onGeometryChange：GeometryReader + onChange 在 iPhone Duo 开合时会漏掉最后一次变化
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background {
-            GeometryReader { g in Color.clear.onAppear { height = g.size.height }.onChange(of: g.size.height) { height = $0 } }
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                 .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $showNowPlaying) { NowPlayingView().environmentObject(store) }

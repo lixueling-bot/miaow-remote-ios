@@ -35,7 +35,7 @@ struct MiniPlayer: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, narrow ? 10 : 14)
-        .background { GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { width = $0 } } }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)   // 播放栏高度是系统定死的，字再大就被切掉、按钮叠在一起
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
