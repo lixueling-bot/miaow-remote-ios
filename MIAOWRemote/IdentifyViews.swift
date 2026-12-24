@@ -22,7 +22,7 @@ struct CandidatesView: View {
                         .submitLabel(.search)
                         .onSubmit { Task { await search() } }
                     if searching { ProgressView() }
-                    else { Button("搜") { Task { await search() } }.disabled(query.trimmingCharacters(in: .whitespaces).isEmpty) }
+                    else { Button("搜") { Task { await search() } }.buttonStyle(.borderless).disabled(query.trimmingCharacters(in: .whitespaces).isEmpty) }
                 }
                 if let n = searchNote { Text(n).font(.caption).foregroundStyle(.secondary) }
             } footer: {

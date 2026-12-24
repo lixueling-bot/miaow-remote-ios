@@ -53,7 +53,7 @@ enum Theme {
     static let card = Color(white: 0.11)
 }
 
-/// 五个大板块：手机上是底部标签栏，iPad / 折叠屏展开时是左边一栏目录
+/// 五个大板块
 enum AppSection: Int, CaseIterable, Identifiable {
     case albums, artists, search, cards, more
     var id: Int { rawValue }
@@ -73,25 +73,10 @@ enum AppSection: Int, CaseIterable, Identifiable {
 
 struct RootView: View {
     @EnvironmentObject var store: Store
-    @Environment(\.horizontalSizeClass) private var hSize
-    @State private var tab = UserDefaults.standard.integer(forKey: "shotTab")   // 截图自检用：-shotTab 2
 
     var body: some View {
         Group {
-            if store.api == nil {
-                ConnectView()
-            } else if hSize == .regular {
-                // 宽屏（iPad 全屏或分屏的大半边、折叠屏展开）：左边目录、右边内容
-                WideRootView(tab: $tab).task { store.start() }
-            } else {
-                TabView(selection: $tab) {
-                    ForEach(AppSection.allCases) { sec in
-                        NavigationStack { sec.page.routes() }.withPlayerBar()
-                            .tabItem { Label(sec.title, systemImage: sec.icon) }.tag(sec.rawValue)
-                    }
-                }
-                .task { store.start() }
-            }
+            if store.api == nil { ConnectView() } else { MainView().task { store.start() } }
         }
         .overlay(alignment: .top) {
             if let t = store.toast { ToastView(text: t).padding(.top, 8) }
@@ -100,83 +85,111 @@ struct RootView: View {
     }
 }
 
-/// iPad 的排法：左边一栏目录，中间是内容；屏幕够宽（横屏 iPad、大尺寸 iPad）右边再常驻一栏“正在播放”，
-/// 不够宽就和手机一样，底下一条播放栏，点开是全屏“正在播放”。
-struct WideRootView: View {
+/// 连上以后的主界面。从最小的 iPhone 到 iPad 都是同一个标签栏，摆在哪由系统定：
+/// 一般手机在底下，iPhone Duo 在侧边，iPad 在顶上、也能变成左边一栏目录。
+/// 每个标签走到哪一页记在 paths 里，展开合上、转屏、拖窗口都还在原来那页。
+struct MainView: View {
     @EnvironmentObject var store: Store
-    @Binding var tab: Int
-    @State private var columns = NavigationSplitViewVisibility.automatic
+    @State private var tab = UserDefaults.standard.integer(forKey: "shotTab")   // 截图自检用：-shotTab 2
+    @State private var paths = Array(repeating: NavigationPath(), count: AppSection.allCases.count)
+    @State private var showNowPlaying = UserDefaults.standard.bool(forKey: "shotNowPlaying")
+    @State private var width: CGFloat = 0
+    @State private var height: CGFloat = 800
+
+    /// 很宽的 iPad 横屏：右边常驻一栏“正在播放”，就不用播放栏了
+    private var panel: Bool { width >= 1150 }
 
     var body: some View {
-        GeometryReader { geo in
-            // 够宽（≥1150 点：iPad 横屏、iPad Pro 13 横屏、折叠屏展开横放）右边常驻“正在播放”
-            let panel = geo.size.width >= 1150
-            HStack(spacing: 0) {
-                NavigationSplitView(columnVisibility: $columns) {
-                    List(selection: Binding<Int?>(get: { tab }, set: { if let v = $0 { tab = v } })) {
-                        ForEach(AppSection.allCases) { sec in
-                            Label(sec.title, systemImage: sec.icon).tag(sec.rawValue)
-                        }
-                    }
-                    .navigationTitle("MIAOW")
-                    .toolbar {
-                        ToolbarItem(placement: .principal) { MiaowLogo(width: 60).foregroundStyle(Theme.accent) }
-                    }
-                    .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 260)
-                } detail: {
-                    let sec = AppSection(rawValue: tab) ?? .albums
-                    NavigationStack { sec.page.routes() }.id(tab)
+        HStack(spacing: 0) {
+            tabs
+            if panel {
+                Divider().ignoresSafeArea()
+                NowPlayingPanel().frame(width: min(400, max(320, width * 0.28)))
+            }
+        }
+        .environment(\.windowHeight, height)
+        // 量大小都用 onGeometryChange：GeometryReader + onChange 在 iPhone Duo 开合时会漏掉最后一次变化
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .background {
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                .ignoresSafeArea()
+        }
+        .fullScreenCover(isPresented: $showNowPlaying) { NowPlayingView().environmentObject(store) }
+    }
+
+    @ViewBuilder private var tabs: some View {
+        if #available(iOS 18.0, *) {
+            TabView(selection: $tab) {
+                ForEach(AppSection.allCases.filter { $0 != .search }) { sec in
+                    Tab(sec.title, systemImage: sec.icon, value: sec.rawValue) { stack(sec) }
                 }
-                .navigationSplitViewStyle(.balanced)
-                // 宽度 ≥1000 点时左边目录一直显示；窄一些（iPad 竖屏、分屏）收起来，点左上角按钮拉出
-                .onAppear { columns = geo.size.width >= 1000 ? .all : .automatic }
-                .onChange(of: geo.size.width) { w in columns = w >= 1000 ? .all : .automatic }
-                if panel {
-                    Divider().ignoresSafeArea()
-                    NowPlayingPanel().frame(width: min(400, max(320, geo.size.width * 0.28)))
+                Tab(AppSection.search.title, systemImage: AppSection.search.icon, value: AppSection.search.rawValue, role: .search) { stack(.search) }
+            }
+            .tabViewStyle(.sidebarAdaptable)
+            .modifier(PlayerAccessory(on: !panel) { showNowPlaying = true })
+        } else {
+            TabView(selection: $tab) {
+                ForEach(AppSection.allCases) { sec in
+                    stack(sec).tabItem { Label(sec.title, systemImage: sec.icon) }.tag(sec.rawValue)
                 }
             }
-            // 没有右边那一栏时，播放栏横贯整个底部（挂在分栏外面；挂在右边内容上，iPad mini 上会不显示）
-            .modifier(OptionalPlayerBar(on: !panel))
+        }
+    }
+
+    private func stack(_ sec: AppSection) -> some View {
+        NavigationStack(path: $paths[sec.rawValue]) { sec.page.routes() }
+            .environment(\.navPath, $paths[sec.rawValue])
+            .modifier(OldPlayerBar(on: !panel) { showNowPlaying = true })
+    }
+}
+
+/// iOS 26 起：播放栏交给系统，和“音乐”App 的一样，跟着标签栏走
+struct PlayerAccessory: ViewModifier {
+    let on: Bool
+    let open: () -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: on) { MiniPlayer(open: open) }
+        } else if #available(iOS 26.0, *), on {
+            content.tabViewBottomAccessory { MiniPlayer(open: open) }
+        } else { content }
+    }
+}
+
+/// iOS 25 以前没有上面那个，自己垫在每页底下
+struct OldPlayerBar: ViewModifier {
+    let on: Bool
+    let open: () -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) { content } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                if on { MiniPlayer(open: open).padding(.vertical, 8).background(.bar) }
+            }
         }
     }
 }
 
-struct OptionalPlayerBar: ViewModifier {
-    let on: Bool
-    func body(content: Content) -> some View {
-        if on { content.withPlayerBar() } else { content }
-    }
-}
-
-/// 每个页面底下都有播放栏，点一下打开“正在播放”
-struct PlayerBarModifier: ViewModifier {
-    @EnvironmentObject var store: Store
-    @State private var showNowPlaying = UserDefaults.standard.bool(forKey: "shotNowPlaying")
-
-    func body(content: Content) -> some View {
-        content
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                MiniPlayer { showNowPlaying = true }
-            }
-            .fullScreenCover(isPresented: $showNowPlaying) {
-                NowPlayingView().environmentObject(store)
-            }
-    }
-}
-
 extension View {
-    func withPlayerBar() -> some View { modifier(PlayerBarModifier()) }
-
-    /// 每个标签页的导航栈都认这两种跳转：专辑页、艺人页
+    /// 每个标签页的导航栈都认这两种跳转：专辑页、艺人页。
+    /// 只能用这两种（NavigationLink(value:) 或往 navPath 里加），别再用 navigationDestination(isPresented:)：
+    /// 两种混着用时，后点开的专辑会被压到艺人页底下，看着像没点动
     func routes() -> some View {
         navigationDestination(for: AlbumRoute.self) { AlbumDetailView(albumId: $0.id) }
-            .navigationDestination(for: ArtistRoute.self) { ArtistDetailView(name: $0.name) }
+            .navigationDestination(for: ArtistRoute.self) { ArtistDetailView(name: $0.name, fromList: $0.fromList) }
     }
 }
 
 struct AlbumRoute: Hashable { let id: Int64 }
-struct ArtistRoute: Hashable { let name: String }
+struct ArtistRoute: Hashable { let name: String; var fromList = false }
+
+/// 当前标签页走到哪了。代码里要推进、退回页面时用
+private struct NavPathKey: EnvironmentKey { static let defaultValue: Binding<NavigationPath> = .constant(NavigationPath()) }
+extension EnvironmentValues {
+    var navPath: Binding<NavigationPath> {
+        get { self[NavPathKey.self] }
+        set { self[NavPathKey.self] = newValue }
+    }
+}
 
 /// M.I.A.O.W 标志：一根等粗的线，两个尖是小猫耳，中间圆滑的凹谷是模拟波形（机箱\标志\miaow_mark.svg）
 struct MiaowMark: Shape {
@@ -220,7 +233,8 @@ struct CoverView: View {
         ZStack {
             RoundedRectangle(cornerRadius: corner).fill(Color(white: 0.16))
             if let img = image {
-                Image(uiImage: img).resizable().scaledToFill()
+                // 放在 overlay 里：不是正方形的封面只会被裁掉边，不会把外框撑大
+                Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() }
             } else {
                 MiaowMark().stroke(Color(white: 0.3), lineWidth: 2).padding(18).aspectRatio(100.0 / 28.0, contentMode: .fit)
             }

@@ -1,10 +1,10 @@
 # 云端编译：每次推上来就在 GitHub 的 Mac 机器上
 #   1. build：查翻译齐不齐，用 XcodeGen 生成工程，编译给模拟器；再编一个没签名的 .ipa（Sideloadly / AltStore 用）
-#   2. shots：模拟器截图。check = 连假播放器（mock/mock_server.py），多种机型看排版；
+#   2. shots：模拟器截图。duo = iPhone Duo 合上 / 展开；check = 连假播放器（mock/mock_server.py），多种机型看排版；
 #      iphone / ipad = App Store 要传的截图（演示模式，三种语言）
 #   3. testflight：仓库 Secrets 里放了开发者账号的 API 密钥时，签名并传到 TestFlight（main 分支才传；没放密钥就跳过）
 # 截图和 .ipa 在这次运行页面最下面的 Artifacts 里。怎么放密钥见 开发者账号和TestFlight.md。
-# 苹果从 2026-04-28 起只收 Xcode 26（iOS 26 SDK）以上编出来的包，所以要用 macos-26（macos-15 默认还是 Xcode 16）。
+# 用 xcode-27 这台：只有 iOS 27.1 SDK 编的包在 iPhone Duo 上才铺满全屏、按钮进侧边栏。
 name: iOS
 
 on:
@@ -16,6 +16,10 @@ on:
         description: 签名并传到 TestFlight（不管哪个分支）
         type: boolean
         default: false
+      archive:
+        description: xcode-27 机器排不上时用：填草稿发布的标签名，里面是在 Mac 上编好的 MIAOW.xcarchive.zip，云端只签名和上传
+        type: string
+        default: ''
       status:
         description: 只查 App Store Connect 上的状态，不编译
         type: boolean
@@ -40,6 +44,14 @@ on:
         description: （和 status 一起选）选最新构建，正式提交审核（审核通过后手动发布）。不选时只检查还缺什么
         type: boolean
         default: false
+      withdraw:
+        description: （和 status 一起选）撤下还在排队等审的版本，好换新版本；已经开始审就不动
+        type: boolean
+        default: false
+      invite:
+        description: （和 status 一起选）加外部测试员。填 key 印出公钥；填用公钥加密过的邮箱就加进测试组并送测试版审核。不要填明文邮箱
+        type: string
+        default: ''
       store:
         description: 截商店截图，连同 fastlane/metadata 的文字填到 App Store Connect（只填草稿，不提交审核）
         type: boolean
@@ -51,6 +63,11 @@ on:
 
 permissions:
   contents: read
+
+# 开发分支连着推几次时只留最新那次编译
+concurrency:
+  group: ios-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && 'dev' || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   status:
@@ -73,16 +90,23 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-      - run: python3 tools/asc_submit.py ${{ inputs.submit && '--go' || '' }}
+      - run: python3 tools/asc_beta.py "$INVITE"
+        if: inputs.invite
+        env:
+          INVITE: ${{ inputs.invite }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      - run: python3 tools/asc_submit.py ${{ inputs.withdraw && '--withdraw' || inputs.submit && '--go' || '' }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
 
   build:
-    if: ${{ !inputs.status && !inputs.shots_run }}
-    # Intel 的机器：苹果芯片那批（macos-26）紧张时会排 15 分钟队然后被取消。编出来的包一样，两种芯片都有
-    runs-on: macos-26-intel
+    if: ${{ !inputs.status && !inputs.shots_run && !inputs.testflight && !inputs.archive }}
+    # 要 Xcode 27.1 以上：旧 SDK 编的包在 iPhone Duo 上进兼容模式（按旧手机比例缩放、留边）
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -94,7 +118,7 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
-          xcodebuild -version
+          xcodebuild -version; xcodebuild -showsdks | grep -i iphone
 
       - name: 编译（模拟器）
         run: |
@@ -138,13 +162,13 @@ jobs:
   shots:
     needs: build
     if: ${{ inputs.store || !inputs.testflight }}
-    runs-on: macos-26-intel
-    # check 那组在 Intel 机器上要一个多小时（多种机型横竖屏）
+    runs-on: xcode-27
+    # check 那组最久（多种机型横竖屏）
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        kind: ${{ fromJSON(inputs.store && '["iphone","ipad"]' || '["check","iphone","ipad"]') }}
+        kind: ${{ fromJSON(inputs.store && '["iphone","ipad"]' || '["duo","check","iphone","ipad"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -159,7 +183,9 @@ jobs:
             # 像真播放器一样用 Bonjour 广播自己，连接页截图里应该列出 MOCK-PC
             dns-sd -R "MIAOW 播放器 (MOCK-PC)" _miaow._tcp local 8099 a=127.0.0.1:8099 h=MOCK-PC api=1 > dnssd.log 2>&1 &
             sleep 2
-            WAIT=15 bash tools/screenshots.sh MIAOW.app shots   # Intel 的机器慢，等久一点
+            bash tools/screenshots.sh MIAOW.app shots
+          elif [ "${{ matrix.kind }}" = duo ]; then
+            bash tools/duo_shots.sh MIAOW.app shots
           else
             bash tools/store_shots.sh MIAOW.app shots "${{ matrix.kind }}"
           fi
@@ -255,10 +281,11 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
 
+  # 手动传时不先跑 build：这里归档本来就要整个编一遍，少排一次队
   testflight:
     needs: build
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.testflight
-    runs-on: macos-26-intel
+    if: ${{ !cancelled() && (inputs.testflight || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.result == 'success')) }}
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -300,6 +327,10 @@ jobs:
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO archive 2>&1 | tee build/archive.log | grep -E "error:|ARCHIVE" || true
           test -d build/MIAOW.xcarchive
+          # SDK 低于 27.1 的包在 iPhone Duo 上进兼容模式，不许传
+          sdk=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' build/MIAOW.xcarchive/Products/Applications/MIAOW.app/Info.plist)
+          echo "SDK: $sdk"
+          python3 -c 'import sys; v = sys.argv[1].removeprefix("iphoneos"); sys.exit(tuple(map(int, v.split("."))) < (27, 1))' "$sdk"
 
       - name: 签名并传到 TestFlight
         if: steps.keys.outputs.ok == 'true'
@@ -323,3 +354,41 @@ jobs:
           name: testflight-logs
           path: build/*.log
           if-no-files-found: ignore
+
+  # Mac 上用 Xcode 27 归好档（不签名）放进草稿发布，这里只签名、上传，普通的 macos-26 机器就行
+  upload_archive:
+    if: ${{ inputs.archive != '' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write      # 读草稿发布要这个权限
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.archive }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取归档
+        run: |
+          mkdir -p build "$RUNNER_TEMP/asc"
+          gh release download "$TAG" -p MIAOW.xcarchive.zip -D build
+          shasum -a 256 build/MIAOW.xcarchive.zip
+          ditto -x -k build/MIAOW.xcarchive.zip build
+          P=build/MIAOW.xcarchive/Products/Applications/MIAOW.app/Info.plist
+          for k in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion DTSDKName DTXcode; do echo "$k $(/usr/libexec/PlistBuddy -c "Print $k" "$P")"; done
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          sed -i '' "s/TEAM_ID/$APPLE_TEAM_ID/" tools/ExportOptions.plist
+      - name: 签名并传到 TestFlight
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive -archivePath build/MIAOW.xcarchive \
+            -exportOptionsPlist tools/ExportOptions.plist -exportPath build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: 删掉密钥文件
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc"

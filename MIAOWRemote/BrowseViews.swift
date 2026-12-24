@@ -4,30 +4,75 @@ import SwiftUI
 struct ArtistsView: View {
     @EnvironmentObject var store: Store
     @State private var artists: [ArtistItem] = []
+    @State private var selected: String?
+    /// 名单正被专辑页盖着，或者刚露出来、返回动画还没走完
+    @State private var covered = false
+    @Environment(\.navPath) private var path
+    @Environment(\.windowHeight) private var windowHeight
     @State private var error: String?
     @State private var filter = ""
 
+    /// 筛出来的名单，和右边那栏该显示谁：选中的那位不在筛出来的里面，就显示第一位
+    private var shown: [ArtistItem] { artists.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) } }
+    private var current: String? { let l = shown; return l.first { $0.name == selected }?.name ?? l.first?.name }
+
+    /// 宽的时候左边名单、右边这位的专辑；窄的时候点进去。选中的是谁只有这一份，开合之间不会丢：
+    /// 展开时点进去的那页退回两栏，合上时再点回这一位
     var body: some View {
-        List {
+        GeometryReader { geo in
+            // 手机横着：搜索框横在两栏上面，只跟着右边那栏收起。滚左边名单时名字会钻到它底下，所以两栏都到它跟前为止
+            let p = Panes(geo, share: 0.38), low = p.axis == .horizontal && windowHeight < 520
+            p.layout {
+                list(wide: p.axis == .horizontal).softTopEdge(p.axis == .horizontal).cutTop(low).firstPane(p)
+                if p.axis == .horizontal {
+                    Group { if let n = current { ArtistAlbumsGrid(name: n).id(n) } else { Color.clear } }
+                        .softTopEdge(true).cutTop(low)
+                        .overlay(alignment: .leading) { if p.gap == 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5).ignoresSafeArea(edges: .bottom) } }
+                }
+            }
+            .onChange(of: p.axis == .horizontal) { wide in
+                // 盖着时合上的，要等返回露出来才量到变窄；那时再补一页会和返回动画打架，路径里多出一页，所以停在名单就好
+                if !wide, !covered, let n = selected, path.wrappedValue.isEmpty { path.wrappedValue.append(ArtistRoute(name: n, fromList: true)) }
+            }
+        }
+        .onDisappear { covered = true }
+        .task(id: path.wrappedValue.isEmpty) {
+            guard path.wrappedValue.isEmpty else { covered = true; return }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if !Task.isCancelled { covered = false }
+        }
+        .navigationTitle("艺人")
+        .searchable(text: $filter, prompt: "找艺人")
+        .task(id: store.albumsRev) { await load() }
+    }
+
+    private func list(wide: Bool) -> some View {
+        let now = current
+        return List {
             if artists.isEmpty, let e = error {
                 NoteView(icon: "wifi.exclamationmark", text: e) { Task { await load() } }
             }
-            ForEach(artists.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }) { a in
-                NavigationLink(value: ArtistRoute(name: a.name)) {
+            ForEach(shown) { a in
+                let on = wide && a.name == now
+                Button { selected = a.name; if !wide { path.wrappedValue.append(ArtistRoute(name: a.name, fromList: true)) } } label: {
                     HStack(spacing: 12) {
                         CoverView(album: a.coverAlbum, rev: a.coverAlbum.flatMap { store.album($0)?.cover }, size: 120, corner: 22).frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(a.name).lineLimit(1)
                             Text("\(a.albums ?? 0) 张专辑 · \(a.tracks ?? 0) 首").font(.caption).foregroundStyle(.secondary)
                         }
+                        Spacer(minLength: 4)
+                        if !wide { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
                     }
+                    .contentShape(Rectangle())
                 }
+                .foregroundStyle(.primary)
+                .listRowInsets(wide ? EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12) : nil)
+                .listRowSeparator(wide ? .hidden : .automatic)
+                .listRowBackground(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(on ? Theme.accent.opacity(0.28) : .clear).padding(.horizontal, 6))
             }
         }
         .listStyle(.plain)
-        .navigationTitle("艺人")
-        .searchable(text: $filter, prompt: "找艺人")
-        .task(id: store.albumsRev) { await load() }
         .refreshable { await load() }
     }
 
@@ -39,8 +84,36 @@ struct ArtistsView: View {
 }
 
 struct ArtistDetailView: View {
+    @Environment(\.navPath) private var path
+    let name: String
+    /// 从艺人名单点进来的：展开变宽时退回去，名单和专辑两栏都摆出来。
+    /// 名单这时在底下，不会重新排版，所以由这一页自己看够不够宽
+    var fromList = false
+
+    var body: some View {
+        ArtistAlbumsGrid(name: name).navigationTitle(name)
+            .background {
+                if fromList {
+                    GeometryReader { g in
+                        let wide = Panes(g).axis == .horizontal
+                        Color.clear.onAppear { if wide { backToPanes() } }.onChange(of: wide) { if $0 { backToPanes() } }
+                    }
+                }
+            }
+    }
+
+    private func backToPanes() {
+        Task { @MainActor in
+            guard path.wrappedValue.count == 1 else { return }    // 上面还盖着专辑页就别动
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { path.wrappedValue.removeLast() }
+        }
+    }
+}
+
+struct ArtistAlbumsGrid: View {
     @EnvironmentObject var store: Store
-    @Environment(\.horizontalSizeClass) private var hSize
     let name: String
     @State private var albums: [AlbumBrief] = []
     @State private var error: String?
@@ -48,14 +121,8 @@ struct ArtistDetailView: View {
     var body: some View {
         ScrollView {
             if let e = error, albums.isEmpty { NoteView(icon: "exclamationmark.triangle", text: e) }
-            LazyVGrid(columns: [.albumCell(hSize)], spacing: 20) {
-                ForEach(albums) { a in
-                    NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a) }.buttonStyle(.plain)
-                }
-            }
-            .padding()
+            AlbumWall(albums: albums).padding()
         }
-        .navigationTitle(name)
         .task {
             guard let api = store.api else { return }
             do { let p: ArtistAlbums = try await api.get("/v1/artist", ["name": name]); albums = p.albums }
@@ -137,31 +204,32 @@ struct CardsView: View {
     @State private var page: CardsPage?
     @State private var error: String?
 
+    /// 宽的时候左边卡位、右边卡里的歌；窄的时候一列到底
     var body: some View {
-        List {
-            if let p = page {
-                if !p.connected {
-                    NoteView(icon: "sdcard", text: p.wanted == true ? L("卡带库没连上（播放器在等它）") : L("这台播放器现在没用卡带库"))
-                } else {
-                    Section {
-                        if let f = p.firmware { LabeledContent("固件", value: f) }
-                        if let w = p.writing, !w.isEmpty { LabeledContent("写卡", value: w) }
-                    }
-                    Section("卡位") {
-                        ForEach(p.slots) { s in SlotRow(slot: s) }
-                    }
-                    if !p.ready.isEmpty {
-                        Section("卡里有的歌（点了马上播）") {
-                            ForEach(p.ready) { t in
-                                Button { Task { await store.playTrack(t.id) } } label: { TrackRow(track: t, showAlbum: true) }.foregroundStyle(.primary)
+        GeometryReader { geo in
+            let two = Panes(geo, share: geo.size.width < 640 ? 0.44 : 0.5, between: 16)
+            two.layout {
+                List {
+                    if let p = page {
+                        if !p.connected {
+                            NoteView(icon: "sdcard", text: p.wanted == true ? L("卡带库没连上（播放器在等它）") : L("这台播放器现在没用卡带库"))
+                        } else {
+                            Section("卡位") { ForEach(p.slots) { s in SlotRow(slot: s) } }
+                            if two.axis == nil { songs(p) }
+                            Section {
+                                if let w = p.writing, !w.isEmpty { LabeledContent("写卡", value: w) }
+                                if let f = p.firmware { LabeledContent("固件", value: f) }
                             }
                         }
+                    } else if let e = error {
+                        NoteView(icon: "wifi.exclamationmark", text: e)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity)
                     }
                 }
-            } else if let e = error {
-                NoteView(icon: "wifi.exclamationmark", text: e)
-            } else {
-                ProgressView().frame(maxWidth: .infinity)
+                .softTopEdge(two.axis == .horizontal)
+                .firstPane(two)
+                if two.axis == .horizontal { List { if let p = page, p.connected { songs(p) } }.softTopEdge(true) }
             }
         }
         .navigationTitle("卡带库")
@@ -174,6 +242,16 @@ struct CardsView: View {
             }
         }
     }
+
+    @ViewBuilder private func songs(_ p: CardsPage) -> some View {
+        if !p.ready.isEmpty {
+            Section("卡里有的歌（点了马上播）") {
+                ForEach(p.ready) { t in
+                    Button { Task { await store.playTrack(t.id) } } label: { TrackRow(track: t, showAlbum: true) }.foregroundStyle(.primary)
+                }
+            }
+        }
+    }
 }
 
 struct SlotRow: View {
@@ -181,6 +259,7 @@ struct SlotRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Text("\(slot.n)").font(.title3.monospacedDigit().weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)    // 圈是定死的 30 点
                 .frame(width: 30, height: 30)
                 .background(Circle().strokeBorder(slot.current == true ? Theme.accent : Color(white: 0.3), lineWidth: 1.5))
             VStack(alignment: .leading, spacing: 3) {
@@ -231,50 +310,68 @@ struct MoreView: View {
     @EnvironmentObject var store: Store
     @State private var confirmForget = false
 
+    /// 宽的时候左边是能点进去的，右边是这台播放器和帮助
     var body: some View {
-        List {
-            Section {
-                NavigationLink { IdentifyCenterView() } label: { Label("识别中心", systemImage: "wand.and.stars") }
-                NavigationLink { QueueView() } label: { Label("播放队列", systemImage: "list.number") }
-                NavigationLink { HistoryView() } label: { Label("最近播放", systemImage: "clock") }
+        GeometryReader { geo in
+            let two = Panes(geo, share: 0.5, between: 16)
+            two.layout {
+                List { tools; if two.axis == nil { player; links; logo } }.softTopEdge(two.axis == .horizontal).firstPane(two)
+                if two.axis == .horizontal { List { links; player; logo }.softTopEdge(true) }
             }
-            Section("播放器") {
-                if store.isDemo {
-                    Text("演示模式：专辑和卡带库都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    LabeledContent("地址", value: store.server)
-                }
-                if let i = store.info, !store.isDemo {
-                    if let h = i.host { LabeledContent("电脑", value: h) }
-                    if let b = i.build { LabeledContent("播放器版本", value: b) }
-                }
-                if store.isDemo {
-                    Button("退出演示，连接播放器") { store.forget() }
-                } else {
-                    Button("换一台播放器", role: .destructive) { confirmForget = true }
-                }
-            }
-            Section {
-                Link(destination: Links.help) { Label("使用帮助", systemImage: "questionmark.circle") }
-                Link(destination: Links.privacy) { Label("隐私政策", systemImage: "hand.raised") }
-            }
-            Section {
-                HStack {
-                    Spacer()
-                    VStack(spacing: 6) {
-                        MiaowLogo(width: 70).foregroundStyle(.secondary)
-                        Text("Minimal Interference, Absolute Original Wave").font(.caption2).foregroundStyle(.secondary)
-                        Text("遥控 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-            }
-            .listRowBackground(Color.clear)
         }
         .navigationTitle("更多")
         .confirmationDialog("不连这台了？", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("换一台", role: .destructive) { store.forget() }
         }
+    }
+
+    private var tools: some View {
+        Section {
+            NavigationLink { IdentifyCenterView() } label: { Label("识别中心", systemImage: "wand.and.stars") }
+            NavigationLink { QueueView() } label: { Label("播放队列", systemImage: "list.number") }
+            NavigationLink { HistoryView() } label: { Label("最近播放", systemImage: "clock") }
+        }
+    }
+
+    private var player: some View {
+        Section("播放器") {
+            if store.isDemo {
+                Text("演示模式：专辑和卡带库都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                LabeledContent("地址", value: store.server)
+            }
+            if let i = store.info, !store.isDemo {
+                if let h = i.host { LabeledContent("电脑", value: h) }
+                if let b = i.build { LabeledContent("播放器版本", value: b) }
+            }
+            if store.isDemo {
+                Button("退出演示，连接播放器") { store.forget() }
+            } else {
+                Button("换一台播放器", role: .destructive) { confirmForget = true }
+            }
+        }
+    }
+
+    private var links: some View {
+        Section {
+            Link(destination: Links.help) { Label("使用帮助", systemImage: "questionmark.circle") }
+            Link(destination: Links.privacy) { Label("隐私政策", systemImage: "hand.raised") }
+        }
+    }
+
+    private var logo: some View {
+        Section {
+            HStack {
+                Spacer()
+                VStack(spacing: 6) {
+                    MiaowLogo(width: 70).foregroundStyle(.secondary)
+                    Text("Minimal Interference, Absolute Original Wave").font(.caption2).foregroundStyle(.secondary)
+                    Text("遥控 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+        }
+        .listRowBackground(Color.clear)
     }
 }
 

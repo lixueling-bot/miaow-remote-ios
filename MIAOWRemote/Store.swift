@@ -8,8 +8,11 @@ final class Store: ObservableObject {
     @Published var server: String = UserDefaults.standard.string(forKey: "server") ?? ""
     @Published private(set) var api: API?
     @Published var info: ServerInfo?
-    @Published var state: PlayerState?
-    @Published var stateTime = Date()
+    /// 除了播放位置都在这里。每秒问一次，没变就不发通知：每发一次，开着的页面都要重画，
+    /// 正打开的菜单会跟着重做，刚好点在那一下就没反应
+    @Published private(set) var state: PlayerState?
+    private var positionS: Double?          // 播放位置单独放，进度条自己每半秒来取
+    private var stateTime = Date()
     @Published var linkError: String?         // 连不上时播放栏上显示
     @Published var albums: [AlbumBrief] = []
     @Published var albumsRev = -1
@@ -118,11 +121,12 @@ final class Store: ObservableObject {
             }
             let s: PlayerState = try await api.get("/v1/state", timeout: 5)
             apply(s)
-            linkError = nil
+            if linkError != nil { linkError = nil }
             lostNote = nil
             fails = 0
         } catch {
-            if !relocating { linkError = lostNote ?? error.localizedDescription }
+            let note = lostNote ?? error.localizedDescription
+            if !relocating, linkError != note { linkError = note }
             fails += 1
             // 连着 3 次（约 3 秒）连不上：多半是电脑换了 IP，去找它。找不到的话 30 秒后再找
             if fails >= 3, !relocating, Date().timeIntervalSince(lastRelocate) > 30 {
@@ -192,14 +196,17 @@ final class Store: ObservableObject {
     }
 
     private func apply(_ s: PlayerState) {
-        state = s
+        positionS = s.positionS
         stateTime = Date()
+        var rest = s
+        rest.positionS = nil
+        if rest != state { state = rest }
         if let r = s.rev, r != albumsRev { Task { await reloadAlbums() } }
     }
 
     /// 播放位置：两次轮询之间按时间往前走，进度条不会一秒跳一下
     func position(at now: Date) -> Double {
-        guard let s = state, let p = s.positionS else { return 0 }
+        guard let s = state, let p = positionS else { return 0 }
         guard s.playing, s.preparing != true else { return p }
         return min(p + now.timeIntervalSince(stateTime), s.durationS ?? .greatestFiniteMagnitude)
     }

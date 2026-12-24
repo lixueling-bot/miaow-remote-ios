@@ -6,7 +6,8 @@ struct AlbumsView: View {
     @Environment(\.horizontalSizeClass) private var hSize
     @State private var filter = ""
     @State private var ready: [Track] = []
-    @State private var openAlbum: Int64? = {
+    @Environment(\.navPath) private var path
+    @State private var shotAlbum: Int64? = {
         let v = UserDefaults.standard.integer(forKey: "shotAlbum")   // 截图自检用：-shotAlbum 12
         return v > 0 ? Int64(v) : nil
     }()
@@ -19,7 +20,6 @@ struct AlbumsView: View {
 
     /// “卡里有的歌”那一排封面：手机 120，iPad 这类宽屏 160
     private var strip: CGFloat { hSize == .regular ? 160 : 120 }
-    private var cell: GridItem { .albumCell(hSize) }
 
     var body: some View {
         ScrollView {
@@ -41,12 +41,13 @@ struct AlbumsView: View {
                                 .buttonStyle(.plain)
                                 .contextMenu {
                                     Button { Task { await store.playTrack(t.id, single: true) } } label: { Label("只播这一首", systemImage: "1.circle") }
-                                    if let a = t.albumId { Button { openAlbum = a } label: { Label("打开专辑", systemImage: "square.stack") } }
+                                    if let a = t.albumId { Button { path.wrappedValue.append(AlbumRoute(id: a)) } label: { Label("打开专辑", systemImage: "square.stack") } }
                                 }
                             }
                         }
                         .padding(.horizontal)
                     }
+                    .clearOfSideBar()
                 }
                 .padding(.vertical, 8)
             }
@@ -56,30 +57,19 @@ struct AlbumsView: View {
             } else if store.albums.isEmpty {
                 ProgressView().padding(60)
             } else {
-                LazyVGrid(columns: [cell], spacing: 20) {
-                    ForEach(shown) { a in
-                        NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a) }.buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
-                .padding(.bottom, 20)
+                AlbumWall(albums: shown)
+                    .padding(.horizontal)
+                    .padding(.bottom, 20)
             }
         }
         .navigationTitle("专辑")
-        .navigationDestination(isPresented: Binding(get: { openAlbum != nil }, set: { if !$0 { openAlbum = nil } })) {
-            if let a = openAlbum { AlbumDetailView(albumId: a) }
-        }
+        .onAppear { if let a = shotAlbum { shotAlbum = nil; path.wrappedValue.append(AlbumRoute(id: a)) } }
         .searchable(text: $filter, prompt: "在专辑墙里找")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Picker("排序", selection: $store.sort) {
-                        Text("按专辑名").tag("title")
-                        Text("按艺人").tag("artist")
-                        Text("按年份").tag("year")
-                        Text("最近加入").tag("added")
-                    }
-                } label: { Image(systemName: "arrow.up.arrow.down") }
+                PickMenu(title: "排序", items: [("title", "按专辑名"), ("artist", "按艺人"), ("year", "按年份"), ("added", "最近加入")],
+                         current: store.sort, pick: { store.sort = $0 }) { _ in Image(systemName: "arrow.up.arrow.down") }
+                    .equatable()
             }
         }
         .refreshable { await store.reloadAlbums(); await loadReady() }
@@ -99,23 +89,46 @@ struct AlbumsView: View {
     }
 }
 
-struct AlbumCell: View {
-    let album: AlbumBrief
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            CoverView(album: album.id, rev: album.cover, size: 400)
-            Text(album.name).font(.subheadline.weight(.medium)).lineLimit(1)
-            Text([album.artist, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+/// 一面专辑墙：能放几列放几列，再窄也至少两列。
+/// iPhone 的“显示缩放”调成大字版时，整个屏幕只当 320 点宽来用，按原来的格子宽度只放得下一列，封面就占满一屏
+struct AlbumWall: View {
+    let albums: [AlbumBrief]
+    @Environment(\.horizontalSizeClass) private var hSize
+    @State private var width: CGFloat = 0
+
+    /// 宽屏上封面大一些，不至于一排挤十几张小图
+    private var columns: [GridItem] {
+        let (low, high, gap): (CGFloat, CGFloat, CGFloat) = hSize == .regular ? (180, 260, 20) : (150, 240, 16)
+        if width > 0, width < low * 2 + gap {
+            return Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2)
         }
-        .contentShape(Rectangle())
+        return [GridItem(.adaptive(minimum: low, maximum: high), spacing: gap, alignment: .top)]
+    }
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 20) {
+            ForEach(albums) { a in
+                NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a) }.buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        // 别用 GeometryReader + onChange：iPhone Duo 半折着合上时宽度连变几次，最后一次会漏掉，就卡成一列
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 
-extension GridItem {
-    /// 专辑墙每格的宽度范围：宽屏上封面大一些，不至于一排挤十几张小图
-    static func albumCell(_ h: UserInterfaceSizeClass?) -> GridItem {
-        h == .regular ? GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 20)
-                      : GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16)
+struct AlbumCell: View {
+    let album: AlbumBrief
+    @Environment(\.dynamicTypeSize) private var type
+    /// 字调得很大时一行放不下几个字，多给一行
+    private var lines: Int { type.isAccessibilitySize ? 2 : 1 }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            CoverView(album: album.id, rev: album.cover, size: 400)
+            Text(album.name).font(.subheadline.weight(.medium)).lineLimit(lines)
+            Text([album.artist, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(lines)
+        }
+        .contentShape(Rectangle())
     }
 }

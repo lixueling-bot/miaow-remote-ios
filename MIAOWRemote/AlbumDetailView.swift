@@ -4,15 +4,16 @@ import PhotosUI
 
 struct AlbumDetailView: View {
     @EnvironmentObject var store: Store
-    @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.windowHeight) private var windowHeight
+    @Environment(\.navPath) private var path
     let albumId: Int64
     @State private var album: AlbumDetail?
     @State private var error: String?
     @State private var showEdit = false
     @State private var showIdentify = UserDefaults.standard.bool(forKey: "shotIdentify")   // 截图自检用
     @State private var photo: PhotosPickerItem?
+    @State private var showPhotos = false
     @State private var uploading = false
-    @State private var showArtist = false
 
     var body: some View {
         Group {
@@ -24,7 +25,8 @@ struct AlbumDetailView: View {
                 ProgressView()
             }
         }
-        .navigationTitle(album?.name ?? "")
+        // 标题一开始就要有字：空着的话系统先不留标题栏的位置，取到名字后标题栏才冒出来，整页往下掉一截
+        .navigationTitle(album?.name ?? store.album(albumId)?.name ?? " ")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album { menu(a) } } }
         .sheet(isPresented: $showEdit) {
@@ -33,7 +35,8 @@ struct AlbumDetailView: View {
         .sheet(isPresented: $showIdentify) {
             if let a = album { NavigationStack { CandidatesView(albumId: a.id) { album = $0 } }.environmentObject(store) }
         }
-        .navigationDestination(isPresented: $showArtist) { ArtistDetailView(name: album?.artist ?? "") }
+        // 相册从页面上打开。PhotosPicker 直接放进菜单里的话，菜单一收起它也没了，常常点了没反应
+        .photosPicker(isPresented: $showPhotos, selection: $photo, matching: .images)
         .onChange(of: photo) { item in
             guard let item = item else { return }
             Task { await upload(item) }
@@ -48,10 +51,38 @@ struct AlbumDetailView: View {
         }
     }
 
+    /// 窄的时候封面和曲目表一起滚；横着、展开时分两栏：左边封面和按钮不动，右边曲目表自己滚
     private func content(_ a: AlbumDetail) -> some View {
+        GeometryReader { geo in
+            // 封面大小看整个窗口多高，不看这一页量到的高度（见 windowHeight）
+            let low = windowHeight < 520       // 手机横着：换紧凑的排法，“播放”按钮不滚就要看得到
+            let p = Panes(geo, share: low ? 0.46 : 0.42)
+            p.layout {
+                if p.axis == .horizontal {
+                    ScrollView {
+                        header(a, low ? .compact : .stack, cover: low ? 76 : min(p.first - 56, windowHeight * 0.34))
+                            .padding(.horizontal, low ? 12 : 20)
+                            .frame(minHeight: low ? nil : geo.size.height)
+                    }
+                    .softTopEdge(p.axis == .horizontal)
+                    .firstPane(p)
+                }
+                tracks(a, header: p.axis == .horizontal ? nil : geo.size)
+                    .softTopEdge(p.axis == .horizontal)
+            }
+        }
+    }
+
+    private func tracks(_ a: AlbumDetail, header size: CGSize?) -> some View {
         List {
-            Section {
-                header(a).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            if let size {
+                let row = size.width >= 560
+                Section {
+                    // 左右各让 16：这一行会被系统裁成大圆角，贴边的话封面的角会缺一块
+                    header(a, row ? .row : .stack, cover: row ? 240 : min(360, size.width - 96, windowHeight * 0.34))
+                        .padding(.horizontal, row ? 16 : 0)
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
             }
             Section {
                 ForEach(Array(a.tracks.enumerated()), id: \.element.id) { i, t in
@@ -75,11 +106,12 @@ struct AlbumDetailView: View {
         .refreshable { await load() }
     }
 
-    private func header(_ a: AlbumDetail) -> some View {
-        let playingOther = store.state?.track != nil && store.state?.track?.albumId != a.id
+    /// stack：上下排、居中；row：封面在左、资料和按钮在右；compact：小封面挨着资料，按钮在下面
+    private enum HeaderStyle { case stack, row, compact }
+
+    private func header(_ a: AlbumDetail, _ style: HeaderStyle, cover side: CGFloat) -> some View {
+        let wide = style != .stack
         let first = a.tracks.first?.load
-        // 宽屏（iPad、折叠屏展开）：封面在左，资料和按钮在右，像唱片店里的陈列；手机上上下排
-        let wide = hSize == .regular
         let align: HorizontalAlignment = wide ? .leading : .center
         let textAlign: TextAlignment = wide ? .leading : .center
         let cover = ZStack {
@@ -87,59 +119,80 @@ struct AlbumDetailView: View {
             if uploading { ProgressView().scaleEffect(1.4).padding(30).background(.ultraThinMaterial, in: Circle()) }
         }
         .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
-        let info = VStack(alignment: align, spacing: 14) {
-            VStack(alignment: align, spacing: 4) {
-                Text(a.name).font(wide ? .title.weight(.semibold) : .title3.weight(.semibold)).multilineTextAlignment(textAlign)
-                if let ar = a.artist, !ar.isEmpty {
-                    Button { showArtist = true } label: { Text(ar).foregroundStyle(Theme.accentText) }.buttonStyle(.borderless)
-                }
-                Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-                if let s = a.idState, s != "matched" {
-                    Button { showIdentify = true } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "questionmark.circle")
-                            Text(s == "candidates" ? "有 \(a.candidates ?? 0) 个识别候选待确认" : s == "unknown" ? "没认出来，手动找" : "还没识别")
-                        }
-                        .font(.caption)
-                    }
-                    .padding(.top, 2)
-                }
+        let info = VStack(alignment: align, spacing: 4) {
+            Text(a.name).font(style == .row ? .title.weight(.semibold) : style == .stack ? .title3.weight(.semibold) : .headline)
+                .lineLimit(style == .compact ? 3 : nil).multilineTextAlignment(textAlign)
+            if let ar = a.artist, !ar.isEmpty {
+                Button { path.wrappedValue.append(ArtistRoute(name: ar)) } label: { Text(ar).font(style == .compact ? .subheadline : .body).foregroundStyle(Theme.accentText).multilineTextAlignment(textAlign) }.buttonStyle(.borderless)
             }
-            HStack(spacing: 12) {
-                Button { Task { await store.playAlbum(a.id) } } label: {
-                    HStack(spacing: 6) { Image(systemName: "play.fill"); Text("播放") }.frame(minWidth: 110).padding(.vertical, 4)
-                }
-                .buttonStyle(.borderedProminent)
-                if playingOther {
-                    Button { Task { await store.queueAlbum(a.id, on: a.queued != true); await load() } } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: a.queued == true ? "checkmark" : "text.append")
-                            Text(a.queued == true ? "已排好" : "接着放这张")
-                        }
-                        .padding(.vertical, 4)
+            Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
+            if let s = a.idState, s != "matched" {
+                Button { showIdentify = true } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "questionmark.circle")
+                        Text(s == "candidates" ? "有 \(a.candidates ?? 0) 个识别候选待确认" : s == "unknown" ? "没认出来，手动找" : "还没识别")
                     }
-                    .buttonStyle(.bordered)
+                    .font(.caption)
                 }
+                .buttonStyle(.borderless)     // 不写的话，列表里整行（连封面）都会变成这个按钮
+                .padding(.top, 2)
             }
-            if let f = first { Text(waitText(f)).font(.caption).foregroundStyle(.secondary) }
         }
+        let wait = first.map { Text(waitText($0)).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign) }
         return Group {
-            if wide {
+            switch style {
+            case .row:
                 HStack(alignment: .center, spacing: 28) {
-                    cover.frame(width: 260, height: 260)
-                    info.frame(maxWidth: .infinity, alignment: .leading)
+                    cover.frame(width: side, height: side)
+                    VStack(alignment: .leading, spacing: 14) { info; buttons(a); wait }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-            } else {
+            case .stack:
                 VStack(spacing: 14) {
-                    // 小屏（iPhone SE）上封面别占满整屏，把“播放”按钮挤到播放栏后面
-                    cover.frame(maxWidth: min(360, UIScreen.main.bounds.height * 0.36))
+                    cover.frame(width: max(side, 120), height: max(side, 120))
                     info
+                    buttons(a)
+                    wait
+                }
+            case .compact:
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center, spacing: 12) { cover.frame(width: side, height: side); info }
+                    buttons(a)       // 放得下就并排，省一行：手机横着时下面那句话才不会被播放栏盖住
+                    wait
                 }
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: style == .compact ? .leading : .center)
         .padding(.vertical, 12)
+    }
+
+    /// “播放”和“接着放这张”：放得下就并排，放不下就上下排，字不折行
+    private func buttons(_ a: AlbumDetail) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { playButton(a, fill: false); queueButton(a, fill: false) }
+            VStack(spacing: 10) { playButton(a, fill: true); queueButton(a, fill: true) }
+        }
+    }
+
+    private func playButton(_ a: AlbumDetail, fill: Bool) -> some View {
+        Button { Task { await store.playAlbum(a.id) } } label: {
+            HStack(spacing: 6) { Image(systemName: "play.fill"); Text("播放").lineLimit(1) }
+                .frame(minWidth: 110, maxWidth: fill ? .infinity : nil).padding(.vertical, 4)
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
+    @ViewBuilder private func queueButton(_ a: AlbumDetail, fill: Bool) -> some View {
+        if let t = store.state?.track, t.albumId != a.id {
+            Button { Task { await store.queueAlbum(a.id, on: a.queued != true); await load() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: a.queued == true ? "checkmark" : "text.append")
+                    Text(a.queued == true ? "已排好" : "接着放这张").lineLimit(1)
+                }
+                .frame(maxWidth: fill ? .infinity : nil).padding(.vertical, 4)
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     private func waitText(_ l: LoadInfo) -> String {
@@ -153,21 +206,26 @@ struct AlbumDetailView: View {
     }
 
     private func menu(_ a: AlbumDetail) -> some View {
-        Menu {
-            Button { showEdit = true } label: { Label("编辑资料", systemImage: "pencil") }
-            PhotosPicker(selection: $photo, matching: .images) { Label("换封面（从相册选）", systemImage: "photo") }
-            if a.coverSource == "user" {
-                Button { Task { await post("/v1/album/cover_reset", L("恢复了原来的封面")) } } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+        AlbumMenu(ownCover: a.coverSource == "user") { item in
+            switch item {
+            case .edit: showEdit = true
+            case .cover: showPhotos = true
+            case .resetCover: Task { await post("/v1/album/cover_reset", L("恢复了原来的封面")) }
+            case .candidates: showIdentify = true
+            case .identify: Task { await runIdentify() }
             }
-            Divider()
-            Button { showIdentify = true } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
-            Button { Task { await runIdentify() } } label: { Label("重新识别", systemImage: "arrow.clockwise") }
-        } label: { Image(systemName: "ellipsis.circle") }
+        }
+        .equatable()
     }
+
 
     private func load() async {
         guard let api = store.api else { return }
-        do { album = try await api.get("/v1/album", ["id": String(albumId)]); error = nil }
+        do {
+            let a: AlbumDetail = try await api.get("/v1/album", ["id": String(albumId)])
+            if a != album { album = a }     // 每 3 秒来一次，没变就别重画
+            if error != nil { error = nil }
+        }
         catch { if album == nil { self.error = error.localizedDescription } }
     }
 
@@ -333,5 +391,31 @@ struct EditAlbumView: View {
             store.say(L("资料改好了"))
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// 右上角的菜单。播放状态每秒刷新，专辑页跟着重画；菜单正开着时要是也被重建，点菜单项就会落空。
+/// 所以单独成一个视图，只有菜单里的内容真变了才重画
+private struct AlbumMenu: View, Equatable {
+    enum Item { case edit, cover, resetCover, candidates, identify }
+    let ownCover: Bool
+    let pick: (Item) -> Void
+
+    /// iOS 26 起按钮自带圆底，再套一个圈就重了
+    private var moreIcon: String { if #available(iOS 26.0, *) { return "ellipsis" } else { return "ellipsis.circle" } }
+
+    static func == (a: Self, b: Self) -> Bool { a.ownCover == b.ownCover }
+
+    var body: some View {
+        Menu {
+            Button { pick(.edit) } label: { Label("编辑资料", systemImage: "pencil") }
+            Button { pick(.cover) } label: { Label("换封面（从相册选）", systemImage: "photo") }
+            if ownCover {
+                Button { pick(.resetCover) } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+            }
+            Divider()
+            Button { pick(.candidates) } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
+            Button { pick(.identify) } label: { Label("重新识别", systemImage: "arrow.clockwise") }
+        } label: { Label("更多", systemImage: moreIcon) }
     }
 }

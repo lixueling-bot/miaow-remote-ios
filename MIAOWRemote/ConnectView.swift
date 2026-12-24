@@ -14,7 +14,7 @@ struct ConnectView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 22) {
-                MiaowLogo(width: 150).foregroundStyle(Theme.accent).padding(.top, 60)
+                MiaowLogo(width: 150).foregroundStyle(Theme.accent).padding(.top, 32)
                 Text("M.I.A.O.W").font(.title2.weight(.light)).tracking(6)
                 Text("遥控家里的 MIAOW 播放器").foregroundStyle(.secondary)
 
