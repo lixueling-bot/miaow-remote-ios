@@ -327,6 +327,10 @@ jobs:
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO archive 2>&1 | tee build/archive.log | grep -E "error:|ARCHIVE" || true
           test -d build/MIAOW.xcarchive
+          # SDK 低于 27.1 的包在 iPhone Duo 上进兼容模式，不许传
+          sdk=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' build/MIAOW.xcarchive/Products/Applications/MIAOW.app/Info.plist)
+          echo "SDK: $sdk"
+          python3 -c 'import sys; v = sys.argv[1].removeprefix("iphoneos"); sys.exit(tuple(map(int, v.split("."))) < (27, 1))' "$sdk"
 
       - name: 签名并传到 TestFlight
         if: steps.keys.outputs.ok == 'true'

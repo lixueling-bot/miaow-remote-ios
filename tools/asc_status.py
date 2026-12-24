@@ -27,11 +27,14 @@ app = get("apps", **{"filter[bundleId]": BUNDLE})["data"][0]
 print("App:", app["attributes"]["name"], app["attributes"]["primaryLocale"])
 print("商店版本 链接: https://apps.apple.com/app/id" + app["id"])
 
-for b in get("builds", **{"filter[app]": app["id"], "sort": "-uploadedDate", "limit": 5})["data"]:
+for b in get("builds", **{"filter[app]": app["id"], "sort": "-uploadedDate", "limit": 12})["data"]:
     a = b["attributes"]
     d = get(f"builds/{b['id']}/buildBetaDetail")["data"] or {"attributes": {}}
     print("版本", a["version"], "上传", a["uploadedDate"], "处理:", a["processingState"], "加密声明:", a["usesNonExemptEncryption"],
           "内部:", d["attributes"].get("internalBuildState"), "外部:", d["attributes"].get("externalBuildState"))
+    # 用哪个 SDK 编的：27.1 以下的包在 iPhone Duo 上进兼容模式（整个放大、旁边多出系统的旋转按钮）
+    for x in get(f"builds/{b['id']}", include="buildBundles").get("included", []):
+        print("版本", a["version"], "SDK:", x["attributes"].get("sdkBuild"), "Xcode/平台:", x["attributes"].get("platformBuild"))
 
 for g in get("betaGroups", **{"filter[app]": app["id"]})["data"]:
     a = g["attributes"]
