@@ -79,7 +79,7 @@ def player_state():
         "rev": rev, "output": "cart", "state": "playing" if state["playing"] else "paused", "preparing": False,
         "position_s": round(pos % cur["duration_s"], 1), "duration_s": cur["duration_s"], "can_seek": False,
         "track": cur, "pending": None, "next_pick": nxt,
-        "next_text": ("下一首：" + nxt["title"] + "（已预载）") if nxt else None,
+        "next_text": ("下一首｜" + nxt["title"] + "｜已预载") if nxt else None,
         "queued_album": album_dict(find(state["queued"])) if state["queued"] else None,
         "single": False, "repeat": state["repeat"], "queue_index": state["index"], "queue_count": a[4],
         "busy": False, "firmware_busy": False, "status": "卡带库：已连接（固件 1.0.5）",

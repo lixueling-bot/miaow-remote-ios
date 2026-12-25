@@ -175,7 +175,7 @@ final class DemoPlayer {
             "rev": rev, "output": "cart", "state": stopped ? "stopped" : playing ? "playing" : "paused", "preparing": pending != nil,
             "position_s": stopped ? 0 : position, "duration_s": stopped ? 0 : (a?.length(index) ?? 0), "can_seek": false,
             "track": opt(cur), "pending": opt(pending.flatMap { p in find(p.album).map { track($0, p.index) } }),
-            "next_pick": opt(next), "next_text": opt((next?["title"] as? String).map { L("下一首：\($0)（已写进卡带）") }),
+            "next_pick": opt(next), "next_text": opt((next?["title"] as? String).map { L("下一首") + "｜" + $0 }),
             "queued_album": opt(queued.flatMap { find($0) }.map { brief($0) }),
             "single": single, "repeat": repeatMode, "queue_index": index, "queue_count": a?.tracks.count ?? 0,
             "busy": false, "firmware_busy": false, "status": L("卡带库：已连接"),

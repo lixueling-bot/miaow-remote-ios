@@ -1,4 +1,4 @@
-// 专辑页：曲目表（每首标着在不在卡里、点了要等多久）、播放、接着放这张、改资料、换封面、识别
+// 专辑页：曲目表、播放、接着放这张、改资料、换封面、识别
 import SwiftUI
 import PhotosUI
 
@@ -43,7 +43,7 @@ struct AlbumDetailView: View {
         }
         .task {
             await store.openedAlbum(albumId)
-            // 写卡进度、“在卡里”跟着变：在这页时每 3 秒刷新一次
+            // 正在放哪首、点了要等多久会变：在这页时每 3 秒刷新一次
             while !Task.isCancelled {
                 await load()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -111,7 +111,6 @@ struct AlbumDetailView: View {
 
     private func header(_ a: AlbumDetail, _ style: HeaderStyle, cover side: CGFloat) -> some View {
         let wide = style != .stack
-        let first = a.tracks.first?.load
         let align: HorizontalAlignment = wide ? .leading : .center
         let textAlign: TextAlignment = wide ? .leading : .center
         let cover = ZStack {
@@ -139,7 +138,7 @@ struct AlbumDetailView: View {
                 .padding(.top, 2)
             }
         }
-        let wait = first.map { Text(waitText($0)).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign) }
+        let wait = Text(waitText(a.tracks.first?.load)).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
         return Group {
             switch style {
             case .row:
@@ -195,14 +194,10 @@ struct AlbumDetailView: View {
         }
     }
 
-    private func waitText(_ l: LoadInfo) -> String {
-        switch l.state ?? "" {
-        case "ready": return L("第一首已经在卡里，点了马上放")
-        case "writing": return L("第一首正在写卡 \(l.pct ?? 0)%")
-        default:
-            guard let w = l.waitS else { return "" }
-            return L("现在点，第一首大约 \(Int(w)) 秒后出声") + (l.needErase == true ? L("（含等擦卡）") : "")
-        }
+    /// 第一首要等一会儿才出声时说一声。不用等就留一行空的，免得按钮和曲目表忽上忽下
+    private func waitText(_ l: LoadInfo?) -> String {
+        guard let l, l.state != "ready", let w = l.waitS, w >= 1 else { return " " }
+        return L("现在点，第一首大约 \(Int(w)) 秒后出声")
     }
 
     private func menu(_ a: AlbumDetail) -> some View {
@@ -279,7 +274,6 @@ struct TrackLine: View {
             .frame(width: 34, alignment: .trailing)
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.name).lineLimit(2).foregroundStyle(playing ? Theme.accentText : .primary)
-                if let l = track.load { LoadBadge(load: l) }
             }
             Spacer(minLength: 4)
             Text(timeText(track.durationS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -291,26 +285,6 @@ struct TrackLine: View {
         let n = track.trackNo ?? (index + 1)
         if multiDisc, let d = track.discNo, d > 0 { return "\(d)-\(n)" }
         return "\(n)"
-    }
-}
-
-/// 在卡里 / 写入 xx% / 约 N 秒
-struct LoadBadge: View {
-    let load: LoadInfo
-    var body: some View {
-        switch load.state ?? "" {
-        case "ready":
-            HStack(spacing: 3) { Image(systemName: "checkmark.circle.fill"); Text("在卡里") }.font(.caption2).foregroundStyle(Theme.ready)
-        case "writing":
-            HStack(spacing: 6) {
-                ProgressView(value: Double(load.pct ?? 0), total: 100).frame(width: 60).tint(Theme.accent)
-                Text("写入 \(load.pct ?? 0)%").font(.caption2).foregroundStyle(.secondary)
-            }
-        default:
-            if let w = load.waitS, w > 0 {
-                Text(L("点了约 \(Int(w)) 秒出声") + (load.needErase == true ? L("（等擦卡）") : "")).font(.caption2).foregroundStyle(.secondary)
-            }
-        }
     }
 }
 

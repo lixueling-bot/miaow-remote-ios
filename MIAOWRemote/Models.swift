@@ -114,6 +114,21 @@ struct PlayerState: Codable, Hashable {
     var status: String?
 
     var playing: Bool { state == "playing" }
+
+    /// 下一首的歌名。next_text 是电脑上“下一首”那一栏的原话：“下一首｜歌名｜写卡进度”，这里只要歌名
+    var nextName: String? {
+        if let n = nextPick { return n.name }
+        guard let t = nextText, !t.isEmpty else { return nil }
+        let parts = t.components(separatedBy: "｜")
+        return parts.count > 1 ? parts[1] : t
+    }
+
+    /// 播放器状态栏那句话。讲卡带库的（连上了、固件几号）不显示，正在更新固件时例外：这时放不了歌
+    var notice: String? {
+        guard let t = status, !t.isEmpty else { return nil }
+        let cards = ["卡带", "卡帶", "cartridge"]      // 不翻译：拿来认播放器发来的话
+        return firmwareBusy != true && cards.contains(where: { t.localizedCaseInsensitiveContains($0) }) ? nil : t
+    }
 }
 
 struct ServerInfo: Codable {

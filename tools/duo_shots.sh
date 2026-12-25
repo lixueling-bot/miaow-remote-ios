@@ -29,7 +29,7 @@ pages() {
   page "$1" 1_专辑墙 -shotTab 0
   page "$1" 2_专辑页 -shotTab 0 -shotAlbum 3
   page "$1" 3_正在播放 -shotTab 0 -shotNowPlaying YES
-  page "$1" 4_卡带库 -shotTab 3
+  page "$1" 4_艺人 -shotTab 1
   page "$1" 5_搜索 -shotTab 2
 }
 pages a_开机姿势

@@ -68,9 +68,8 @@ for kind in iPhone "iPad Air 11"; do
   shoot "$dev" "${k}_2_专辑墙"   -server $SERVER -shotTab 0
   shoot "$dev" "${k}_3_专辑页"   -server $SERVER -shotTab 0 -shotAlbum 3
   shoot "$dev" "${k}_4_正在播放" -server $SERVER -shotTab 0 -shotNowPlaying YES
-  shoot "$dev" "${k}_5_卡带库"   -server $SERVER -shotTab 3
   shoot "$dev" "${k}_6_艺人"     -server $SERVER -shotTab 1
-  shoot "$dev" "${k}_7_更多"     -server $SERVER -shotTab 4
+  shoot "$dev" "${k}_7_更多"     -server $SERVER -shotTab 3
   WAIT=15 shoot "$dev" "${k}_8_识别"     -server $SERVER -shotTab 0 -shotAlbum 5 -shotIdentify YES
   if [ "$k" = ipad ]; then   # iPad 横屏：左边目录 + 中间内容 + 右边常驻正在播放
     rotate "$dev"

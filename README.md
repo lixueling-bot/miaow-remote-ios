@@ -1,6 +1,6 @@
 # MIAOW 遥控（iPhone / iPad）
 
-在 iPhone、iPad 上遥控家里的 MIAOW 播放器（Windows 或 Mac 电脑）：浏览专辑墙、点歌、控制播放、看卡带库，也能改专辑资料、换封面、对照识别候选。
+在 iPhone、iPad 上遥控家里的 MIAOW 播放器（Windows 或 Mac 电脑）：浏览专辑墙、点歌、控制播放，也能改专辑资料、换封面、对照识别候选。
 只在家里 Wi-Fi 上用，不配对。接口说明见播放器源码旁的 `遥控接口.md`。
 
 ## 播放器那边
