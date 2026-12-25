@@ -128,7 +128,7 @@ struct PlayerState: Codable, Hashable {
     /// 只看第一个冒号前面：“播放出错：MIAOW 卡带库没有回应”“没装上卡带库固件：…”要让人看到
     var notice: String? {
         guard let t = status, !t.isEmpty else { return nil }
-        let head = t.prefix { $0 != ":" && $0 != "：" }
+        let head = String(t.prefix(while: { $0 != ":" && $0 != "：" }))
         return head.contains("MIAOW") && Self.cardWords.contains(where: { head.localizedCaseInsensitiveContains($0) }) ? nil : t
     }
 

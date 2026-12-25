@@ -5,6 +5,7 @@ import SwiftUI
 struct AlbumsView: View {
     @EnvironmentObject var store: Store
     @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.dynamicTypeSize) private var type
     @State private var filter = ""
     @State private var recent: [AlbumBrief] = []
     @Environment(\.navPath) private var path
