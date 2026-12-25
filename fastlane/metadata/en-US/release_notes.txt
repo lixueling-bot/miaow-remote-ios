@@ -1,1 +1,1 @@
-• New on the Albums page: a “Recently played” row. Swipe sideways to go back through the albums you have played, latest first.
+• The Albums page now opens with “Recently played”: the albums you have played, latest first. Swipe sideways to go further back. Songs already on your cartridges are still listed on the Cartridges page.

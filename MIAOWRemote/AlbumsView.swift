@@ -1,11 +1,11 @@
-// 专辑墙（和电脑上的首页一样）：第一排“卡里有的歌”，点了马上能放；第二排“最近播放”；下面是全部专辑
+// 专辑页：上面一排“最近播放”横着拉，下面是全部专辑。
+// 不放“卡里有的歌”：写在哪张卡里，一般人不用知道，要看去“卡带库”页
 import SwiftUI
 
 struct AlbumsView: View {
     @EnvironmentObject var store: Store
     @Environment(\.horizontalSizeClass) private var hSize
     @State private var filter = ""
-    @State private var ready: [Track] = []
     @State private var recent: [AlbumBrief] = []
     @Environment(\.navPath) private var path
     @State private var shotAlbum: Int64? = {
@@ -19,15 +19,14 @@ struct AlbumsView: View {
         return store.albums.filter { ($0.title ?? "").localizedCaseInsensitiveContains(q) || ($0.artist ?? "").localizedCaseInsensitiveContains(q) }
     }
 
-    /// 上面两排的封面：手机 120，iPad 这类宽屏 160
+    /// “最近播放”那一排封面：手机 120，iPad 这类宽屏 160
     private var strip: CGFloat { hSize == .regular ? 160 : 120 }
 
     var body: some View {
         ScrollView {
-            if filter.isEmpty {
-                if !ready.isEmpty { cardShelf }
-                if !recent.isEmpty { recentShelf }
-                if !store.albums.isEmpty, !ready.isEmpty || !recent.isEmpty {
+            if filter.isEmpty, !recent.isEmpty {
+                recentShelf
+                if !store.albums.isEmpty {
                     Text("全部专辑").font(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal).padding(.top, 8)
@@ -54,46 +53,27 @@ struct AlbumsView: View {
                     .equatable()
             }
         }
-        .refreshable { await store.reloadAlbums(); await loadReady(); await loadRecent() }
+        .refreshable { await store.reloadAlbums(); await loadRecent() }
         // 换了一张专辑在放、资料改过、换了播放器，就重排一次；同一张里换歌顺序不变，不用问
         .task(id: "\(store.server)|\(store.albumsRev)|\(store.state?.track?.albumId ?? 0)") { await loadRecent() }
-        .task {
-            if store.albums.isEmpty { await store.reloadAlbums() }
-            // 卡里的歌跟着写卡变，在这页时每 5 秒看一次
-            while !Task.isCancelled {
-                await loadReady()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            }
-        }
-    }
-
-    private var cardShelf: some View {
-        Shelf(title: "卡里有的歌", note: "已经写在卡带里，点了马上播") {
-            ForEach(ready) { t in
-                Button { Task { await store.playTrack(t.id) } } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        CoverView(album: t.albumId, rev: t.cover, size: 300).frame(width: strip, height: strip)
-                        Text(t.name).font(.caption.weight(.medium)).lineLimit(1)
-                        Text(t.artist ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    .frame(width: strip)
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    Button { Task { await store.playTrack(t.id, single: true) } } label: { Label("只播这一首", systemImage: "1.circle") }
-                    if let a = t.albumId { Button { path.wrappedValue.append(AlbumRoute(id: a)) } label: { Label("打开专辑", systemImage: "square.stack") } }
-                }
-            }
-        }
+        .task { if store.albums.isEmpty { await store.reloadAlbums() } }
     }
 
     private var recentShelf: some View {
-        Shelf(title: "最近播放") {
-            ForEach(recent) { a in
-                NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a, sameHeight: true).frame(width: strip) }
-                    .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("最近播放").font(.headline).padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(recent) { a in
+                        NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a, sameHeight: true).frame(width: strip) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
             }
+            .clearOfSideBar()
         }
+        .padding(.vertical, 8)
     }
 
     /// 放过的专辑，最后放的在最前，一张只出现一次。播放器一次最多给最近 500 首
@@ -106,30 +86,6 @@ struct AlbumsView: View {
             return known[id] ?? AlbumBrief(id: id, title: p.track.album, artist: p.track.artist, cover: p.track.cover)
         }
         if !Task.isCancelled, list != recent { recent = list }
-    }
-
-    private func loadReady() async {
-        guard let api = store.api, let c: CardsPage = try? await api.get("/v1/cards") else { return }
-        ready = c.ready
-    }
-}
-
-/// 一排横着拉的封面，上面是标题
-private struct Shelf<Content: View>: View {
-    let title: LocalizedStringKey
-    var note: LocalizedStringKey?
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline).padding(.horizontal)
-            if let n = note { Text(n).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) { content }.padding(.horizontal)
-            }
-            .clearOfSideBar()
-        }
-        .padding(.vertical, 8)
     }
 }
 
