@@ -124,10 +124,12 @@ struct PlayerState: Codable, Hashable {
         return parts.count > 1 ? parts[1] : t
     }
 
-    /// 播放器状态栏那句话。讲卡带库的（连上了、固件几号）不显示，正在更新固件时例外：这时放不了歌
+    /// 播放器状态栏那句话。“已连接 MIAOW 卡带库：…”这类日常的不显示。
+    /// 只看第一个冒号前面：“播放出错：MIAOW 卡带库没有回应”“没装上卡带库固件：…”要让人看到
     var notice: String? {
         guard let t = status, !t.isEmpty else { return nil }
-        return firmwareBusy != true && Self.cardWords.contains(where: { t.localizedCaseInsensitiveContains($0) }) ? nil : t
+        let head = t.prefix { $0 != ":" && $0 != "：" }
+        return head.contains("MIAOW") && Self.cardWords.contains(where: { head.localizedCaseInsensitiveContains($0) }) ? nil : t
     }
 
     /// 播放器界面有几十种语言，这是每种语言里“卡带”的词干（照播放器的译文列的），拿来认它发来的话

@@ -19,8 +19,11 @@ struct AlbumsView: View {
         return store.albums.filter { ($0.title ?? "").localizedCaseInsensitiveContains(q) || ($0.artist ?? "").localizedCaseInsensitiveContains(q) }
     }
 
-    /// “最近播放”那一排封面：手机 120，iPad 这类宽屏 160
-    private var strip: CGFloat { hSize == .regular ? 160 : 120 }
+    /// “最近播放”那一排封面：手机 120，iPad 这类宽屏 160。字调得很大时放宽，不然名字一行只剩四个字母
+    private var strip: CGFloat {
+        let big = type.isAccessibilitySize
+        return hSize == .regular ? (big ? 220 : 160) : (big ? 160 : 120)
+    }
 
     var body: some View {
         ScrollView {

@@ -14,6 +14,9 @@ struct AlbumDetailView: View {
     @State private var photo: PhotosPickerItem?
     @State private var showPhotos = false
     @State private var uploading = false
+    /// 下面两样露过一次面就把位置留住：点了“播放”它们一消失，曲目表会往上跳，字调大时跳得更多
+    @State private var hadQueueButton = false
+    @State private var lastWait: String?
 
     var body: some View {
         Group {
@@ -138,7 +141,9 @@ struct AlbumDetailView: View {
                 .padding(.top, 2)
             }
         }
-        let wait = Text(waitText(a.tracks.first?.load)).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
+        let now = waitText(a)
+        let wait = Text(now ?? lastWait ?? " ").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
+            .opacity(now == nil ? 0 : 1).accessibilityHidden(now == nil)
         return Group {
             switch style {
             case .row:
@@ -182,7 +187,8 @@ struct AlbumDetailView: View {
     }
 
     @ViewBuilder private func queueButton(_ a: AlbumDetail, fill: Bool) -> some View {
-        if let t = store.state?.track, t.albumId != a.id {
+        let other = store.state?.track.map { $0.albumId != a.id } ?? false      // 正在放的是别的专辑，才谈得上“接着放”
+        if other || hadQueueButton {
             Button { Task { await store.queueAlbum(a.id, on: a.queued != true); await load() } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: a.queued == true ? "checkmark" : "text.append")
@@ -191,12 +197,14 @@ struct AlbumDetailView: View {
                 .frame(maxWidth: fill ? .infinity : nil).padding(.vertical, 4)
             }
             .buttonStyle(.bordered)
+            .disabled(!other)
+            .onAppear { hadQueueButton = true }
         }
     }
 
-    /// 第一首要等一会儿才出声时说一声。不用等就留一行空的，免得按钮和曲目表忽上忽下
-    private func waitText(_ l: LoadInfo?) -> String {
-        guard let l, l.state != "ready", let w = l.waitS, w >= 1 else { return " " }
+    /// 第一首要等一会儿才出声时说一声
+    private func waitText(_ a: AlbumDetail) -> String? {
+        guard let l = a.tracks.first?.load, l.state != "ready", let w = l.waitS, w >= 1 else { return nil }
         return L("现在点，第一首大约 \(Int(w)) 秒后出声")
     }
 
@@ -219,6 +227,7 @@ struct AlbumDetailView: View {
         do {
             let a: AlbumDetail = try await api.get("/v1/album", ["id": String(albumId)])
             if a != album { album = a }     // 每 3 秒来一次，没变就别重画
+            if let w = waitText(a), w != lastWait { lastWait = w }
             if error != nil { error = nil }
         }
         catch { if album == nil { self.error = error.localizedDescription } }
