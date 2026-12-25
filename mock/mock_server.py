@@ -82,7 +82,7 @@ def player_state():
         "next_text": ("下一首｜" + nxt["title"] + "｜已预载") if nxt else None,
         "queued_album": album_dict(find(state["queued"])) if state["queued"] else None,
         "single": False, "repeat": state["repeat"], "queue_index": state["index"], "queue_count": a[4],
-        "busy": False, "firmware_busy": False, "status": "卡带库：已连接（固件 1.0.5）",
+        "busy": False, "firmware_busy": False, "status": "已连接 MIAOW 卡带库：COM5，固件 1.0.5",
     }
 
 

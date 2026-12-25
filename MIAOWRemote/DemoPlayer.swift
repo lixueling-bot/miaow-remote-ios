@@ -178,7 +178,7 @@ final class DemoPlayer {
             "next_pick": opt(next), "next_text": opt((next?["title"] as? String).map { L("下一首") + "｜" + $0 }),
             "queued_album": opt(queued.flatMap { find($0) }.map { brief($0) }),
             "single": single, "repeat": repeatMode, "queue_index": index, "queue_count": a?.tracks.count ?? 0,
-            "busy": false, "firmware_busy": false, "status": L("卡带库：已连接"),
+            "busy": false, "firmware_busy": false, "status": "",
         ]
     }
 

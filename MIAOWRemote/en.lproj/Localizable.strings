@@ -114,7 +114,6 @@
 "这个二维码不是 MIAOW 播放器的。请扫电脑上 设置 → 手机 / 平板遥控 那一行的二维码。" = "This is not a MIAOW player QR code. Scan the one in Settings → Phone remote on the computer.";
 "没有这张专辑" = "No such album";
 "下一首：%@" = "Next: %@";
-"卡带库：已连接" = "Cartridge library: connected";
 "演示" = "Demo";
 "演示播放器" = "Demo player";
 "演示数据" = "Sample data";
