@@ -1,2 +1,3 @@
-• A new opening screen: cleaner and easier. It looks for your player by itself. Tap to connect, or scan the QR code on the computer.
-• Connection help is now one tap away, with three short steps.
+• A new opening screen, cleaner and easier: it finds your player by itself, tap to connect or scan the QR code on the computer. Connection help is one tap away.
+• The Albums page now opens with “Recently played”: the albums you have played, latest first. Swipe sideways to go further back.
+• Simpler screens: you no longer need to think about which songs are on your cartridges. The Cartridges page has moved into More.
