@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 1.0.0 这样的草稿交给苹果审核：选最新构建 → 设成审核通过后手动发布 → 提交。
+"""把 1.0.0 这样的草稿交给苹果审核：选最新构建 → 设成审核通过后手动发布（加 --auto：通过后自动上架）→ 提交。
 不带 --go 只检查、不改任何东西。--withdraw：把还在排队等审的那次撤下来（已经开始审或已通过就不动），好换成新版本。缺审核联系人或内容版权就停下，不提交（这两样由账号本人在网页上填）。
 App 隐私没发布时苹果会拒绝提交，原因会印出来。不打印联系人内容（日志是公开的）。
 要 ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8 三个环境变量，和 pip install pyjwt cryptography requests。"""
@@ -13,6 +13,7 @@ import requests
 BUNDLE = "com.miaow.remote"
 GO = "--go" in sys.argv
 WITHDRAW = "--withdraw" in sys.argv
+AUTO = "--auto" in sys.argv
 now = int(time.time())
 H = {"Authorization": "Bearer " + jwt.encode(
     {"iss": os.environ["ASC_ISSUER_ID"], "iat": now, "exp": now + 900, "aud": "appstoreconnect-v1"},
@@ -69,9 +70,9 @@ if not GO:
     sys.exit()
 
 call("PATCH", "appStoreVersions/" + ver["id"], {"data": {"type": "appStoreVersions", "id": ver["id"],
-     "attributes": {"releaseType": "MANUAL"},
+     "attributes": {"releaseType": "AFTER_APPROVAL" if AUTO else "MANUAL"},
      "relationships": {"build": {"data": {"type": "builds", "id": build["id"]}}}}})
-print("提交: 选好构建", build["attributes"]["version"], "，审核通过后手动发布")
+print("提交: 选好构建", build["attributes"]["version"], "，审核通过后自动上架" if AUTO else "，审核通过后手动发布")
 
 # 上次没交成的会留下一个空的提交单，接着用
 subs = call("GET", "reviewSubmissions", **{"filter[app]": app["id"], "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW"})["data"]

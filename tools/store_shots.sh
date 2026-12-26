@@ -53,7 +53,7 @@ for l in "en en_US" "zh-Hans zh_CN" "zh-Hant zh_TW"; do
   shoot $l 1_albums      /v1/cover 6            -shotTab 0
   shoot $l 2_now_playing /v1/cover 1            -shotTab 0 -shotNowPlaying YES
   shoot $l 3_album       /v1/album 1            -shotTab 0 -shotAlbum 3
-  shoot $l 4_cartridges  /v1/cards 1            -shotTab 3
+  shoot $l 4_artists     /v1/artists 1          -shotTab 1
   shoot $l 5_identify    /v1/album/candidates 1 -shotTab 0 -shotAlbum 5 -shotIdentify YES
 done
 xcrun simctl shutdown "$DEV"

@@ -1,4 +1,4 @@
-// 艺人、搜索、卡带库卡位、更多（识别中心、最近播放、换播放器）
+// 艺人、搜索、更多（识别中心、最近播放、换播放器、卡带库）
 import SwiftUI
 
 struct ArtistsView: View {
@@ -302,6 +302,7 @@ struct SlotRow: View {
 }
 
 enum Links {
+    static let player = URL(string: "https://github.com/lixueling-bot/miaow-player/releases")!
     static let help = URL(string: "https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/support.md")!
     static let privacy = URL(string: "https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/privacy.md")!
 }
@@ -336,7 +337,7 @@ struct MoreView: View {
     private var player: some View {
         Section("播放器") {
             if store.isDemo {
-                Text("演示模式：专辑和卡带库都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
+                Text("演示模式：专辑都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
             } else {
                 LabeledContent("地址", value: store.server)
             }
@@ -344,6 +345,7 @@ struct MoreView: View {
                 if let h = i.host { LabeledContent("电脑", value: h) }
                 if let b = i.build { LabeledContent("播放器版本", value: b) }
             }
+            NavigationLink("卡带库") { CardsView() }
             if store.isDemo {
                 Button("退出演示，连接播放器") { store.forget() }
             } else {

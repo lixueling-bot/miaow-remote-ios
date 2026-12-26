@@ -1,11 +1,13 @@
-// 专辑墙（和电脑上的首页一样）：最上面一排“卡里有的歌”，点了马上能放
+// 专辑页：上面一排“最近播放”横着拉，下面是全部专辑。
+// 不放“卡里有的歌”：写在哪张卡里，一般人不用知道，要看去“更多 → 卡带库”
 import SwiftUI
 
 struct AlbumsView: View {
     @EnvironmentObject var store: Store
     @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.dynamicTypeSize) private var type
     @State private var filter = ""
-    @State private var ready: [Track] = []
+    @State private var recent: [AlbumBrief] = []
     @Environment(\.navPath) private var path
     @State private var shotAlbum: Int64? = {
         let v = UserDefaults.standard.integer(forKey: "shotAlbum")   // 截图自检用：-shotAlbum 12
@@ -18,38 +20,21 @@ struct AlbumsView: View {
         return store.albums.filter { ($0.title ?? "").localizedCaseInsensitiveContains(q) || ($0.artist ?? "").localizedCaseInsensitiveContains(q) }
     }
 
-    /// “卡里有的歌”那一排封面：手机 120，iPad 这类宽屏 160
-    private var strip: CGFloat { hSize == .regular ? 160 : 120 }
+    /// “最近播放”那一排封面：手机 120，iPad 这类宽屏 160。字调得很大时放宽，不然名字一行只剩四个字母
+    private var strip: CGFloat {
+        let big = type.isAccessibilitySize
+        return hSize == .regular ? (big ? 220 : 160) : (big ? 160 : 120)
+    }
 
     var body: some View {
         ScrollView {
-            if !ready.isEmpty && filter.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("卡里有的歌").font(.headline).padding(.horizontal)
-                    Text("已经写在卡带里，点了马上播").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 12) {
-                            ForEach(ready) { t in
-                                Button { Task { await store.playTrack(t.id) } } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        CoverView(album: t.albumId, rev: t.cover, size: 300).frame(width: strip, height: strip)
-                                        Text(t.name).font(.caption.weight(.medium)).lineLimit(1)
-                                        Text(t.artist ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                    }
-                                    .frame(width: strip)
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button { Task { await store.playTrack(t.id, single: true) } } label: { Label("只播这一首", systemImage: "1.circle") }
-                                    if let a = t.albumId { Button { path.wrappedValue.append(AlbumRoute(id: a)) } label: { Label("打开专辑", systemImage: "square.stack") } }
-                                }
-                            }
-                        }
-                        .padding(.horizontal)
-                    }
-                    .clearOfSideBar()
+            if filter.isEmpty, !recent.isEmpty {
+                recentShelf
+                if !store.albums.isEmpty {
+                    Text("全部专辑").font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal).padding(.top, 8)
                 }
-                .padding(.vertical, 8)
             }
 
             if let e = store.albumsError, store.albums.isEmpty {
@@ -72,20 +57,39 @@ struct AlbumsView: View {
                     .equatable()
             }
         }
-        .refreshable { await store.reloadAlbums(); await loadReady() }
-        .task {
-            if store.albums.isEmpty { await store.reloadAlbums() }
-            // 卡里的歌跟着写卡变，在这页时每 5 秒看一次
-            while !Task.isCancelled {
-                await loadReady()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            }
-        }
+        .refreshable { await store.reloadAlbums(); await loadRecent() }
+        // 换了一张专辑在放、资料改过、换了播放器，就重排一次；同一张里换歌顺序不变，不用问
+        .task(id: "\(store.server)|\(store.albumsRev)|\(store.state?.track?.albumId ?? 0)") { await loadRecent() }
+        .task { if store.albums.isEmpty { await store.reloadAlbums() } }
     }
 
-    private func loadReady() async {
-        guard let api = store.api, let c: CardsPage = try? await api.get("/v1/cards") else { return }
-        ready = c.ready
+    private var recentShelf: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("最近播放").font(.headline).padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(recent) { a in
+                        NavigationLink(value: AlbumRoute(id: a.id)) { AlbumCell(album: a, sameHeight: true).frame(width: strip) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+            .clearOfSideBar()
+        }
+        .padding(.vertical, 8)
+    }
+
+    /// 放过的专辑，最后放的在最前，一张只出现一次。播放器一次最多给最近 500 首
+    private func loadRecent() async {
+        guard let api = store.api, let plays: [HistoryItem] = try? await api.get("/v1/history", ["n": "500"]) else { return }
+        let known = Dictionary(store.albums.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var seen = Set<Int64>()
+        let list: [AlbumBrief] = plays.compactMap { p in
+            guard let id = p.track.albumId, seen.insert(id).inserted else { return nil }
+            return known[id] ?? AlbumBrief(id: id, title: p.track.album, artist: p.track.artist, cover: p.track.cover)
+        }
+        if !Task.isCancelled, list != recent { recent = list }
     }
 }
 
@@ -119,15 +123,17 @@ struct AlbumWall: View {
 
 struct AlbumCell: View {
     let album: AlbumBrief
+    /// 横着一排时用：字少的也留够行数，整排一样高，拉动时不会忽高忽低
+    var sameHeight = false
     @Environment(\.dynamicTypeSize) private var type
     /// 字调得很大时一行放不下几个字，多给一行
     private var lines: Int { type.isAccessibilitySize ? 2 : 1 }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             CoverView(album: album.id, rev: album.cover, size: 400)
-            Text(album.name).font(.subheadline.weight(.medium)).lineLimit(lines)
+            Text(album.name).font(.subheadline.weight(.medium)).lineLimit(lines, reservesSpace: sameHeight)
             Text([album.artist, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(lines)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(lines, reservesSpace: sameHeight)
         }
         .contentShape(Rectangle())
     }
