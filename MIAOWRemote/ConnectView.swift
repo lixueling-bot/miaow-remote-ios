@@ -89,6 +89,7 @@ struct ConnectView: View {
                 VStack(spacing: 0) { links }
             }
             .font(.subheadline)
+            .tint(Theme.accentText)
             .disabled(busy)
             Button { store.startDemo() } label: {
                 Text("演示").font(.caption2).foregroundStyle(.white.opacity(0.45))
@@ -124,7 +125,7 @@ struct ConnectView: View {
             } else {
                 HStack(spacing: 12) {
                     Text("没找到播放器")
-                    Button { scan() } label: { Text("再找一次").fontWeight(.medium).frame(minHeight: 44) }
+                    Button { scan() } label: { Text("再找一次").fontWeight(.medium).foregroundStyle(Theme.accentText).frame(minHeight: 44) }
                 }
             }
         }
