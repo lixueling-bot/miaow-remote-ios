@@ -32,6 +32,10 @@ pages() {
   page "$1" 4_艺人 -shotTab 1
   page "$1" 5_搜索 -shotTab 2
 }
+# 打开页：没给播放器地址就停在这里（云端找不到播放器，等到显示“没找到”再截一张）
+xcrun simctl launch "$DEV" $BUNDLE -AppleLanguages "(zh-Hans)" >/dev/null
+sleep 5; snap a_开机姿势_0_打开页_正在找
+sleep 20; snap a_开机姿势_0_打开页_没找到
 pages a_开机姿势
 
 echo "== 打开 Device Hub，看有哪些按钮"
