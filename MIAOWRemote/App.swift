@@ -211,9 +211,10 @@ struct MiaowMark: Shape {
 
 struct MiaowLogo: View {
     var width: CGFloat = 120
+    var line: CGFloat = 0.052      // 线有多粗，按宽度算
     var body: some View {
         MiaowMark()
-            .stroke(style: StrokeStyle(lineWidth: width * 0.052, lineCap: .butt, lineJoin: .miter, miterLimit: 10))
+            .stroke(style: StrokeStyle(lineWidth: width * line, lineCap: .butt, lineJoin: .miter, miterLimit: 10))
             .frame(width: width, height: width * 0.28)
             .padding(.vertical, width * 0.04)
     }

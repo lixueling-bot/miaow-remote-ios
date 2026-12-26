@@ -2,7 +2,6 @@ MIAOW 让 iPhone 和 iPad 变成 MIAOW 音乐播放器（Windows / Mac）的遥�
 
 需要准备
 家里电脑上运行免费的 MIAOW 播放器，手机和电脑连同一个 Wi-Fi。下载地址：https://github.com/lixueling-bot/miaow-player/releases
-还没有播放器？在第一个页面点“先看看演示”，用编好的曲库就能试遍全部页面。
 
 浏览和播放
 • 最近放过的专辑排在最上面，横着拉就能找回来

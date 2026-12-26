@@ -1,114 +1,154 @@
-// 第一次打开：扫电脑上的二维码（设置 → 手机 / 平板遥控 那一行），或者 Wi-Fi 里自动找，或者手填地址
+// 第一次打开（还没连上播放器）：中间一张转着的唱片，底下只做一件事，就是连上播放器。
+// 自己在 Wi-Fi 里找，找到了点一下；找不到就扫电脑上的二维码。手填地址、怎么连接收进弹出的小页。
+// “演示”只留最底下一行小字：主要给 App Store 审核员用，位置写在 fastlane/review_notes.txt 里。
 import SwiftUI
 
 struct ConnectView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.scenePhase) private var phase
     @State private var text = ""
     @State private var busy = false
     @State private var error: String?
     @State private var found: [FoundPlayer] = []
     @State private var scanning = false
     @State private var scanned = false
-    @State private var showScanner = false
+    @State private var sheet: Sheet?
+
+    private enum Sheet: Identifiable {
+        case camera, address, help
+        var id: Self { self }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                MiaowLogo(width: 150).foregroundStyle(Theme.accent).padding(.top, 32)
-                Text("M.I.A.O.W").font(.title2.weight(.light)).tracking(6)
-                Text("遥控家里的 MIAOW 播放器").foregroundStyle(.secondary)
-
-                Button { error = nil; showScanner = true } label: {
-                    Label("扫码连接", systemImage: "qrcode.viewfinder")
-                        .font(.headline)
-                        .frame(maxWidth: 420).padding(.vertical, 8)
+        GeometryReader { geo in
+            // 横着、展开时分两半：左边唱片，右边连接；像笔记本那样半折时上下分开，让开折痕
+            let p = Panes(geo, share: 0.5, stackOnFold: true)
+            let side = p.axis == .horizontal
+            let room = CGSize(width: side ? p.first : geo.size.width, height: p.axis == .vertical ? p.first : side ? geo.size.height : geo.size.height * 0.55)
+            ScrollView {
+                p.layout {
+                    hero(min(190, max(84, min(room.width, room.height) * 0.34)))
+                        .frame(maxHeight: .infinity)
+                        .firstPane(p)
+                    actions
+                        .frame(maxWidth: 420)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, side ? 0 : geo.size.height > 1000 ? 48 : 4)
+                        .frame(maxWidth: .infinity, maxHeight: p.axis == .vertical ? .infinity : nil)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(busy)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("或者手填播放器地址").font(.footnote).foregroundStyle(.secondary)
-                    TextField("例如 192.168.1.124:47880", text: $text)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.go)
-                        .onSubmit { go() }
-                        .padding(12)
-                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-                    if let e = error { Text(e).font(.footnote).foregroundStyle(Theme.error) }
-                }
-                .frame(maxWidth: 420)
-
-                Button(action: go) {
-                    HStack { if busy { ProgressView() }; Text(busy ? "正在连接…" : "连接") }
-                        .frame(maxWidth: 420).padding(.vertical, 6)
-                }
-                .buttonStyle(.bordered)
-                .disabled(busy || text.trimmingCharacters(in: .whitespaces).isEmpty)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Wi-Fi 里找到的播放器").font(.footnote).foregroundStyle(.secondary)
-                        Spacer()
-                        if scanning { ProgressView() } else {
-                            Button(scanned ? "再找一次" : "自动查找") { scan() }.font(.footnote)
-                        }
-                    }
-                    ForEach(found) { f in
-                        Button { text = f.url.absoluteString; go() } label: {
-                            HStack {
-                                Image(systemName: "hifispeaker").foregroundStyle(Theme.accent)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(f.host.isEmpty ? f.name : f.host).foregroundStyle(.primary)
-                                    Text(f.url.host ?? "").font(.caption.monospaced()).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                            }
-                            .padding(12)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        .disabled(busy)
-                    }
-                    if scanned && !scanning && found.isEmpty {
-                        Text("没找到。在电脑上打开 MIAOW → 连接手机，照提示点一下，再扫它的二维码。在酒店、机场的 Wi-Fi 上设备之间常常互相隔开，可以用 USB 线把手机接到电脑、打开个人热点。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: 420, alignment: .leading)
-
-                VStack(spacing: 6) {
-                    Button { store.startDemo() } label: { Label("没有播放器？先看看演示", systemImage: "play.rectangle") }
-                        .buttonStyle(.bordered)
-                    Text("用编好的曲库试一遍全部页面，不联网，也不出声").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: 420)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    tip("1", "电脑上打开 MIAOW 播放器，点“连接手机”（设置 → 手机遥控 里也有）。它会自动检查、需要时让你点一下修复，然后显示二维码，点上面的“扫码连接”扫一下就行。")
-                    tip("2", "第一次打开时电脑会弹出 Windows 防火墙，点“允许”。连不上的话，在电脑设置页那一段点“修复连接”。")
-                    tip("3", "手机和电脑连同一个 Wi-Fi。iPhone 问“查找本地网络上的设备”时点“好”。")
-                }
-                .frame(maxWidth: 420, alignment: .leading)
-                .padding(.top, 10)
+                .frame(minHeight: geo.size.height)
             }
-            .padding(24)
+            .modifier(StillWhenFits())
         }
-        .sheet(isPresented: $showScanner) {
-            QRScanSheet { code in handleScan(code) }
+        .background(Color.black.ignoresSafeArea())
+        .sheet(item: $sheet, onDismiss: scanIfNone) { s in
+            switch s {
+            case .camera: QRScanSheet { code in handleScan(code) }
+            case .address: AddressSheet(text: $text, go: go)
+            case .help: ConnectHelp()
+            }
         }
         .onAppear {
             if text.isEmpty { text = store.server }
             if !scanned && !scanning { scan() }
         }
+        // 去电脑上打开播放器，回来就接着找
+        .onChange(of: phase) { p in if p == .active { scanIfNone() } }
     }
 
-    private func tip(_ n: String, _ s: LocalizedStringKey) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(n).font(.caption.bold()).frame(width: 20, height: 20).background(Circle().fill(Color(white: 0.2)))
-            Text(s).font(.footnote).foregroundStyle(.secondary)
+    // ---------- 上半：唱片和名字 ----------
+
+    private func hero(_ label: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            RecordDisc(label: label)
+            Text(verbatim: "MIAOW")
+                .font(.largeTitle.weight(.semibold)).tracking(5).padding(.leading, 5)   // 字距也加在最后一个字后面，左边补上才居中
+                .padding(.top, label * 0.42)
+            Text("遥控家里的 MIAOW 播放器").foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .padding(.top, 8)
         }
+        .padding(.vertical, 24).padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+    }
+
+    // ---------- 下半：连接 ----------
+
+    private var actions: some View {
+        VStack(spacing: 14) {
+            if let e = error, !busy {
+                Text(e).font(.footnote).foregroundStyle(Theme.error).multilineTextAlignment(.center)
+            }
+            status
+            Button { error = nil; sheet = .camera } label: {
+                Label("扫码连接", systemImage: "qrcode.viewfinder")
+            }
+            .buttonStyle(BigButton(filled: found.isEmpty))
+            .disabled(busy)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 40) { links }
+                VStack(spacing: 0) { links }
+            }
+            .font(.subheadline)
+            .disabled(busy)
+            Button { store.startDemo() } label: {
+                Text("演示").font(.caption2).foregroundStyle(.white.opacity(0.45))
+                    .frame(minWidth: 64, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .dynamicTypeSize(...DynamicTypeSize.large)
+            .accessibilityHint("用编好的曲库试一遍全部页面，不联网，也不出声")
+            .disabled(busy)
+        }
+    }
+
+    @ViewBuilder private var links: some View {
+        Button { error = nil; sheet = .address } label: { Text("输入地址").frame(minHeight: 44) }
+        Button { sheet = .help } label: { Text("怎么连接？").frame(minHeight: 44) }
+    }
+
+    /// 找到的播放器，或者一句话说现在怎么样。几种情况一样高，按钮不会忽上忽下
+    @ViewBuilder private var status: some View {
+        Group {
+            if busy {
+                HStack(spacing: 10) { ProgressView(); Text("正在连接…") }
+            } else if !found.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(found) { f in
+                        if f.id != found.first?.id { Divider().padding(.leading, 58) }
+                        Button { text = f.url.absoluteString; go() } label: { row(f) }.buttonStyle(.plain)
+                    }
+                }
+                .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            } else if scanning || !scanned {
+                HStack(spacing: 10) { ProgressView(); Text("正在 Wi-Fi 里找播放器…") }
+            } else {
+                HStack(spacing: 12) {
+                    Text("没找到播放器")
+                    Button { scan() } label: { Text("再找一次").fontWeight(.medium).frame(minHeight: 44) }
+                }
+            }
+        }
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, minHeight: 66)
+    }
+
+    private func row(_ f: FoundPlayer) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "desktopcomputer").font(.title3).foregroundStyle(Theme.accentText).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(f.host.isEmpty ? f.name : f.host).font(.body.weight(.medium)).foregroundStyle(.white)
+                Text("点一下就连上").font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(minHeight: 66)
+        .contentShape(Rectangle())
+    }
+
+    private func scanIfNone() {
+        if store.api == nil, scanned, !scanning, !busy, found.isEmpty { scan() }
     }
 
     private func scan() {
@@ -148,5 +188,151 @@ struct ConnectView: View {
             do { try await store.connect(text) } catch { self.error = error.localizedDescription }
             busy = false
         }
+    }
+}
+
+/// 唱片：正中是紫色圆标和喵的标志（和图标一样），外面一圈圈纹路，反光慢慢转
+private struct RecordDisc: View {
+    let label: CGFloat      // 正中圆标的直径，别的都按它算
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        ZStack {
+            Circle().fill(LinearGradient(colors: [Theme.hex(0x8F81F5), Theme.accent, Theme.hex(0x6353D8)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .shadow(color: Theme.accent.opacity(0.45), radius: label * 0.2, y: label * 0.06)
+            MiaowLogo(width: label * 0.62, line: 0.08).foregroundStyle(.white)
+        }
+        .frame(width: label, height: label)
+        // 纹路和光比圆标大得多，放在背景里，不占排版的地方
+        .background {
+            ZStack {
+                RadialGradient(colors: [Theme.accent.opacity(0.30), Theme.accent.opacity(0.09), .clear], center: .center, startRadius: label * 0.3, endRadius: label * 1.75)
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { t in
+                    AngularGradient(stops: Self.shine, center: .center)
+                        .rotationEffect(.degrees(still ? 0 : t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 24) * 15))
+                }
+                .mask { RadialGradient(stops: [.init(color: .black, location: 0.3), .init(color: .clear, location: 1)], center: .center, startRadius: 0, endRadius: label * 1.6) }
+                Canvas { c, size in
+                    let mid = CGPoint(x: size.width / 2, y: size.height / 2), from = label / 2, to = size.width / 2
+                    for r in stride(from: from + label * 0.1, to: to, by: label * 0.068) {
+                        let far = (r - from) / (to - from)
+                        c.stroke(Path(ellipseIn: CGRect(x: mid.x - r, y: mid.y - r, width: r * 2, height: r * 2)), with: .color(.white.opacity(0.13 * (1 - far))), lineWidth: 1)
+                    }
+                }
+            }
+            .frame(width: label * 3.5, height: label * 3.5)
+            .allowsHitTesting(false)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private static let shine: [Gradient.Stop] = {
+        let light = Theme.accentText
+        return [(0.00, 0), (0.08, 0), (0.15, 0.30), (0.22, 0), (0.56, 0), (0.64, 0.22), (0.74, 0), (1.00, 0)]
+            .map { .init(color: light.opacity($0.1), location: $0.0) }
+    }()
+}
+
+/// 底下的大按钮：一行主要的事。filled = 紫底白字；不是的话淡紫底（上面已经列出找到的播放器了）
+private struct BigButton: ButtonStyle {
+    let filled: Bool
+    @Environment(\.isEnabled) private var on
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .foregroundStyle(filled ? .white : Theme.hex(0xB4AAF8))
+            .padding(.vertical, 8).padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(Theme.accent.opacity(filled ? 1 : 0.22), in: Capsule())
+            .opacity(on ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+    }
+}
+
+/// 一屏放得下就别让它上下弹；唱片的光可以伸到边上去，不在安全区那条线上切断
+private struct StillWhenFits: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) { content.scrollBounceBehavior(.basedOnSize).scrollClipDisabled() } else { content }
+    }
+}
+
+/// 手填地址
+private struct AddressSheet: View {
+    @Binding var text: String
+    let go: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var typing: Bool
+    private var empty: Bool { text.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("例如 192.168.1.124:47880", text: $text)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .focused($typing)
+                        .onSubmit(send)
+                } footer: {
+                    Text("地址在电脑上 设置 → 手机遥控 里")
+                }
+            }
+            .navigationTitle("输入地址")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("连接", action: send).disabled(empty) }
+            }
+            .onAppear { typing = true }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    /// 先收起来，连接页上看得到“正在连接…”，连不上的原因也写在那里
+    private func send() {
+        guard !empty else { return }
+        dismiss()
+        go()
+    }
+}
+
+/// 怎么连接：三步，和两种常见的连不上
+private struct ConnectHelp: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    step("wifi", "连同一个 Wi-Fi", "手机和电脑要在同一个 Wi-Fi 里。iPhone 问“查找本地网络上的设备”时点“好”。")
+                    step("desktopcomputer", "在电脑上打开 MIAOW", "点“连接手机”，电脑上会出现一个二维码。")
+                    step("qrcode.viewfinder", "扫一下", "回到这里点“扫码连接”，对准那个二维码。")
+                }
+                Section("还是连不上") {
+                    step("lock.shield", "防火墙", "电脑弹出防火墙提示时点“允许”。已经错过了，就在播放器的 设置 → 手机遥控 里点“修复连接”。")
+                    step("building.2", "酒店、机场的 Wi-Fi", "这种网络常常把设备互相隔开。可以用 USB 线把手机接到电脑，再打开个人热点。")
+                }
+                Section {
+                    Link(destination: Links.player) { Label("下载电脑上的 MIAOW 播放器", systemImage: "arrow.down.circle") }
+                    Link(destination: Links.help) { Label("使用帮助", systemImage: "questionmark.circle") }
+                }
+            }
+            .navigationTitle("怎么连接")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+
+    private func step(_ icon: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: icon).font(.title3).foregroundStyle(Theme.accentText).frame(width: 30).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.body.weight(.medium))
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }

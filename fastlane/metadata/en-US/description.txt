@@ -2,7 +2,6 @@ MIAOW turns your iPhone or iPad into a remote control for the MIAOW music player
 
 WHAT YOU NEED
 The free MIAOW player running on a computer at home, with your phone on the same Wi-Fi. Download it from https://github.com/lixueling-bot/miaow-player/releases
-No player yet? Tap "Try the demo" on the first screen to explore the whole app with a sample library.
 
 BROWSE AND PLAY
 • Recently played albums at the top, swipe sideways to go back through them

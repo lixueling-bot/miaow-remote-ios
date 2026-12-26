@@ -302,6 +302,7 @@ struct SlotRow: View {
 }
 
 enum Links {
+    static let player = URL(string: "https://github.com/lixueling-bot/miaow-player/releases")!
     static let help = URL(string: "https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/support.md")!
     static let privacy = URL(string: "https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/privacy.md")!
 }
