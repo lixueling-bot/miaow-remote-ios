@@ -34,26 +34,41 @@ final class Store: ObservableObject {
 
     // 线在谁手上谁放：连着电脑时把转盘接到手机上，自动换成手机直连；拔掉了再回到电脑
     private var switching = false
+    private var linking = 0                 // 正在连一台播放器的有几处
     private var sawCable = false            // 这次手机直连期间见过转盘接着
     private var unplugged = 0               // 连着几秒没见到转盘了
-    private var stayRemote = false          // 线插着，但自己点了回电脑
+    private(set) var stayRemote = false     // 线插着，但自己点了退出手机直连（或者这块转盘手机驱动不了、被送了回来）：拔掉之前不再自己切过去
     private var cameByCable = false         // 这次手机直连是插线时自动切过来的（不是自己点的）
     private var localByHand = false         // 没插转盘时自己点进来的（要手机自己出声），或者插着也选了手机自己的声音：不自动回电脑
     private var cableSeen = false           // 上一秒转盘是不是接着（只为了记一笔）
     var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
     private var poll: Task<Void, Never>?
+    private var cableWatch: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
     init() {
-        // 上次停在手机直连：打开 App 时不接着当播放机。认得一台电脑就回它那边当遥控器（转盘要是插在手机上，
-        // 下一秒自己就切回手机直连）；一台电脑也不认得的回找电脑的首页（转盘插着时首页上有一行可以点进手机直连）。
+        // 上次停在手机直连：打开 App 时不接着当播放机。认得一台电脑就回它那边当遥控器，一台也不认得的回找电脑的首页；
+        // 转盘要是插在手机上，下一秒自己就切回手机直连（在首页也一样，见 watchCable）。
         // 手机当播放机只有两种情形：转盘插在手机上，或者自己手动选的
         if let u = API.normalize(server), u.host == PhoneMode.url.host {
             server = computer ?? ""
             UserDefaults.standard.set(server, forKey: "server")
         }
         if let u = API.normalize(server) { api = API(base: u) }
+        watchCable()
+    }
+
+    /// 停在找电脑的首页时（没连着任何播放器，也就没有每秒问状态的那一圈）也盯着线：转盘一插到手机上就进手机直连
+    private func watchCable() {
+        guard PhoneMode.available, cableWatch == nil else { return }
+        cableWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let s = self else { return }
+                if s.api == nil { s.followCable() }
+            }
+        }
     }
 
     var connected: Bool { api != nil && info != nil }
@@ -111,6 +126,8 @@ final class Store: ObservableObject {
     /// 连接页：先问 /v1/info，通了才记下来
     func connect(_ text: String) async throws {
         guard let u = API.normalize(text) else { throw APIError(message: L("地址不对，例如 192.168.1.124:47880")) }
+        linking += 1                // 正连着一台播放器（点了找到的电脑、扫了码、输了地址）：这一步完了再看线
+        defer { linking -= 1 }
         let a = API(base: u)
         let i: ServerInfo
         do { i = try await a.get("/v1/info", timeout: 6) } catch let e as APIError where e.unreachable {
@@ -179,7 +196,7 @@ final class Store: ObservableObject {
     }
 
     private func followCable() {
-        guard PhoneMode.available, followsCable, !switching, !isDemo else { return }
+        guard PhoneMode.available, followsCable, !switching, linking == 0, !isDemo else { return }
         let plugged = PhoneMode.plugged
         if plugged != cableSeen {
             cableSeen = plugged
@@ -193,10 +210,15 @@ final class Store: ObservableObject {
             if plugged {
                 sawCable = true
                 unplugged = 0
-                // 自动切过来才发现这块转盘手机驱动不了：别把人晾在一个放不了歌的页面上，回电脑那边去
-                if cameByCable, computer != nil, PhoneMode.refused {
-                    DirectLog.add("the transport cannot be driven, back to the computer")
-                    say(PhoneMode.mismatched ? L("转盘里的固件和它的板子对不上，手机放不了，已回到电脑") : L("这块转盘手机还驱动不了，已回到电脑"))
+                // 自动切过来才发现这块转盘手机驱动不了：别把人晾在一个放不了歌的页面上，回电脑那边去（一台电脑也不认得的回首页）
+                if cameByCable, PhoneMode.refused {
+                    if computer != nil {
+                        DirectLog.add("the transport cannot be driven, back to the computer")
+                        say(PhoneMode.mismatched ? L("转盘里的固件和它的板子对不上，手机放不了，已回到电脑") : L("这块转盘手机还驱动不了，已回到电脑"))
+                    } else {
+                        DirectLog.add("the transport cannot be driven, back to the opening page")
+                        say(PhoneMode.mismatched ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动"))
+                    }
                     leavePhone()
                 }
             } else {
@@ -213,6 +235,11 @@ final class Store: ObservableObject {
             startPhone(byCable: true)
         }
     }
+
+    #if DEBUG
+    /// 自检用：当作线拔过又插上了（自检里的假转盘一直“插着”）
+    func forgetCableChoice() { stayRemote = false }
+    #endif
 
     func refreshState(cable: Bool = true) async {
         if cable { followCable() }

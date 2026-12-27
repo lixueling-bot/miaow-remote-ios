@@ -182,8 +182,16 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         return (String(p[0]), port)
     }
 
-    /// 自检用（-selfTestNoTransport 1）：当作线上什么都没有。跑自检的那台电脑上要是真插着一台转盘，也不会去碰它
-    private static var noTransport: Bool { UserDefaults.standard.bool(forKey: "selfTestNoTransport") }
+    /// 当作线上什么都没有，也不去找。自检用（-selfTestNoTransport 1）；模拟器里没有指给它假转盘（-shotDirect）时也一样：
+    /// 模拟器看到的是那台电脑的网络，电脑上要是真插着一台转盘，模拟器里的 App 不能去碰它
+    private static var noTransport: Bool {
+        if UserDefaults.standard.bool(forKey: "selfTestNoTransport") { return true }
+        #if targetEnvironment(simulator)
+        return UserDefaults.standard.string(forKey: "shotDirect") == nil
+        #else
+        return false
+        #endif
+    }
 
     static var plugged: Bool { !noTransport && (testAddress != nil || DirectProbe.plugged()) }
 

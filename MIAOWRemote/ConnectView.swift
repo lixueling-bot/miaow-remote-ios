@@ -13,7 +13,7 @@ struct ConnectView: View {
     @State private var scanning = false
     @State private var scanned = false
     @State private var sheet: Sheet? = UserDefaults.standard.bool(forKey: "shotSongsSheet") ? .songs : nil    // 截图自检用
-    @State private var cable = PhoneMode.plugged      // 转盘用 USB-C 线接在这台手机上
+    @State private var cable = false                  // 转盘用 USB-C 线接在这台手机上，可是不会自己进手机直连（见 cableRow）
 
     private enum Sheet: Identifiable {
         case camera, address, help, songs
@@ -59,7 +59,7 @@ struct ConnectView: View {
         .task {
             guard PhoneMode.available else { return }
             while !Task.isCancelled {
-                let c = PhoneMode.plugged
+                let c = PhoneMode.plugged && store.stayRemote
                 if c != cable { withAnimation { cable = c } }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
@@ -176,7 +176,8 @@ struct ConnectView: View {
         .contentShape(Rectangle())
     }
 
-    /// 转盘接在手机上时多出来的一行：点一下，手机自己放“手机里的歌”，不用电脑
+    /// 转盘接在手机上，平时不用点：App 自己就进手机直连（Store.watchCable）。
+    /// 只有自己点过退出手机直连、或者这块转盘手机驱动不了被送回来时，才多出这一行：点一下再进去
     private var cableRow: some View {
         HStack(spacing: 14) {
             Image(systemName: "cable.connector").font(.title3).foregroundStyle(Theme.accentText).frame(width: 28)

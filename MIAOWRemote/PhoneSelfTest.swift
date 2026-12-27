@@ -213,9 +213,33 @@ enum PhoneSelfTest {
     private static func runCable(_ store: Store, desktop: String) async {
         let refused = UserDefaults.standard.bool(forKey: "selfTestRefused")
         log("start (cable\(refused ? ", a transport that cannot be driven" : "")), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+        guard PhoneMode.available else { log("this build has no direct module: skipped"); return }
+
+        // ---- 一台电脑也不认得，停在找电脑的首页：转盘插在手机上，也自己进手机直连 ----
+        store.forget()
+        check(store.api == nil && store.computer == nil, "no computer known: the app is on the opening page")
+        store.followsCable = true
+        let opened = Date()
+        check(await wait(8) { store.isPhone }, "on the opening page with the transport on the phone, phone mode starts by itself")
+        log("switched after \(f1(Date().timeIntervalSince(opened))) s, toast: \(store.toast ?? "-")")
+        if refused {
+            check(await wait(25) { !store.isPhone && store.api == nil }, "the phone cannot drive this transport: back to the opening page by itself")
+            log("back after \(f1(Date().timeIntervalSince(opened))) s, toast: \(store.toast ?? "-")")
+        } else {
+            check(await wait(15) { store.isPhone && store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+            store.leavePhone()
+            check(await wait(8) { !store.isPhone && store.api == nil }, "leaving by hand returns to the opening page")
+        }
+        await sleep(4)
+        check(!store.isPhone && store.api == nil, "and it stays on the opening page while the cable is in")
+        log("SHOT 10-open-cable-row")
+        await sleep(3)
+        store.followsCable = false
+        store.forgetCableChoice()
+
+        // ---- 认得一台电脑 ----
         do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
         guard let libId = store.info?.lib else { check(false, "the desktop reports a library id"); return }
-        guard PhoneMode.available else { log("this build has no direct module: skipped"); return }
         store.followsCable = true
         let asked = Date()
         check(await wait(8) { store.isPhone }, "with the transport on the phone, phone mode starts by itself")
@@ -680,6 +704,33 @@ enum PhoneSelfTest {
         store.startPhone(byCable: true)
         check(await wait(6) { store.isPhone }, "phone mode that nobody chose by hand, no transport there")
         check(await wait(10) { !store.isPhone && store.info != nil }, "no transport and not chosen by hand: back to being the computer's remote by itself")
+        store.followsCable = false
+
+        // 上次停在手机直连、关掉 App 再打开：不接着当播放机。认得电脑的回电脑，一台也不认得的回找电脑的首页
+        let d = UserDefaults.standard
+        let server = d.string(forKey: "server"), computer = d.string(forKey: "computer")
+        d.set(PhoneMode.url.absoluteString, forKey: "server")
+        do {
+            let again = Store()
+            check(!again.isPhone && again.api != nil && again.server == computer, "reopened after phone mode with a computer known: the computer's remote (\(again.server))")
+        }
+        d.set(PhoneMode.url.absoluteString, forKey: "server")
+        d.removeObject(forKey: "computer")
+        do {
+            let again = Store()
+            check(!again.isPhone && again.api == nil && again.server.isEmpty, "reopened after phone mode with no computer known: the opening page")
+        }
+        d.set(server, forKey: "server")
+        d.set(computer, forKey: "computer")
+
+        // 一台电脑也不认得时：不是手动选的、又没有转盘，回找电脑的首页
+        store.forget()
+        store.followsCable = true
+        store.startPhone(byCable: true)
+        check(await wait(6) { store.isPhone }, "no computer known: phone mode that nobody chose by hand, no transport there")
+        check(await wait(10) { !store.isPhone && store.api == nil }, "no transport, not chosen by hand, no computer known: back to the opening page by itself")
+        await sleep(3)
+        check(!store.isPhone && store.api == nil, "and it stays on the opening page")
         store.followsCable = false
     }
 
