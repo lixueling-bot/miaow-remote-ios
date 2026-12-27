@@ -267,7 +267,7 @@ enum PhoneSelfTest {
         }
         await sleep(4)
         check(!store.isPhone && store.api == nil, "and it stays on the opening page while the cable is in")
-        log("SHOT 10-open-cable-row")
+        log(refused ? "SHOT 10-open-refused-row" : "SHOT 10-open-cable-row")
         await sleep(3)
         store.followsCable = false
         store.forgetCableChoice()

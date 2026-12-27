@@ -469,8 +469,12 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         return false
         #endif
     }
-    private func startLooking() -> Bool { lock.lock(); defer { lock.unlock() }; if looking { return false }; looking = true; return true }
-    private func doneLooking() { lock.lock(); looking = false; lock.unlock() }
+    private var lookAgain = false                               // 正找着的时候又有人叫找（又扫完了一个文件夹）：这一轮完了从头再来一轮
+    private func startLooking() -> Bool { lock.lock(); defer { lock.unlock() }; if looking { lookAgain = true; return false }; looking = true; return true }
+    /// 这一轮完了。true = 中间又有人叫过，要再来一轮
+    private func doneLooking() -> Bool { lock.lock(); defer { lock.unlock() }; if lookAgain { lookAgain = false; return true }; looking = false; return false }
+    private var askedAgain: Bool { lock.lock(); defer { lock.unlock() }; return lookAgain }
+    private func firstLarger(_ id: Int64) -> Bool { lock.lock(); defer { lock.unlock() }; return largerTried.insert(id).inserted }
 
     /// 给文件夹里的专辑补封面，分两步。
     /// 第一步（ownCovers）：专辑目录里自己有图片的，用它自己的，不管歌读没读过、封面现在是哪来的。
@@ -481,56 +485,59 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     func findCovers() {
         guard startLooking() else { return }
         Task.detached(priority: .utility) { [self] in
-            defer { doneLooking() }
-            await ownCovers()
-            #if canImport(MiaowDirect)
-            guard mayAsk() else { return }
-            var tried: Set<Int64> = []
-            while PhoneLibrary.findsCovers {
-                let now = Int64(Date().timeIntervalSince1970)
-                guard let a = albums.first(where: { a in
-                    guard a.kind == .folder, !a.hasCover, !tried.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
-                    guard (a.dirPicture ?? "").isEmpty else { return false }
-                    guard let asked = a.coverAsked else { return true }
-                    return now - asked > 30 * 86400
-                }) else { break }
-                tried.insert(a.id)
-                let ask = CoverLookup.Album(title: a.title, artist: a.artist, frames: a.tracks.map { $0.frames },
-                                            exact: a.tracks.allSatisfy { $0.sampleRate == 44100 })
-                var got = false
-                var small: String?
-                switch await CoverLookup.find(ask) {
-                case let .found(image, release, how, larger):
-                    if let img = UIImage(data: image), let jpg = img.scaledJPEG(maxSide: 1200), (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil {
-                        got = true
-                        if larger { small = release }
-                        DirectLog.add("cover found by \(how) (\(release))")
-                    }
-                case .none:
-                    break
-                case let .later(why):
-                    // 认出来了，但这一次图片给不出来：这张下次再问，接着问别的
-                    DirectLog.add("cover not handed out this time: \(why)")
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    continue
-                case let .failed(why):
-                    DirectLog.add("cover lookup put off: \(why)")
-                    return
-                }
-                change { i in
-                    guard let k = i.albums.firstIndex(where: { $0.id == a.id }) else { return }
-                    i.albums[k].coverAsked = now
-                    if got, !i.albums[k].hasCover {
-                        i.albums[k].hasCover = true
-                        i.albums[k].coverRev += 1
-                        i.albums[k].coverRelease = small
-                        i.albums[k].coverSource = "id"
-                    }
-                }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-            #endif
+            repeat { await coverPass() } while doneLooking()
         }
+    }
+
+    private func coverPass() async {
+        await ownCovers()
+        #if canImport(MiaowDirect)
+        guard mayAsk() else { return }
+        var tried: Set<Int64> = []
+        while PhoneLibrary.findsCovers, !askedAgain {
+            let now = Int64(Date().timeIntervalSince1970)
+            guard let a = albums.first(where: { a in
+                guard a.kind == .folder, !a.hasCover, !tried.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
+                guard (a.dirPicture ?? "").isEmpty else { return false }
+                guard let asked = a.coverAsked else { return true }
+                return now - asked > 30 * 86400
+            }) else { break }
+            tried.insert(a.id)
+            let ask = CoverLookup.Album(title: a.title, artist: a.artist, frames: a.tracks.map { $0.frames },
+                                        exact: a.tracks.allSatisfy { $0.sampleRate == 44100 })
+            var got = false
+            var small: String?
+            switch await CoverLookup.find(ask) {
+            case let .found(image, release, how, larger):
+                if let img = UIImage(data: image), let jpg = img.scaledJPEG(maxSide: 1200), (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil {
+                    got = true
+                    if larger { small = release }
+                    DirectLog.add("cover found by \(how) (\(release))")
+                }
+            case .none:
+                break
+            case let .later(why):
+                // 认出来了，但这一次图片给不出来：这张下次再问，接着问别的
+                DirectLog.add("cover not handed out this time: \(why)")
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                continue
+            case let .failed(why):
+                DirectLog.add("cover lookup put off: \(why)")
+                return
+            }
+            change { i in
+                guard let k = i.albums.firstIndex(where: { $0.id == a.id }) else { return }
+                i.albums[k].coverAsked = now
+                if got, !i.albums[k].hasCover {
+                    i.albums[k].hasCover = true
+                    i.albums[k].coverRev += 1
+                    i.albums[k].coverRelease = small
+                    i.albums[k].coverSource = "id"
+                }
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        #endif
     }
 
     /// 专辑目录里有封面图片、可是还没用上的（图片还在云上；先用了歌里带的；老版本扫的）：一张一张取下来换上。
@@ -540,7 +547,11 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var tried: Set<Int64> = []
         var failed = 0
         while failed < 3 {
-            guard let a = albums.first(where: { $0.kind == .folder && $0.folder != nil && $0.coverSource != "dir" && $0.dirPicture != "" && !tried.contains($0.id) }) else { return }
+            let next = albums.first { a in
+                guard a.kind == .folder, a.folder != nil, !tried.contains(a.id) else { return false }
+                return a.coverSource != "dir" && a.dirPicture != ""
+            }
+            guard let a = next else { return }
             tried.insert(a.id)
             if let used = await ownCover(a) {
                 if used { failed = 0 }
@@ -626,7 +637,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var last = words.last ?? ""
         while let c = last.last, c.isNumber { last.removeLast() }
         if ["back", "rear", "backcover", "rearcover", "inlay", "tray", "booklet", "inside", "disc", "disk", "cd", "dvd", "label", "matrix", "spine", "obi"].contains(last) { return 9 }
-        if last == "cover", words.count >= 2, ["back", "rear", "inside", "inner", "tray"].contains(words[words.count - 2]) { return 9 }      // “Back Cover”
+        // “Back Cover”“back_cover”是封底；“Get Back-cover”是专辑《Get Back》的封面（横线前面是专辑名）
+        if last == "cover", words.count >= 2, ["back", "rear", "inside", "inner", "tray"].contains(words[words.count - 2]) {
+            if words.count == 2 || name.range(of: #"(back|rear|inside|inner|tray)[ _]?cover[ _0-9]*$"#, options: .regularExpression) != nil { return 9 }
+        }
         if ["cover", "front", "folder", "album"].contains(last) { return 1 }
         return 5
     }
@@ -665,10 +679,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         Task.detached(priority: .utility) {
             if own, await self.ownCover(a) == true { return }
             guard let now = self.album(id), now.hasCover, now.coverRelease != nil else { return }
-            self.lock.lock()
-            let ask = self.largerTried.insert(id).inserted
-            self.lock.unlock()
-            if ask { await self.largerCover(now) }
+            if self.firstLarger(id) { await self.largerCover(now) }
         }
     }
 
