@@ -91,13 +91,17 @@ struct ConnectView: View {
             .font(.subheadline)
             .tint(Theme.accentText)
             .disabled(busy)
-            Button { store.startDemo() } label: {
-                Text("演示").font(.caption2).foregroundStyle(.white.opacity(0.45))
-                    .frame(minWidth: 64, minHeight: 44).contentShape(Rectangle())
+            HStack(spacing: 28) {
+                Button { store.startDemo() } label: {
+                    Text("演示").font(.caption2).foregroundStyle(.white.opacity(0.45))
+                        .frame(minWidth: 64, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .dynamicTypeSize(...DynamicTypeSize.large)
+                .accessibilityHint("用编好的曲库试一遍全部页面，不联网，也不出声")
+                // 编进了直连模块才有（DirectTest.swift）；没有时这一行还是只有“演示”
+                DirectTestEntry()
             }
-            .buttonStyle(.plain)
-            .dynamicTypeSize(...DynamicTypeSize.large)
-            .accessibilityHint("用编好的曲库试一遍全部页面，不联网，也不出声")
             .disabled(busy)
         }
     }
