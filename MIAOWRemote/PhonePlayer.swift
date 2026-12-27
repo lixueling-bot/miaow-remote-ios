@@ -265,6 +265,11 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         if s.phase == .disconnected, localOnlyFlag, !PhonePlayer.plugged { localOnlyFlag = false }
         if local {
             // 声音走着手机自己的输出。转盘刚接上：没在放就马上换过去；正放着就不打断，这首放完，下一首起走转盘
+            if was, !cartUsable, !idle {
+                // 等着“这首放完交给转盘”的时候转盘又没了：后面的歌还是手机自己接着放，把整串还给它
+                DirectLog.add("the transport is gone again: the phone's own output goes on")
+                regive()
+            }
             guard cartUsable, !was else { return }
             // 点了播放、正等着它连上的：现在放
             if waitingCart, let at = fetching, items.indices.contains(at), let o = out {

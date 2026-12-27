@@ -83,17 +83,21 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
             let j = [i, i + 1, i - 1].first { tracks.indices.contains($0) && tracks[$0].key == key } ?? tracks.firstIndex { $0.key == key }
             guard let j = j else { return }
             let shift = j - self.index
+            // 这首后面已经排进去的那几首（排到一半的也算），在新的一串里还是不是原来那几首
+            let last = self.feedFrame > 0 ? self.feedIndex : self.feedIndex - 1
+            var same = true
+            if last > self.index {
+                for k in (self.index + 1)...last where !(old.indices.contains(k) && tracks.indices.contains(k + shift) && tracks[k + shift].key == old[k].key) {
+                    same = false
+                }
+            }
             self.slide += shift
-            let fedKey = old.indices.contains(self.feedIndex) ? old[self.feedIndex].key : nil
             self.index = j
             self.feedIndex += shift
             // 暂停着：什么都没排着，接着放的时候照新的来
             if self.phase == .paused { self.publish(); return }
-            // 已经排到下一首了，而下一首换了：从现在响到的地方重新排
-            if self.feedIndex != j, tracks.indices.contains(self.feedIndex) ? tracks[self.feedIndex].key != fedKey : fedKey != nil {
-                self.begin(j, frame: self.positionFrame())
-                return
-            }
+            // 排进去的已经不对了：从现在响到的地方重新排
+            if !same { self.begin(j, frame: self.positionFrame()); return }
             self.feedDone = false
             self.feedFailed = false
             self.publish()
