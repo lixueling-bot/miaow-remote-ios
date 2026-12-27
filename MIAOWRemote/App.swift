@@ -45,7 +45,7 @@ enum Theme {
     }
     static let accent = hex(0x7C6CF0)      // 喵紫：logo 底色，按钮、进度条、选中
     static let accentText = hex(0x988BF3)  // 深底上的紫色文字（同色相提亮，读得清）
-    static let ok = hex(0x3FB27F)          // 就绪 / 成功 / 在卡里
+    static let ok = hex(0x3FB27F)          // 就绪 / 成功
     static let warn = hex(0xE0B43A)        // 注意 / 待处理 / 连不上
     static let error = hex(0xD9534F)       // 出错
     static let busy = accent               // 进行中（写卡等）
@@ -53,19 +53,18 @@ enum Theme {
     static let card = Color(white: 0.11)
 }
 
-/// 五个大板块
+/// 四个大板块。卡带库不在这里：卡里存了什么，一般人不用知道，放在“更多”里
 enum AppSection: Int, CaseIterable, Identifiable {
-    case albums, artists, search, cards, more
+    case albums, artists, search, more
     var id: Int { rawValue }
-    var title: String { [L("专辑"), L("艺人"), L("搜索"), L("卡带库"), L("更多")][rawValue] }
-    var icon: String { ["square.grid.2x2", "music.mic", "magnifyingglass", "sdcard", "ellipsis.circle"][rawValue] }
+    var title: String { [L("专辑"), L("艺人"), L("搜索"), L("更多")][rawValue] }
+    var icon: String { ["square.grid.2x2", "music.mic", "magnifyingglass", "ellipsis.circle"][rawValue] }
 
     @ViewBuilder var page: some View {
         switch self {
         case .albums: AlbumsView()
         case .artists: ArtistsView()
         case .search: SearchView()
-        case .cards: CardsView()
         case .more: MoreView()
         }
     }
@@ -212,9 +211,10 @@ struct MiaowMark: Shape {
 
 struct MiaowLogo: View {
     var width: CGFloat = 120
+    var line: CGFloat = 0.052      // 线有多粗，按宽度算
     var body: some View {
         MiaowMark()
-            .stroke(style: StrokeStyle(lineWidth: width * 0.052, lineCap: .butt, lineJoin: .miter, miterLimit: 10))
+            .stroke(style: StrokeStyle(lineWidth: width * line, lineCap: .butt, lineJoin: .miter, miterLimit: 10))
             .frame(width: width, height: width * 0.28)
             .padding(.vertical, width * 0.04)
     }

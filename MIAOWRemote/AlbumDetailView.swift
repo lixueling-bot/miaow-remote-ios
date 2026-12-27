@@ -1,4 +1,4 @@
-// 专辑页：曲目表（每首标着在不在卡里、点了要等多久）、播放、接着放这张、改资料、换封面、识别
+// 专辑页：曲目表、播放、接着放这张、改资料、换封面、识别
 import SwiftUI
 import PhotosUI
 
@@ -14,6 +14,9 @@ struct AlbumDetailView: View {
     @State private var photo: PhotosPickerItem?
     @State private var showPhotos = false
     @State private var uploading = false
+    /// 下面两样露过一次面就把位置留住：点了“播放”它们一消失，曲目表会往上跳，字调大时跳得更多
+    @State private var hadQueueButton = false
+    @State private var lastWait: String?
 
     var body: some View {
         Group {
@@ -43,7 +46,7 @@ struct AlbumDetailView: View {
         }
         .task {
             await store.openedAlbum(albumId)
-            // 写卡进度、“在卡里”跟着变：在这页时每 3 秒刷新一次
+            // 正在放哪首、点了要等多久会变：在这页时每 3 秒刷新一次
             while !Task.isCancelled {
                 await load()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -111,7 +114,6 @@ struct AlbumDetailView: View {
 
     private func header(_ a: AlbumDetail, _ style: HeaderStyle, cover side: CGFloat) -> some View {
         let wide = style != .stack
-        let first = a.tracks.first?.load
         let align: HorizontalAlignment = wide ? .leading : .center
         let textAlign: TextAlignment = wide ? .leading : .center
         let cover = ZStack {
@@ -139,7 +141,9 @@ struct AlbumDetailView: View {
                 .padding(.top, 2)
             }
         }
-        let wait = first.map { Text(waitText($0)).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign) }
+        let now = waitText(a)
+        let wait = Text(now ?? lastWait ?? " ").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
+            .opacity(now == nil ? 0 : 1).accessibilityHidden(now == nil)
         return Group {
             switch style {
             case .row:
@@ -183,7 +187,8 @@ struct AlbumDetailView: View {
     }
 
     @ViewBuilder private func queueButton(_ a: AlbumDetail, fill: Bool) -> some View {
-        if let t = store.state?.track, t.albumId != a.id {
+        let other = store.state?.track.map { $0.albumId != a.id } ?? false      // 正在放的是别的专辑，才谈得上“接着放”
+        if other || hadQueueButton {
             Button { Task { await store.queueAlbum(a.id, on: a.queued != true); await load() } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: a.queued == true ? "checkmark" : "text.append")
@@ -192,17 +197,15 @@ struct AlbumDetailView: View {
                 .frame(maxWidth: fill ? .infinity : nil).padding(.vertical, 4)
             }
             .buttonStyle(.bordered)
+            .disabled(!other)
+            .onAppear { hadQueueButton = true }
         }
     }
 
-    private func waitText(_ l: LoadInfo) -> String {
-        switch l.state ?? "" {
-        case "ready": return L("第一首已经在卡里，点了马上放")
-        case "writing": return L("第一首正在写卡 \(l.pct ?? 0)%")
-        default:
-            guard let w = l.waitS else { return "" }
-            return L("现在点，第一首大约 \(Int(w)) 秒后出声") + (l.needErase == true ? L("（含等擦卡）") : "")
-        }
+    /// 第一首要等一会儿才出声时说一声
+    private func waitText(_ a: AlbumDetail) -> String? {
+        guard let l = a.tracks.first?.load, l.state != "ready", let w = l.waitS, w >= 1 else { return nil }
+        return L("现在点，第一首大约 \(Int(w)) 秒后出声")
     }
 
     private func menu(_ a: AlbumDetail) -> some View {
@@ -224,6 +227,7 @@ struct AlbumDetailView: View {
         do {
             let a: AlbumDetail = try await api.get("/v1/album", ["id": String(albumId)])
             if a != album { album = a }     // 每 3 秒来一次，没变就别重画
+            if let w = waitText(a), w != lastWait { lastWait = w }
             if error != nil { error = nil }
         }
         catch { if album == nil { self.error = error.localizedDescription } }
@@ -279,7 +283,6 @@ struct TrackLine: View {
             .frame(width: 34, alignment: .trailing)
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.name).lineLimit(2).foregroundStyle(playing ? Theme.accentText : .primary)
-                if let l = track.load { LoadBadge(load: l) }
             }
             Spacer(minLength: 4)
             Text(timeText(track.durationS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -291,26 +294,6 @@ struct TrackLine: View {
         let n = track.trackNo ?? (index + 1)
         if multiDisc, let d = track.discNo, d > 0 { return "\(d)-\(n)" }
         return "\(n)"
-    }
-}
-
-/// 在卡里 / 写入 xx% / 约 N 秒
-struct LoadBadge: View {
-    let load: LoadInfo
-    var body: some View {
-        switch load.state ?? "" {
-        case "ready":
-            HStack(spacing: 3) { Image(systemName: "checkmark.circle.fill"); Text("在卡里") }.font(.caption2).foregroundStyle(Theme.ready)
-        case "writing":
-            HStack(spacing: 6) {
-                ProgressView(value: Double(load.pct ?? 0), total: 100).frame(width: 60).tint(Theme.accent)
-                Text("写入 \(load.pct ?? 0)%").font(.caption2).foregroundStyle(.secondary)
-            }
-        default:
-            if let w = load.waitS, w > 0 {
-                Text(L("点了约 \(Int(w)) 秒出声") + (load.needErase == true ? L("（等擦卡）") : "")).font(.caption2).foregroundStyle(.secondary)
-            }
-        }
     }
 }
 

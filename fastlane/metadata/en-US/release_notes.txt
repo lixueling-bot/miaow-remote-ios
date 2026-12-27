@@ -1,7 +1,3 @@
-• Redesigned for iPhone Duo: closed, open or half-folded, upright or sideways, every page now fits the screen, and the album or artist you were looking at stays open when you fold or unfold.
-• Fixed: an album could fail to open from an artist's page.
-• Album covers no longer jump in size when you open an album.
-• iPhone held sideways: track and artist names no longer run under the title or the search field, and the start-time hint is no longer hidden.
-• Fixed: “Change cover” and other menu items sometimes did nothing, and tapping an album's cover could open the match list by mistake.
-• Very large text sizes and artist search on iPad now display correctly.
-• With Display Zoom set to Larger Text, albums now stay in two columns.
+• A new opening screen, cleaner and easier: it finds your player by itself, tap to connect or scan the QR code on the computer. Connection help is one tap away.
+• The Albums page now opens with “Recently played”: the albums you have played, latest first. Swipe sideways to go further back.
+• Simpler screens: you no longer need to think about which songs are on your cartridges. The Cartridges page has moved into More.

@@ -4,7 +4,7 @@
 
 MIAOW for iPhone and iPad controls the MIAOW music player on your computer. You need the player running on a Windows PC or a Mac: [download it here](https://github.com/lixueling-bot/miaow-player/releases).
 
-**No player yet?** Tap “No player? Try the demo” on the first screen. The demo uses a made-up library and plays no sound.
+**No player yet?** Tap the small word “Demo” at the bottom of the first screen (“Try the demo” in older versions). The demo uses a made-up library and plays no sound.
 
 ## Connect
 
@@ -31,7 +31,7 @@ MIAOW for iPhone and iPad controls the MIAOW music player on your computer. You 
 
 iPhone 和 iPad 上的 MIAOW 用来遥控电脑上的 MIAOW 音乐播放器。电脑上要先装好播放器，Windows 和 Mac 都有：[在这里下载](https://github.com/lixueling-bot/miaow-player/releases)。
 
-**还没有播放器？** 在第一个页面点“没有播放器？先看看演示”。演示用的是编好的曲库，不会出声。
+**还没有播放器？** 点第一个页面最底下的小字“演示”（旧版本是“先看看演示”）。演示用的是编好的曲库，不会出声。
 
 ## 连接
 

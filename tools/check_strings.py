@@ -8,8 +8,8 @@ import re
 import sys
 
 LANGS = ["zh-Hans", "zh-Hant", "en"]
-# 不翻译的：演示曲库里的中文专辑、艺人、歌名
-SKIP_LINE = re.compile(r'Album\(id: \d+|^\s*tracks: \[')
+# 不翻译的：演示曲库里的中文专辑、艺人、歌名；行尾写着“// 不翻译”的
+SKIP_LINE = re.compile(r'Album\(id: \d+|^\s*tracks: \[|// 不翻译')
 
 
 def literals(src):

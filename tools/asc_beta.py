@@ -20,9 +20,9 @@ BUNDLE = "com.miaow.remote"
 GROUP = "MIAOW Friends"
 POINT = (ser.Encoding.X962, ser.PublicFormat.CompressedPoint)
 ABOUT = {
-    "en-US": "MIAOW turns your iPhone or iPad into a remote control for the MIAOW music player on your Mac or PC. No player yet? Tap \"Try the demo\" on the first screen.",
-    "zh-Hans": "MIAOW 把 iPhone 和 iPad 变成电脑上 MIAOW 播放器的遥控器。还没有播放器？在第一页点“先看看演示”。",
-    "zh-Hant": "MIAOW 把 iPhone 和 iPad 變成電腦上 MIAOW 播放器的遙控器。還沒有播放器？在第一頁點「先看看示範」。",
+    "en-US": "MIAOW turns your iPhone or iPad into a remote control for the MIAOW music player on your Mac or PC. No player yet? Tap the small word \"Demo\" at the very bottom of the first screen.",
+    "zh-Hans": "MIAOW 把 iPhone 和 iPad 变成电脑上 MIAOW 播放器的遥控器。还没有播放器？点第一页最底下的小字“演示”。",
+    "zh-Hant": "MIAOW 把 iPhone 和 iPad 變成電腦上 MIAOW 播放器的遙控器。還沒有播放器？點第一頁最底下的小字「演示」。",
 }
 
 

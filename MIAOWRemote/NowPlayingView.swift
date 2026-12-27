@@ -1,5 +1,5 @@
 // 播放栏和“正在播放”
-// 卡带库模式：点歌要先写卡（preparing），只能从头放，不能拖；“下一首”有预载的就切到预载的那首
+// 用卡带库放时：点歌要先写卡（preparing，界面上只说“正在准备”），只能从头放，不能拖
 import SwiftUI
 
 struct MiniPlayer: View {
@@ -43,9 +43,9 @@ struct MiniPlayer: View {
 
     private func subtitle(_ s: PlayerState?) -> String {
         guard let s = s else { return L("正在连接…") }
-        if s.preparing == true, let p = s.pending { return L("正在写卡：\(p.name)") }
+        if s.preparing == true, let p = s.pending { return L("正在准备：\(p.name)") }
         if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") { return L("演示模式 · 不会出声") }
-        if let n = s.nextText, !n.isEmpty { return n }
+        if let n = s.nextName { return L("下一首：\(n)") }
         return [s.track?.artist, s.track?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
@@ -139,7 +139,7 @@ struct NowPlayingControls: View {
         let t = s?.track
         VStack(spacing: 18) {
             VStack(spacing: 6) {
-                Text(t?.name ?? (s?.pending != nil ? L("正在写卡…") : L("没有在放"))).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                Text(t?.name ?? (s?.pending != nil ? L("正在准备…") : L("没有在放"))).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
                 Text(t?.artist ?? "").font(.body).foregroundStyle(Theme.accentText).multilineTextAlignment(.center)
                 Text(t?.album ?? "").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let f = t?.formatText, !f.isEmpty { Text(f).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.top, 2) }
@@ -181,9 +181,7 @@ struct NowPlayingControls: View {
                 }
                 .equatable()
                 Spacer()
-                if s?.output == "cart" {
-                    Label("卡带库", systemImage: "sdcard").foregroundStyle(.secondary)
-                } else if s?.output == "cart_offline" {
+                if s?.output == "cart_offline" {
                     Label("卡带库没连上", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warn)
                 }
             }
@@ -191,17 +189,17 @@ struct NowPlayingControls: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 if s?.preparing == true, let p = s?.pending {
-                    row("square.and.arrow.down", "正在写卡", p.name)
+                    row("square.and.arrow.down", "正在准备", p.name)
                 }
                 if let n = s?.nextPick {
                     row("text.line.first.and.arrowtriangle.forward", "下一首", n.name + (n.artist.map { " · " + $0 } ?? ""))
-                } else if let n = s?.nextText, !n.isEmpty {
+                } else if let n = s?.nextName {
                     row("text.line.first.and.arrowtriangle.forward", "下一首", n)
                 }
                 if let q = s?.queuedAlbum {
                     row("rectangle.stack", "接着放这张", q.name)
                 }
-                if let st = s?.status, !st.isEmpty {
+                if let st = s?.notice {
                     row("info.circle", "播放器", st)
                 }
             }
@@ -234,7 +232,7 @@ struct QueueView: View {
         List {
             if let p = page {
                 if let n = p.nextPick {
-                    Section("预载的下一首") { TrackRow(track: n, showAlbum: true) }
+                    Section("下一首") { TrackRow(track: n, showAlbum: true) }
                 }
                 Section(p.single == true ? "只播这一首" : "播放队列（\(p.count ?? p.tracks.count) 首）") {
                     ForEach(Array(p.tracks.enumerated()), id: \.offset) { i, t in

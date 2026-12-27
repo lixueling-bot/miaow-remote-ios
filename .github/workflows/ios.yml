@@ -44,6 +44,10 @@ on:
         description: （和 status 一起选）选最新构建，正式提交审核（审核通过后手动发布）。不选时只检查还缺什么
         type: boolean
         default: false
+      auto_release:
+        description: （和 submit 一起选）审核通过后自动上架，不用再按发布
+        type: boolean
+        default: false
       withdraw:
         description: （和 status 一起选）撤下还在排队等审的版本，好换新版本；已经开始审就不动
         type: boolean
@@ -97,7 +101,7 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-      - run: python3 tools/asc_submit.py ${{ inputs.withdraw && '--withdraw' || inputs.submit && '--go' || '' }}
+      - run: python3 tools/asc_submit.py ${{ inputs.withdraw && '--withdraw' || inputs.submit && '--go' || '' }} ${{ inputs.auto_release && '--auto' || '' }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}

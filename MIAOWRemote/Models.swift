@@ -114,6 +114,31 @@ struct PlayerState: Codable, Hashable {
     var status: String?
 
     var playing: Bool { state == "playing" }
+
+    /// 下一首的歌名。next_text 是电脑上“下一首”那一栏的原话：“下一首｜歌名｜写卡进度”，这里只要歌名。
+    /// 播放器设成中文、日文时用“｜”隔开，别的语言用“ | ”
+    var nextName: String? {
+        if let n = nextPick { return n.name }
+        guard let t = nextText, !t.isEmpty else { return nil }
+        let parts = t.components(separatedBy: t.contains("｜") ? "｜" : " | ")
+        return parts.count > 1 ? parts[1] : t
+    }
+
+    /// 播放器状态栏那句话。“已连接 MIAOW 卡带库：…”这类日常的不显示。
+    /// 只看第一个冒号前面：“播放出错：MIAOW 卡带库没有回应”“没装上卡带库固件：…”要让人看到
+    var notice: String? {
+        guard let t = status, !t.isEmpty else { return nil }
+        let head = String(t.prefix(while: { $0 != ":" && $0 != "：" }))
+        return head.contains("MIAOW") && Self.cardWords.contains(where: { head.localizedCaseInsensitiveContains($0) }) ? nil : t
+    }
+
+    /// 播放器界面有几十种语言，这是每种语言里“卡带”的词干（照播放器的译文列的），拿来认它发来的话
+    private static let cardWords = [
+        "卡带", "卡帶", "カートリッジ", "카트리지", "ตลับ", "कार्ट्रिज", "خراطيش", "מחסניות", "κασετ", "картридж",   // 不翻译
+        "cartridge", "cartutx", "cartuch", "cartouche", "cartucce", "cartuș", "cassette",
+        "kartrid", "kartrij", "kertridž", "kartuš", "kartuş", "uložak",
+        "kasset", "kasett", "kazet", "kaziet", "kaseč", "kaseš",
+    ]
 }
 
 struct ServerInfo: Codable {
