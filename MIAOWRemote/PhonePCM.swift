@@ -18,6 +18,8 @@ final class PhonePCM {
         var frames: Int         // 应该有多少帧
         var sha: String?        // 有就核对
         var bits: Int?          // 原文件每个采样多少位（知道的话）
+        /// 只要文件里的一段（一整张专辑存成一个文件、照 CUE 切出来的一首）：从哪里到哪里，单位 1/75 秒；end 没有 = 到结尾
+        var cut: (start: Int, end: Int?)? = nil
         var prepare: (() throws -> Void)? = nil     // 真要解的时候先做的事（文件还在云上的话先取下来）
     }
 
@@ -183,19 +185,33 @@ final class PhonePCM {
         #if canImport(MiaowDirect)
         /// 别的位数、采样率的声音：一块一块的浮点数送进来（give），换采样率、抖动、取整、限幅全用我们自己的转换，
         /// 和电脑版写卡的算法一样、结果逐个采样相同。转完还要和原来的声音对一遍（响度、波形的轮廓），对不上就不放
-        func convert(rate: Double, bits: Int, sixteen: Bool, _ pull: ((UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void) throws -> Void) throws {
+        /// 只转文件里的一段时（part：照 CUE 切出来的一首）：送进来的比这一段前后各多一点（换采样率的滤波器要用），
+        /// 转出来的开头 part.skip 帧不是这一段的，丢掉；对声音时也只拿这一段自己的那部分去对
+        func convert(rate: Double, bits: Int, sixteen: Bool, part: (lead: Int, body: Int, skip: Int)? = nil,
+                     _ pull: ((UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void) throws -> Void) throws {
             let conv = Convert441(rate: Int(rate), sixteen: sixteen)
             var before = Outline(rate: rate), after = Outline(rate: 44100)
+            var drop = part?.skip ?? 0
+            var fed = 0
             func take(_ pcm: [Int16]) throws {
-                let n = min(pcm.count / 2, s.frames - written)
+                let d = min(drop, pcm.count / 2)
+                drop -= d
+                let n = min(pcm.count / 2 - d, s.frames - written)
                 if n <= 0 { return }
                 try pcm.withUnsafeBufferPointer { p in
-                    after.add(interleaved: p.baseAddress!, n)
-                    try put(Data(buffer: UnsafeBufferPointer(rebasing: p[0..<(n * 2)])))
+                    let mine = UnsafeBufferPointer(rebasing: p[(d * 2)..<((d + n) * 2)])
+                    after.add(interleaved: mine.baseAddress!, n)
+                    try put(Data(buffer: mine))
                 }
             }
             try pull { l, r, n in
-                before.add(l, r, n)
+                if let p = part {
+                    let a = max(0, p.lead - fed), b = min(n, p.lead + p.body - fed)
+                    if b > a { before.add(l + a, r + a, b - a) }
+                } else {
+                    before.add(l, r, n)
+                }
+                fed += n
                 try take(conv.feed(left: l, right: r, count: n))
             }
             try take(conv.finish())
@@ -209,22 +225,38 @@ final class PhonePCM {
         #endif
 
         #if canImport(MiaowDirect)
+        /// 只要文件里的一段时：这一段在文件里从第几个采样到第几个（from ..< to），要读哪一截（start ..< end，
+        /// 换采样率时前后各多读一点），里面这一段自己的从 lead 起有 body 个，转出来开头要丢掉 skip 帧
+        func piece(rate: Int, total: Int) throws -> (from: Int, to: Int, start: Int, end: Int, lead: Int, body: Int, skip: Int)? {
+            guard let c = s.cut else { return nil }
+            guard let span = CueSheet.span(start: c.start, end: c.end, rate: rate, frames: total) else { throw PhonePCMError.length }
+            let p = Convert441.stretch(rate: rate, from: span.from, to: span.to, total: total)
+            guard p.count == s.frames else { throw PhonePCMError.length }
+            return (span.from, span.to, p.start, p.end, span.from - p.start, span.to - span.from, p.skip)
+        }
         let own = PhoneLibrary.ownTypes.contains(s.url.pathExtension.lowercased())
         if own {
             // 系统读不了、我们自己读的无损格式（APE、WavPack、TTA、DSD）：读出来的数和文件里的一位不差。
             // 44.1 kHz / 16 位的照样一位不改地出去（转换那一步对它什么都不做），别的走同一套转换
             let r = try Lossless.open(s.url)
             guard r.sampleRate >= 8000, r.channels >= 1 else { throw PhonePCMError.unreadable }
-            try convert(rate: Double(r.sampleRate), bits: r.bits, sixteen: r.sixteen) { give in
-                while true {
+            let p = try piece(rate: r.sampleRate, total: r.frames)
+            if let p = p { try r.seek(to: p.start) }
+            try convert(rate: Double(r.sampleRate), bits: r.bits, sixteen: r.sixteen, part: p.map { (lead: $0.lead, body: $0.body, skip: $0.skip) }) { give in
+                var at = p?.start ?? 0
+                let end = p?.end ?? Int.max
+                while at < end {
                     let (left, right) = try r.nextStereo()
                     if left.isEmpty { break }
-                    try left.withUnsafeBufferPointer { a in try right.withUnsafeBufferPointer { b in try give(a.baseAddress!, b.baseAddress!, left.count) } }
+                    let n = min(left.count, end - at)
+                    try left.withUnsafeBufferPointer { a in try right.withUnsafeBufferPointer { b in try give(a.baseAddress!, b.baseAddress!, n) } }
+                    at += n
                 }
             }
         }
         #else
         let own = false
+        if s.cut != nil { throw PhonePCMError.unreadable }
         #endif
         if !own {
             let probe = try AVAudioFile(forReading: s.url)
@@ -236,8 +268,16 @@ final class PhonePCM {
                 let f = try AVAudioFile(forReading: s.url, commonFormat: .pcmFormatInt16, interleaved: true)
                 let ch = Int(f.processingFormat.channelCount)
                 guard ch >= 1, let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 65536) else { throw PhonePCMError.unreadable }
-                while f.framePosition < f.length {
-                    try f.read(into: buf)
+                // 只要其中一段：从那里读起、读到那里为止，一位都不改
+                #if canImport(MiaowDirect)
+                let p = try piece(rate: 44100, total: Int(f.length))
+                let end = p.map { AVAudioFramePosition($0.to) } ?? f.length
+                if let p = p { f.framePosition = AVAudioFramePosition(p.from) }
+                #else
+                let end = f.length
+                #endif
+                while f.framePosition < end {
+                    try f.read(into: buf, frameCount: AVAudioFrameCount(min(65536, end - f.framePosition)))
                     let n = Int(buf.frameLength)
                     guard n > 0, let p = buf.int16ChannelData?[0] else { break }
                     if ch == 2 {
@@ -263,11 +303,13 @@ final class PhonePCM {
                 guard inFmt.commonFormat == .pcmFormatFloat32, !inFmt.isInterleaved, ch >= 1,
                       rate >= 8000, rate <= 768_000, rate == rate.rounded(),
                       let inBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: 32768) else { throw PhonePCMError.unreadable }
-                try convert(rate: rate, bits: bits, sixteen: bits == 16) { give in
-                    let length = Int(probe.length)
-                    var pos = 0
+                let p = try piece(rate: Int(rate), total: Int(probe.length))
+                if let p = p { probe.framePosition = AVAudioFramePosition(p.start) }
+                try convert(rate: rate, bits: bits, sixteen: bits == 16, part: p.map { (lead: $0.lead, body: $0.body, skip: $0.skip) }) { give in
+                    let length = p?.end ?? Int(probe.length)
+                    var pos = p?.start ?? 0
                     while pos < length {
-                        do { try probe.read(into: inBuf) } catch {
+                        do { try probe.read(into: inBuf, frameCount: AVAudioFrameCount(min(32768, length - pos))) } catch {
                             // 有的文件结尾坏了一点点，系统读到那里报错：缺的不到十分之一秒就当它到头了（后面补静音），缺得多的照样算读不出来
                             guard Double(length - pos) <= rate / 10 else { throw error }
                             DirectLog.add("the end of the file cannot be read (\(length - pos) frames): filled with silence")

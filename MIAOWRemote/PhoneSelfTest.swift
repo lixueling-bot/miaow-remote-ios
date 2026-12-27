@@ -25,8 +25,10 @@ enum PhoneSelfTest {
         let local = UserDefaults.standard.bool(forKey: "selfTestLocal")
         let handover = UserDefaults.standard.bool(forKey: "selfTestHandover")
         let formats = UserDefaults.standard.bool(forKey: "selfTestFormats")
+        let cue = UserDefaults.standard.bool(forKey: "selfTestCue")
         Task {
-            if formats { await runFormats() }
+            if cue { await runCue() }
+            else if formats { await runFormats() }
             else if handover { await runHandover(store, desktop: desktop) }
             else if local { await runLocal(store, desktop: desktop) }
             else if cloud { await runCloud(store, desktop: desktop) }
@@ -487,6 +489,88 @@ enum PhoneSelfTest {
         await shot("21-formats-folder", page: "folder \(fid)")
         #else
         log("this build has no direct module: the lossless formats are not read, skipped")
+        #endif
+    }
+
+    /// 第八种跑法（-selfTestCue 1）：一整张专辑存成一个文件、带 CUE 的（CUE 在旁边的、在文件自己的标签里的；
+    /// 我们自己读的格式和系统读的格式；一个目录里两张碟）。要照 CUE 切成一首一首，专辑名、歌名、曲号、长度要对，
+    /// 每一首送到卡里的声音要和事先算好的逐字节相同。第一张的整轨文件假装还在云上：先照 CUE 把每一首列出来，
+    /// 取下来以后长度才知道
+    private static func runCue() async {
+        struct Song: Decodable { let file: String; let no: Int; let disc: Int; let title: String; let frames: Int; let crc32: UInt32 }
+        struct Album: Decodable { let folder: String; let album: String; let artist: String; let tracks: [Song] }
+        let lib = PhoneLibrary.shared
+        log("start (albums kept in one file with a CUE sheet)")
+        guard let path = UserDefaults.standard.string(forKey: "selfTestFolder") else { check(false, "a folder for this test was given"); return }
+        #if canImport(MiaowDirect)
+        guard let list = try? JSONDecoder().decode([Album].self, from: Data(contentsOf: URL(fileURLWithPath: path).appendingPathComponent("expected.json"))),
+              let away = list.first, let awayFile = away.tracks.first?.file else {
+            check(false, "the list of expected results is in the folder"); return
+        }
+        PhoneLibrary.pretend(cloud: path + "/" + away.folder + "/" + awayFile, seconds: 1)
+        await lib.addFolder(path: path)
+        let fid = lib.folders.first { $0.plainPath == path }?.id ?? -1
+        let r = lib.scanReport(fid)
+        log("  scan: " + line(r))
+        check(r != nil && r?.unreadable == 0 && r?.otherCount == 0 && r?.cloud == 1 && r?.unread == 1, "every audio file in the folder is read, the one in the cloud is listed")
+        func album(_ dir: String) -> PhoneAlbum? { lib.albums.first { $0.folder == fid && $0.path == dir } }
+        let found = lib.albums.filter { $0.folder == fid }
+        check(found.count == list.count, "one album for each folder (\(found.count) of \(list.count))")
+
+        // ---- 整轨文件还在云上：照 CUE 列出来；取下来一首，这个文件的每一首就都知道长度了 ----
+        if let a = album(away.folder) {
+            check(a.tracks.count == away.tracks.count && a.tracks.allSatisfy { !$0.known && $0.cloud == true },
+                  "the file still in the cloud is listed by its sheet: \(a.tracks.count) songs, their lengths not known yet")
+            check(a.tracks.map { $0.title } == away.tracks.map { $0.title }, "they have the names from the sheet (\(a.tracks.map { $0.title }.joined(separator: ", ")))")
+            do {
+                let t = try await lib.resolve(album: a.id, track: min(1, a.tracks.count - 1))
+                check(t.known && album(away.folder)?.tracks.allSatisfy { $0.known && $0.cloud == nil } == true,
+                      "fetching one song of the file makes the lengths of all its songs known")
+            } catch {
+                check(false, "the file in the cloud is fetched: \(error.localizedDescription)")
+            }
+        } else {
+            check(false, "the album whose file is still in the cloud is listed")
+        }
+
+        // ---- 每张专辑：名字、每一首的歌名、曲号、长度、送到卡里的声音 ----
+        for w in list {
+            guard let a = album(w.folder) else { check(false, "\(w.folder) is listed as an album"); continue }
+            check(a.title == w.album && a.artist == w.artist, "\(w.folder): album name and artist come from the sheet (\(a.title) / \(a.artist))")
+            check(a.tracks.count == w.tracks.count, "\(w.folder): cut into \(w.tracks.count) songs (\(a.tracks.count))")
+            for (n, want) in w.tracks.enumerated() where n < a.tracks.count {
+                let t = a.tracks[n]
+                var notes: [String] = []
+                if t.title != want.title { notes.append("title \(t.title), expected \(want.title)") }
+                if t.trackNo != want.no || t.discNo != want.disc { notes.append("number \(t.discNo)-\(t.trackNo), expected \(want.disc)-\(want.no)") }
+                if (t.file as NSString).lastPathComponent != want.file { notes.append("cut from \(t.file), expected \(want.file)") }
+                if t.frames != want.frames { notes.append("\(t.frames) frames, expected \(want.frames)") }
+                let frames = t.frames
+                let got = await Task.detached { () -> (crc: UInt32, error: String?) in
+                    var bytes = [UInt8]()
+                    var from = 0
+                    while from < frames {
+                        let n = min(65536, frames - from)
+                        do { bytes += try PhoneLibrary.shared.pcm(key: PhoneLibrary.pcmKey(t), from: from, count: n) } catch { return (0, error.localizedDescription) }
+                        from += n
+                    }
+                    return (CRC32.checksum(bytes), nil)
+                }.value
+                if let e = got.error { notes.append("cannot be decoded: \(e)") }
+                else if got.crc != want.crc32 { notes.append(String(format: "the sound differs (crc %08x, expected %08x)", got.crc, want.crc32)) }
+                check(notes.isEmpty, "\(w.folder) \(n + 1) \"\(want.title)\" (\(t.format ?? "?") \(t.bits ?? 0) bit \(t.sampleRate ?? 0) Hz): name, number, length and the sound for the cards are the expected ones"
+                      + (notes.isEmpty ? "" : ": " + notes.joined(separator: "; ")))
+            }
+        }
+
+        // ---- 再扫一遍：每一首都和刚才一样（编号、切法、长度都不变） ----
+        let before = lib.albums.filter { $0.folder == fid }.sorted { $0.id < $1.id }
+        await lib.rescan(fid)
+        let after = lib.albums.filter { $0.folder == fid }.sorted { $0.id < $1.id }
+        check(before.map { $0.id } == after.map { $0.id } && before.map { $0.tracks } == after.map { $0.tracks }, "scanning the folder again leaves every song as it was")
+        await shot("22-cue-folder", page: "folder \(fid)")
+        #else
+        log("this build has no direct module: whole-album files are not cut, skipped")
         #endif
     }
 

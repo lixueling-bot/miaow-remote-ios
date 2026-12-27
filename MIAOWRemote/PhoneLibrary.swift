@@ -27,6 +27,10 @@ struct PhoneTrack: Codable, Hashable {
     /// 上次扫描时，这首歌的内容还在云上（iCloud 之类），手机上只有名字。
     /// 从没下载过的，长度和标签都还不知道：frames 是 0，标题是从文件名来的，放到的时候再取、再读
     var cloud: Bool?
+    /// 一整张专辑存成一个文件、照 CUE 切出来的一首：从文件的哪里到哪里，单位是 1/75 秒（CUE 里就是这么记的）。
+    /// end 没有 = 一直到文件结尾（这个文件的最后一首）。start 没有 = 整个文件就是这一首
+    var start: Int?
+    var end: Int?
 
     var seconds: Double { Double(frames) / 44100 }
     /// 读过了：长度知道了，可以交给转盘
@@ -252,7 +256,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     // ---------- 声音 ----------
 
     /// 一首歌的声音在缓存里叫什么：曲目号加指纹，文件换过（指纹变了）就重新解
-    static func pcmKey(_ t: PhoneTrack) -> String { "\(t.id)|\(t.key)" }
+    static func pcmKey(_ t: PhoneTrack) -> String {
+        guard let from = t.start else { return "\(t.id)|\(t.key)" }
+        return "\(t.id)|\(t.key)|\(from)-\(t.end ?? -1)"         // 切出来的一首：切法变了也重新解
+    }
 
     /// 这首歌从第 frame 帧起的 count 帧，44.1 kHz / 16 位 / 立体声（PhonePCM.swift）
     func pcm(key: String, from frame: Int, count: Int) throws -> [UInt8] {
@@ -264,6 +271,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             // 下载的那份是电脑转好的 44.1 kHz / 16 位，track 里记的格式是原文件的
             // prepare：真要解这首的时候（缓存里没有现成的），内容要是被系统收回云上了，先取回来
             return PhonePCM.Source(url: u, frames: t.frames, sha: a.kind == .downloaded ? t.sha : nil, bits: a.kind == .downloaded ? 16 : t.bits,
+                                   cut: t.start.map { (start: $0, end: t.end) },
                                    prepare: a.kind == .folder ? {
                                        PhoneLibrary.counting(1)
                                        defer { PhoneLibrary.counting(-1) }
@@ -377,6 +385,16 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         guard let m = await AudioTags.read(u, picture: !a.hasCover) else { throw PhonePCMError.unreadable }
         let frames = m.sampleRate == 44100 ? Int(m.samples) : Int((Double(m.samples) * 44100 / Double(max(1, m.sampleRate))).rounded(.toNearestOrEven))
         guard frames > 0 else { throw PhonePCMError.unreadable }
+        // 整轨文件切出来的一首：文件取下来了，这个文件的每一首的长度就都知道了。CUE 和文件对不上的放不了
+        // （下次扫描时它会按一整个文件列出来）
+        var lengths: [Int: Int] = [k: frames]
+        if t.start != nil {
+            let mine = a.tracks.indices.filter { a.tracks[$0].file == t.file && a.tracks[$0].start != nil }
+            guard let n = PhoneLibrary.lengths(mine.map { Cut(number: 0, start: a.tracks[$0].start ?? 0, end: a.tracks[$0].end) }, rate: m.sampleRate, samples: Int(m.samples)) else {
+                throw PhonePCMError.unreadable
+            }
+            lengths = Dictionary(uniqueKeysWithValues: zip(mine, n))
+        }
         var cover = false
         if !a.hasCover, let d = m.picture, let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200) {
             cover = (try? jpg.write(to: coverURL(id, .folder), options: .atomic)) != nil
@@ -387,15 +405,21 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             guard let ai = i.albums.firstIndex(where: { $0.id == id }), i.albums[ai].tracks.indices.contains(k), i.albums[ai].tracks[k].file == t.file else { return }
             // 专辑名还是目录名（前面读过的歌都没带专辑名）：这首的标签里有就换上
             let unnamed = i.albums[ai].title == PhoneLibrary.dirTitle(i.albums[ai].path ?? "", folder: folderName)
-            var n = i.albums[ai].tracks[k]
-            n.frames = frames
-            n.key = key
-            n.sampleRate = m.sampleRate
-            n.bits = m.bits
-            n.cloud = nil
-            if let s = m.title, !s.isEmpty { n.title = s }
-            if let s = m.artist, !s.isEmpty { n.artist = s }
-            i.albums[ai].tracks[k] = n
+            for (j, length) in lengths where i.albums[ai].tracks.indices.contains(j) && i.albums[ai].tracks[j].file == t.file {
+                var n = i.albums[ai].tracks[j]
+                n.frames = length
+                n.key = key
+                n.sampleRate = m.sampleRate
+                n.bits = m.bits
+                n.cloud = nil
+                // 切出来的一首，歌名是 CUE 里的；文件自己的标签说的是整张专辑
+                if n.start == nil {
+                    if let s = m.title, !s.isEmpty { n.title = s }
+                    if let s = m.artist, !s.isEmpty { n.artist = s }
+                }
+                i.albums[ai].tracks[j] = n
+            }
+            let n = i.albums[ai].tracks[k]
             if unnamed, let s = m.album, !s.isEmpty { i.albums[ai].title = s }
             if let s = m.albumArtist ?? m.artist, !s.isEmpty, i.albums[ai].artist.isEmpty { i.albums[ai].artist = s }
             if let s = m.year, !s.isEmpty, i.albums[ai].year.isEmpty { i.albums[ai].year = s }
@@ -812,7 +836,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         for (rel, files) in seen.byDir.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
             let old = before.first { ($0.path ?? "") == rel }
             let id = old?.id ?? newId()
-            if let a = await readAlbum(id: id, folder: f, base: base, rel: rel, files: files, away: seen.away, old: old, report: &report) { now.append(a) }
+            if let a = await readAlbum(id: id, folder: f, base: base, rel: rel, files: files, cues: seen.cues[rel] ?? [], cloud: inCloud, away: seen.away, old: old, report: &report) { now.append(a) }
             visited.insert(rel)
             show(f.id, now.count)
             if Date().timeIntervalSince(shown) > 1.5 {
@@ -898,7 +922,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
         for (f, a, t) in all.sorted(by: { $0.2.frames < $1.2.frames }) {
             let kind = "\(t.format ?? "?") \(t.sampleRate ?? 0) Hz \(t.bits ?? 0) bit"
-            guard t.frames > 441000, t.cloud != true, tried[kind, default: 0] < each, let u = fileURL(a, t) else { continue }
+            guard t.frames > 441000, t.cloud != true, t.start == nil, tried[kind, default: 0] < each, let u = fileURL(a, t) else { continue }
             tried[kind, default: 0] += 1
             let started = Date()
             let place = f.name + "/" + t.file
@@ -942,6 +966,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     private struct Seen {
         var byDir: [String: [String]] = [:]     // 目录（相对文件夹）→ 里面的歌（相对文件夹的路径）
         var away: Set<String> = []              // 其中内容还在云上的
+        var cues: [String: [String]] = [:]      // 目录 → 里面的 CUE（整轨文件怎么切成一首一首）
         var files = 0, dirs = 0, cloud = 0
         var types: [String: Int] = [:]
         var error: String?
@@ -988,6 +1013,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             let ext = (name as NSString).pathExtension.lowercased()
             seen.files += 1
             seen.types[ext, default: 0] += 1
+            if ext == "cue" { seen.cues[(rel as NSString).deletingLastPathComponent, default: []].append(rel) }
             guard audioTypes.contains(ext) else { continue }
             // 只有名字在手机上、内容还在云上的：一读就会把整首下载下来，几百首就是几十 G。
             // 扫描时不读它，只按名字列出来；放到的时候才取（resolve、fetch）
@@ -1017,7 +1043,78 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         return disc && !above.isEmpty ? above + " " + bare : bare
     }
 
-    private func readAlbum(id: Int64, folder: PhoneFolder, base: URL, rel: String, files: [String], away: Set<String>, old: PhoneAlbum?, report: inout FolderScan) async -> PhoneAlbum? {
+    /// 整轨文件里的一首：CUE 里的曲号、歌名、艺人，从哪里到哪里（1/75 秒；end 没有 = 到文件结尾）
+    struct Cut {
+        var number: Int
+        var title: String?
+        var performer: String?
+        var start: Int
+        var end: Int?
+    }
+
+    /// 一个整轨文件照 CUE 怎么切，加上 CUE 里写的专辑名、艺人、年份、流派
+    struct Sheet {
+        var title: String?
+        var performer: String?
+        var year: String?
+        var genre: String?
+        var cuts: [Cut]
+    }
+
+    /// 这个目录里的 CUE 各管哪个声音文件（相对文件夹的路径 → 怎么切）。只有一首的不算（它自己就是一首歌）。
+    /// CUE 还在云上的：请系统取下来，下次扫描就有了
+    private static func sheets(base: URL, files: [String], cues: [String], cloud: Bool) -> [String: Sheet] {
+        #if canImport(MiaowDirect)
+        var out: [String: Sheet] = [:]
+        let names = files.map { ($0 as NSString).lastPathComponent }
+        for rel in cues.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
+            let u = base.appendingPathComponent(rel)
+            if notDownloaded(u, cloud: cloud) { try? FileManager.default.startDownloadingUbiquitousItem(at: u); continue }
+            guard let d = try? Data(contentsOf: u), d.count < 1 << 20 else { continue }
+            let sheet = CueSheet.parse(d)
+            for (name, cuts) in sheet.cuts(audio: names, sheet: u.lastPathComponent) {
+                guard let i = names.firstIndex(of: name), out[files[i]] == nil else { continue }
+                out[files[i]] = Sheet(title: sheet.title, performer: sheet.performer, year: sheet.year, genre: sheet.genre,
+                                      cuts: cuts.map { Cut(number: $0.number, title: $0.title, performer: $0.performer, start: $0.start, end: $0.end) })
+            }
+        }
+        return out
+        #else
+        return [:]
+        #endif
+    }
+
+    /// 文件自己带的 CUE（APE、WavPack、FLAC 的标签里可以放一份）
+    private static func sheet(inside text: String?, file: String) -> Sheet? {
+        #if canImport(MiaowDirect)
+        guard let text = text, !text.isEmpty else { return nil }
+        let sheet = CueSheet.parse(text)
+        guard let cuts = sheet.cuts(audio: [file], sheet: file)[file] else { return nil }
+        return Sheet(title: sheet.title, performer: sheet.performer, year: sheet.year, genre: sheet.genre,
+                     cuts: cuts.map { Cut(number: $0.number, title: $0.title, performer: $0.performer, start: $0.start, end: $0.end) })
+        #else
+        return nil
+        #endif
+    }
+
+    /// 切出来的每一首转成 44.1 kHz 以后各有多少帧（加起来正好是整个文件的帧数）。
+    /// 有哪一首在文件里放不下（CUE 不是这个文件的），整个不算：nil
+    static func lengths(_ cuts: [Cut], rate: Int, samples: Int) -> [Int]? {
+        #if canImport(MiaowDirect)
+        var out: [Int] = []
+        for c in cuts {
+            guard let s = CueSheet.span(start: c.start, end: c.end, rate: rate, frames: samples) else { return nil }
+            let n = Convert441.stretch(rate: rate, from: s.from, to: s.to, total: samples).count
+            guard n > 0 else { return nil }
+            out.append(n)
+        }
+        return out.isEmpty ? nil : out
+        #else
+        return nil
+        #endif
+    }
+
+    private func readAlbum(id: Int64, folder: PhoneFolder, base: URL, rel: String, files: [String], cues: [String], cloud: Bool, away: Set<String>, old: PhoneAlbum?, report: inout FolderScan) async -> PhoneAlbum? {
         struct Item {
             var track: PhoneTrack
             var album: String?
@@ -1029,6 +1126,15 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
         var items: [Item] = []
         var bytes: Int64 = 0
+        // 一整张专辑存成一个文件的：旁边的 CUE 说它怎么切成一首一首
+        let sheets = PhoneLibrary.sheets(base: base, files: files, cues: cues, cloud: cloud)
+        /// 照 CUE 切出来的一首。歌名没写的叫“文件名 03”
+        func piece(_ c: Cut, of sheet: Sheet, file relFile: String, key: String, frames: Int, rate: Int?, bits: Int?, inCloud: Bool) -> PhoneTrack {
+            let u = base.appendingPathComponent(relFile)
+            let title = c.title ?? (u.deletingPathExtension().lastPathComponent + String(format: " %02d", c.number))
+            return PhoneTrack(id: 0, title: title, artist: c.performer ?? sheet.performer, trackNo: c.number, discNo: 0, frames: frames, file: relFile, key: key, sha: nil,
+                              format: u.pathExtension.uppercased(), sampleRate: rate, bits: bits, cloud: inCloud ? true : nil, start: c.start, end: c.end)
+        }
         for relFile in files {
             let u = base.appendingPathComponent(relFile)
             let values = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
@@ -1036,12 +1142,38 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             bytes += size
             let key = "f\(folder.id)/\(relFile)|\(size)|\(Int(values?.contentModificationDate?.timeIntervalSince1970 ?? 0))"
             let inCloud = away.contains(relFile)
+            let sheet = sheets[relFile]
             // 文件没变过：用上次读好的，不再打开。读过以后又被系统收回云上的也在这里：长度、标签都还留着
             // （老式占位文件没有大小和日期，指纹对不上：按文件名认）
-            if var o = old?.tracks.first(where: { $0.key == key }) ?? (inCloud && size == 0 ? old?.tracks.first(where: { $0.file == relFile }) : nil), o.known || inCloud {
-                o.cloud = inCloud ? true : nil
-                if inCloud, !o.known { report.unread += 1 }
-                items.append(Item(track: o, name: u.lastPathComponent))
+            let before = old?.tracks.filter { $0.file == relFile } ?? []
+            let wasCut = before.contains { $0.start != nil }
+            if !before.isEmpty, before.allSatisfy({ $0.key == key }) || (inCloud && size == 0), before.allSatisfy({ $0.known }) || inCloud {
+                // 上次的切法和现在的 CUE 一样（都没有切，或者切在同样的地方）。
+                // 上次是照文件自己带的 CUE 切的、文件又在手机上：再读一遍文件（往下走），看它带的 CUE 还在不在
+                let same = sheet.map { s in wasCut && before.count == s.cuts.count && zip(before, s.cuts).allSatisfy { $0.start == $1.start && $0.end == $1.end } } ?? (!wasCut || inCloud)
+                if same {
+                    for (n, var o) in before.enumerated() {
+                        o.cloud = inCloud ? true : nil
+                        var it = Item(track: o, name: u.lastPathComponent)
+                        if let s = sheet {
+                            // 歌名、艺人照现在的 CUE（它可能改过字）
+                            let now = piece(s.cuts[n], of: s, file: relFile, key: o.key, frames: o.frames, rate: o.sampleRate, bits: o.bits, inCloud: inCloud)
+                            it.track.title = now.title; it.track.artist = now.artist; it.track.trackNo = now.trackNo
+                            it.album = s.title; it.albumArtist = s.performer; it.year = s.year; it.genre = s.genre
+                        }
+                        items.append(it)
+                    }
+                    if inCloud, before.contains(where: { !$0.known }) { report.unread += 1 }
+                    continue
+                }
+            }
+            // 内容还在云上、从没读过的整轨文件：照 CUE 把每一首列出来，长度等放到的时候取下来才知道
+            if inCloud, let s = sheet {
+                for c in s.cuts {
+                    items.append(Item(track: piece(c, of: s, file: relFile, key: key, frames: 0, rate: nil, bits: nil, inCloud: true),
+                                      album: s.title, albumArtist: s.performer, year: s.year, genre: s.genre, name: u.lastPathComponent))
+                }
+                report.unread += 1
                 continue
             }
             // 内容还在云上、从没读过：先按文件名记下来（开头的数字当曲号），放到的时候再下载、再读长度和标签
@@ -1071,12 +1203,27 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 if report.examples.count < 5 { report.examples.append("\(u.lastPathComponent): no audio in it") }
                 continue
             }
+            // 整轨文件：旁边有 CUE 的照它切，没有的看文件自己带没带。CUE 和文件对不上的（哪一首在文件里放不下）不切
+            if let s = sheet ?? PhoneLibrary.sheet(inside: m.cueSheet, file: u.lastPathComponent),
+               let lengths = PhoneLibrary.lengths(s.cuts, rate: m.sampleRate, samples: Int(m.samples)) {
+                for (n, c) in s.cuts.enumerated() {
+                    items.append(Item(track: piece(c, of: s, file: relFile, key: key, frames: lengths[n], rate: m.sampleRate, bits: m.bits, inCloud: false),
+                                      album: s.title ?? m.album, albumArtist: s.performer ?? m.albumArtist, year: s.year ?? m.year, genre: s.genre ?? m.genre,
+                                      picture: n == 0 ? m.picture : nil, name: u.lastPathComponent))
+                }
+                continue
+            }
             let t = PhoneTrack(id: 0, title: m.title ?? AudioTags.titleFromName(u.deletingPathExtension().lastPathComponent), artist: m.artist,
                                trackNo: m.trackNo ?? 0, discNo: m.discNo ?? 0, frames: frames, file: relFile, key: key, sha: nil,
                                format: u.pathExtension.uppercased(), sampleRate: m.sampleRate, bits: m.bits)
             items.append(Item(track: t, album: m.album, albumArtist: m.albumArtist, year: m.year, genre: m.genre, picture: m.picture, name: u.lastPathComponent))
         }
         guard !items.isEmpty else { return nil }
+        // 好几张碟各存成一个整轨文件、放在同一个目录里：按文件名分碟（每个文件里的曲号都是从 1 起的）
+        let images = Set(items.filter { $0.track.start != nil }.map { $0.track.file }).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        for i in items.indices where items[i].track.start != nil {
+            items[i].track.discNo = images.count > 1 ? (images.firstIndex(of: items[i].track.file) ?? 0) + 1 : 0
+        }
         // 一张专辑里可能有的歌读过标签、有的只有文件名（还在云上）：碟号只有两边都有时才比。
         // 有哪首连曲号都没有，整张就按文件名排，免得排出来前后矛盾
         let numbered = items.allSatisfy { $0.track.trackNo > 0 }
@@ -1084,6 +1231,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         items.sort {
             if discs, $0.track.discNo != $1.track.discNo { return $0.track.discNo < $1.track.discNo }
             if numbered, $0.track.trackNo != $1.track.trackNo { return $0.track.trackNo < $1.track.trackNo }
+            if $0.track.file == $1.track.file { return ($0.track.start ?? 0) < ($1.track.start ?? 0) }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
         var tracks = items.map { $0.track }
@@ -1141,6 +1289,7 @@ struct AudioTags {
     var trackNo: Int?
     var discNo: Int?
     var picture: Data?
+    var cueSheet: String?       // 文件自己带的 CUE（整轨文件怎么切）
 
     static func read(_ url: URL, picture: Bool = true) async -> AudioTags? {
         if url.pathExtension.lowercased() == "flac", let t = flac(url, picture: picture) { return t }
@@ -1168,6 +1317,7 @@ struct AudioTags {
         t.trackNo = i.tags.trackNo
         t.discNo = i.tags.discNo
         t.picture = i.tags.picture
+        t.cueSheet = i.tags.cueSheet
         return t
     }
     #endif
@@ -1288,6 +1438,7 @@ struct AudioTags {
         t.genre = tag("GENRE")
         t.trackNo = number(tag("TRACKNUMBER"))
         t.discNo = number(tag("DISCNUMBER"))
+        t.cueSheet = tags["CUESHEET"]
         return t
     }
 
