@@ -4,6 +4,9 @@
 #if DEBUG
 import Foundation
 import UIKit
+#if canImport(MiaowDirect)
+import MiaowDirect
+#endif
 
 @MainActor
 enum PhoneSelfTest {
@@ -83,6 +86,27 @@ enum PhoneSelfTest {
         } else {
             log("  no \"FLAC Album\" inside the test folder: the FLAC checks are skipped")
         }
+        #if canImport(MiaowDirect)
+        // 手机自己的转换（换采样率、抖动、取整）：内置的测试信号转出来要和电脑版算的校验值一样
+        let differs = await Task.detached { Convert441.check() }.value
+        check(differs.isEmpty, "the phone's own conversion gives the computer's results on the built-in test signals" + (differs.isEmpty ? "" : ": " + differs.joined(separator: "; ")))
+        #endif
+        // 24 位的、别的采样率的、单声道的：解出来要和 16 位的原曲是同一段声音。
+        // （2026-12-27：真手机上 24 位的歌整首解成了满音量的噪音，而以前这里只读头上 16 帧，看不出来）
+        if let deep = lib.albums.first(where: { $0.folder == firstId && $0.path == "Deep Album" }),
+           let ref = lib.albums.first(where: { $0.folder == firstId && ($0.path ?? "").isEmpty })?.tracks.first {
+            check(deep.tracks.count >= 3, "the album of 24-bit files is listed (\(deep.tracks.count) tracks)")
+            for t in deep.tracks {
+                let m = await alike(t, ref)
+                let kind = "\(t.format ?? "?") \(t.bits ?? 0) bit \(t.sampleRate ?? 0) Hz"
+                check(m.r > 0.99, "\(t.title) (\(kind)) decodes to the same sound as the 16-bit original (match \(String(format: "%.4f", m.r))\(m.note))")
+                if t.sampleRate == 44100, !t.title.contains("mono") {
+                    check(m.diff <= 1, "\(t.title): every sample within one 16-bit step of the original (largest difference \(m.diff))")
+                }
+            }
+        } else {
+            log("  no \"Deep Album\" inside the test folder: the 24-bit checks are skipped")
+        }
         // 再扫一遍：专辑和编号都不变（没变过的歌不重读）
         let ids = lib.albums.filter { $0.folder == firstId }.map { $0.id }
         await lib.rescan(firstId)
@@ -124,6 +148,33 @@ enum PhoneSelfTest {
                 check(!lib.folders.contains { $0.id == id } && !lib.albums.contains { $0.folder == id }, "\(name): removed again, its albums are gone")
             }
         }
+    }
+
+    /// 这首解出来的声音和 ref 那首（同一段音乐的 16 位 / 44.1 kHz 原曲）有多像：取第 5 到第 8 秒，
+    /// r = 左声道的相关系数（前后错开 64 个采样以内取最像的；单声道的和原曲左右相加的比），diff = 不错开时两个声道逐个采样的最大差
+    private static func alike(_ t: PhoneTrack, _ ref: PhoneTrack) async -> (r: Double, diff: Int, note: String) {
+        await Task.detached { () -> (Double, Int, String) in
+            let from = 220500, n = 132300
+            func samples(_ x: PhoneTrack) -> [Int16]? {
+                guard let d = try? PhoneLibrary.shared.pcm(key: PhoneLibrary.pcmKey(x), from: from, count: n), d.count == n * 4 else { return nil }
+                return d.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+            }
+            guard let a = samples(ref), let b = samples(t) else { return (0, Int.max, ", could not be decoded") }
+            let mono = (0..<n).allSatisfy { b[2 * $0] == b[2 * $0 + 1] }
+            var diff = 0
+            for i in 0..<(2 * n) { diff = max(diff, abs(Int(a[i]) - Int(b[i]))) }
+            let x = (0..<n).map { mono ? Double(a[2 * $0]) + Double(a[2 * $0 + 1]) : Double(a[2 * $0]) }
+            let y = (0..<n).map { Double(b[2 * $0]) }
+            var best = 0.0, bestLag = 0
+            for lag in -64...64 {
+                let lo = max(0, -lag), hi = min(n, n - lag)
+                var xy = 0.0, xx = 0.0, yy = 0.0
+                for i in lo..<hi { xy += x[i] * y[i + lag]; xx += x[i] * x[i]; yy += y[i + lag] * y[i + lag] }
+                let r = xx > 0 && yy > 0 ? xy / (xx * yy).squareRoot() : 0
+                if r > best { best = r; bestLag = lag }
+            }
+            return (best, diff, (mono ? ", both channels equal" : "") + (bestLag != 0 ? ", \(bestLag) samples apart" : ""))
+        }.value
     }
 
     /// 每首歌读头上几帧：第一次读会把整首解出来，下载的还要和电脑给的 SHA 对上

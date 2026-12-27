@@ -74,6 +74,16 @@ enum PhoneMode {
 #if canImport(MiaowDirect)
 import MiaowDirect
 
+/// 一句别的线程也能读写的话
+private final class Note: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text: String?
+    var value: String? {
+        get { lock.lock(); defer { lock.unlock() }; return text }
+        set { lock.lock(); text = newValue; lock.unlock() }
+    }
+}
+
 final class PhonePlayer: LocalBackend, PCMProvider {
     static let shared = PhonePlayer()
 
@@ -242,8 +252,18 @@ final class PhonePlayer: LocalBackend, PCMProvider {
     // ---------- 引擎来要声音 ----------
 
     func read(track: DirectTrack, from frame: Int, count: Int) throws -> [UInt8] {
-        try lib.pcm(key: track.key, from: frame, count: count)
+        do {
+            let d = try lib.pcm(key: track.key, from: frame, count: count)
+            if readNote.value != nil { readNote.value = nil }
+            return d
+        } catch {
+            // 读不出来的原因里，有的要原话告诉人（转出来的声音不对、没有放）
+            readNote.value = (error as? PhonePCMError) == .garbled ? error.localizedDescription : nil
+            DirectLog.add("! \(track.title): \(AudioTags.text(error))")
+            throw error
+        }
     }
+    private let readNote = Note()
 
     // ---------- 入口 ----------
 
@@ -329,7 +349,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         switch st.error {
         case nil: return ""
         case "board": return st.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
-        case "read": return L("这首歌手机读不出来")
+        case "read": return readNote.value ?? L("这首歌手机读不出来")
         case "noarm": return L("转盘的播放部分没有反应。请看看转盘的电源")
         case let e?: return L("转盘出错：\(e)")
         }

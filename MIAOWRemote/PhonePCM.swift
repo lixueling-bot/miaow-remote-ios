@@ -1,10 +1,14 @@
 // 手机里的一首歌 → 转盘要的声音：44.1 kHz / 16 位 / 立体声的 PCM。
 // 第一次用到时把整首解出来放进缓存文件，之后要哪一段就从文件里读哪一段：写卡时要一段一段地取，位置得一帧不差。
 //   下载的（电脑处理好的 FLAC）：解出来和电脑写进卡里的那份逐字节相同，解完用电脑给的 SHA 核对
-//   手机文件夹里的：44.1 kHz / 16 位的原样；别的采样率、位数由系统的转换器转（最高质量），结果可能和电脑转的不完全一样
+//   手机文件夹里的：44.1 kHz / 16 位的原样；别的采样率、位数用我们自己的转换（和电脑版写卡用的是同一套算法，
+//   同一首歌转出来逐个采样相同）。系统只管把文件读成数，不让它转：2026-12-27 真手机上系统的转换器把 24 位的歌转成了噪音
 import AVFoundation
 import CryptoKit
 import Foundation
+#if canImport(MiaowDirect)
+import MiaowDirect
+#endif
 
 final class PhonePCM {
     static let shared = PhonePCM()
@@ -23,7 +27,10 @@ final class PhonePCM {
     private let limit: Int64 = 3 << 30
 
     init() {
-        dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("pcm", isDirectory: true)
+        // “pcm2”：1.1.0 (155) 以前的版本在真手机上把 24 位的歌解成了噪音，那些都存在 “pcm” 里，整个删掉，全部重新解
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(at: caches.appendingPathComponent("pcm", isDirectory: true))
+        dir = caches.appendingPathComponent("pcm2", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
@@ -79,6 +86,60 @@ final class PhonePCM {
         }
     }
 
+    #if DEBUG
+    /// 调试用：解好的那份（read 给出来的 16 位立体声）和原文件再对一遍，说出结果。
+    /// 原文件是 44.1 kHz 的逐个采样比（前两分钟），别的采样率比响度和波形的轮廓
+    static func audit(_ url: URL, frames: Int, read: (_ from: Int, _ count: Int) throws -> [UInt8]) -> String {
+        guard let f = try? AVAudioFile(forReading: url), let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 32768) else { return "cannot open the file again" }
+        let rate = f.processingFormat.sampleRate, ch = Int(f.processingFormat.channelCount)
+        var before = Outline(rate: rate), after = Outline(rate: 44100)
+        var worst = 0.0, at = -1, pos = 0
+        let limit = Int(rate * 120)
+        while f.framePosition < f.length, pos < limit, (try? f.read(into: buf)) != nil, buf.frameLength > 0, let p = buf.floatChannelData {
+            let n = Int(buf.frameLength)
+            before.add(p[0], p[ch == 1 ? 0 : 1], n)
+            if rate == 44100, let d = try? read(pos, n), d.count == n * 4 {
+                for i in 0..<n {
+                    let l = Double(Int16(bitPattern: UInt16(d[4 * i]) | UInt16(d[4 * i + 1]) << 8)), r = Double(Int16(bitPattern: UInt16(d[4 * i + 2]) | UInt16(d[4 * i + 3]) << 8))
+                    let e = max(abs(l - Double(p[0][i]) * 32768), abs(r - Double(p[ch == 1 ? 0 : 1][i]) * 32768))
+                    if e > worst { worst = e; at = pos + i }
+                }
+            }
+            pos += n
+        }
+        let got = min(frames, Int(Double(pos) * 44100 / rate))
+        var done = 0
+        while done < got {
+            let n = min(32768, got - done)
+            guard let d = try? read(done, n), d.count == n * 4 else { return "cannot read the decoded audio back" }
+            var l = [Float](repeating: 0, count: n), r = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                l[i] = Float(Int16(bitPattern: UInt16(d[4 * i]) | UInt16(d[4 * i + 1]) << 8)) / 32768
+                r[i] = Float(Int16(bitPattern: UInt16(d[4 * i + 2]) | UInt16(d[4 * i + 3]) << 8)) / 32768
+            }
+            l.withUnsafeBufferPointer { a in r.withUnsafeBufferPointer { b in after.add(a.baseAddress!, b.baseAddress!, n) } }
+            done += n
+        }
+        let m = Outline.compare(before, after)
+        var out = String(format: "%@ level %+.2f dB, match %.3f / %.3f", m.ok ? "SAME SOUND" : "NOT THE SAME SOUND", m.level, m.left, m.right)
+        if rate == 44100 { out += String(format: ", largest difference %.2f of a 16-bit step (frame %d)%@", worst, at, worst <= 1.5 ? "" : " TOO LARGE") }
+        return out
+    }
+    #endif
+
+    /// 原文件是多少位的整数（无损的）。浮点的、有损压缩的、看不出来的是 0
+    private static func integerBits(_ f: AVAudioFile) -> Int {
+        let d = f.fileFormat.streamDescription.pointee
+        switch d.mFormatID {
+        case kAudioFormatLinearPCM:
+            return d.mFormatFlags & kAudioFormatFlagIsFloat != 0 ? 0 : Int(d.mBitsPerChannel)
+        case kAudioFormatAppleLossless, kAudioFormatFLAC:
+            return [1: 16, 2: 20, 3: 24, 4: 32][d.mFormatFlags] ?? 0       // 这两种把原来的位数记在标志里
+        default:
+            return 0
+        }
+    }
+
     /// 整首解成 PCM 写到 file。帧数对不上、SHA 对不上都算失败，不留半截文件
     private static func decode(_ s: Source, to file: URL) throws {
         let tmp = file.appendingPathExtension("part")
@@ -102,8 +163,9 @@ final class PhonePCM {
 
         let probe = try AVAudioFile(forReading: s.url)
         let rate = probe.fileFormat.sampleRate
-        let bits = s.bits ?? (probe.fileFormat.settings[AVLinearPCMBitDepthKey] as? Int) ?? 16
-        if rate == 44100 && bits <= 16 {
+        let fileBits = integerBits(probe)
+        let bits = fileBits > 0 ? fileBits : (s.bits ?? 0)
+        if rate == 44100 && bits == 16 {
             // 原样：系统直接给 16 位整数，一位都不改
             let f = try AVAudioFile(forReading: s.url, commonFormat: .pcmFormatInt16, interleaved: true)
             let ch = Int(f.processingFormat.channelCount)
@@ -125,35 +187,53 @@ final class PhonePCM {
                 }
             }
         } else {
-            // 别的采样率、位数：系统的转换器，最高质量，降到 16 位时加抖动
+            // 别的位数、采样率（还有有损压缩的）：系统只把文件读成浮点数（真手机上核对过，读出来的数是对的），
+            // 换采样率、抖动、取整、限幅全用我们自己的转换，和电脑版写卡的算法一样、结果逐个采样相同。
+            // 2026-12-27：原来交给系统的转换器出 16 位，在真手机上它把浮点数原样塞进了 16 位的缓冲区，
+            // 24 位的歌整首成了满音量的噪音（Mac 上、模拟器里同样的代码是对的）。
+            // 转完还要和原来的声音对一遍（响度、波形的轮廓），对不上就不放
+            #if canImport(MiaowDirect)
             let inFmt = probe.processingFormat
-            guard let outFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44100, channels: 2, interleaved: true),
-                  let conv = AVAudioConverter(from: inFmt, to: outFmt),
-                  let inBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: 32768),
-                  let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: 32768) else { throw PhonePCMError.unreadable }
-            conv.sampleRateConverterQuality = AVAudioQuality.max.rawValue
-            conv.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Mastering
-            conv.dither = true
-            if inFmt.channelCount == 1 { conv.channelMap = [0, 0] } else if inFmt.channelCount > 2 { conv.channelMap = [0, 1] }
-            var ended = false
-            while true {
-                var failure: NSError?
-                let status = conv.convert(to: outBuf, error: &failure) { _, state in
-                    if !ended, probe.framePosition < probe.length, (try? probe.read(into: inBuf)) != nil, inBuf.frameLength > 0 {
-                        state.pointee = .haveData
-                        return inBuf
-                    }
-                    ended = true
-                    state.pointee = .endOfStream
-                    return nil
+            let ch = Int(inFmt.channelCount)
+            guard inFmt.commonFormat == .pcmFormatFloat32, !inFmt.isInterleaved, ch >= 1,
+                  rate >= 8000, rate <= 768_000, rate == rate.rounded(),
+                  let inBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: 32768) else { throw PhonePCMError.unreadable }
+            let conv = Convert441(rate: Int(rate), sixteen: bits == 16)
+            var before = Outline(rate: rate), after = Outline(rate: 44100)
+            func take(_ pcm: [Int16]) throws {
+                let n = min(pcm.count / 2, s.frames - written)
+                if n <= 0 { return }
+                try pcm.withUnsafeBufferPointer { p in
+                    after.add(interleaved: p.baseAddress!, n)
+                    try put(Data(buffer: UnsafeBufferPointer(rebasing: p[0..<(n * 2)])))
                 }
-                if status == .error { throw failure ?? PhonePCMError.unreadable }
-                let n = Int(outBuf.frameLength)
-                if n > 0, let p = outBuf.int16ChannelData?[0] { try put(Data(bytes: p, count: n * 4)) }
-                if status == .endOfStream || (n == 0 && ended) { break }
             }
-            // 转换器出来的长度可能差几帧：补静音到说好的长度（多出来的上面已经截掉）
-            if written < s.frames, s.frames - written < 4410 { try put(Data(count: (s.frames - written) * 4)) }
+            let length = Int(probe.length)
+            var pos = 0
+            while pos < length {
+                do { try probe.read(into: inBuf) } catch {
+                    // 有的文件结尾坏了一点点，系统读到那里报错：缺的不到十分之一秒就当它到头了（后面补静音），缺得多的照样算读不出来
+                    guard Double(length - pos) <= rate / 10 else { throw error }
+                    DirectLog.add("the end of the file cannot be read (\(length - pos) frames): filled with silence")
+                    break
+                }
+                let n = Int(inBuf.frameLength)
+                guard n > 0, let p = inBuf.floatChannelData else { break }
+                let l = p[0], r = p[ch == 1 ? 0 : 1]            // 单声道两边放一样的；多声道只取前两个
+                before.add(l, r, n)
+                try take(conv.feed(left: l, right: r, count: n))
+                pos += n
+            }
+            try take(conv.finish())
+            let m = Outline.compare(before, after)
+            DirectLog.add(String(format: "%@ %.0f Hz / %d bit to 44100 / 16: level %+.2f dB, match %.3f / %.3f",
+                                 m.ok ? "converted" : "! conversion went wrong:", rate, bits, m.level, m.left, m.right))
+            guard m.ok else { throw PhonePCMError.garbled }
+            // 记下的长度可能和转出来的差一点（旧版本记的、结尾读不出来的）：不到十分之一秒的补静音
+            if written < s.frames, s.frames - written <= 4410 { try put(Data(count: (s.frames - written) * 4)) }
+            #else
+            throw PhonePCMError.unreadable
+            #endif
         }
         guard written == s.frames else { throw PhonePCMError.length }
         if let want = s.sha {
@@ -168,13 +248,92 @@ final class PhonePCM {
 }
 
 enum PhonePCMError: LocalizedError {
-    case unreadable, length, changed
+    case unreadable, length, changed, garbled
 
     var errorDescription: String? {
         switch self {
         case .unreadable: return L("手机读不了这个文件")
         case .length: return L("这首歌的长度和记下的不一样，请重新扫描文件夹或重新下载")
         case .changed: return L("这首歌解出来和电脑上的不一样，请重新下载")
+        case .garbled: return L("这首歌转出来的声音和原来的对不上，没有放。请把直连记录发给我们")
         }
+    }
+}
+
+/// 一段声音的“轮廓”：每毫秒左右声道各一个平均值，加上总的能量。用来对两段声音是不是同一段（转换之前和之后）
+struct Outline {
+    private let rate: Double
+    private var l: [Float] = [], r: [Float] = []
+    private var sumL = 0.0, sumR = 0.0, n = 0
+    private var edge = 0                    // 这一毫秒到第几帧为止
+    private var frames = 0
+    private var energy = 0.0
+
+    init(rate: Double) {
+        self.rate = rate
+        edge = Int(rate / 1000)
+    }
+
+    mutating func add(_ a: UnsafePointer<Float>, _ b: UnsafePointer<Float>, _ count: Int) {
+        for i in 0..<count {
+            let x = Double(a[i]), y = Double(b[i])
+            sumL += x; sumR += y; n += 1
+            energy += x * x + y * y
+            frames += 1
+            if frames >= edge {
+                l.append(Float(sumL / Double(n))); r.append(Float(sumR / Double(n)))
+                sumL = 0; sumR = 0; n = 0
+                edge = Int(Double(l.count + 1) * rate / 1000)
+            }
+        }
+    }
+
+    /// 左右交替的 16 位
+    mutating func add(interleaved p: UnsafePointer<Int16>, _ count: Int) {
+        var l = [Float](repeating: 0, count: count), r = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            l[i] = Float(p[2 * i]) / 32768
+            r[i] = Float(p[2 * i + 1]) / 32768
+        }
+        l.withUnsafeBufferPointer { a in r.withUnsafeBufferPointer { b in add(a.baseAddress!, b.baseAddress!, count) } }
+    }
+
+    /// 平均每个采样的能量
+    private var power: Double { frames > 0 ? energy / Double(2 * frames) : 0 }
+
+    /// 两条线有多像：r 是相关系数（−1 到 1），gain 是 b 的起伏有 a 的多少倍；b 相对 a 错开 lag 毫秒
+    private static func alike(_ a: [Float], _ b: [Float], lag: Int) -> (r: Double, gain: Double) {
+        let lo = max(0, -lag), hi = min(a.count, b.count - lag)
+        guard hi - lo > 20 else { return (0, 0) }
+        var sa = 0.0, sb = 0.0
+        for i in lo..<hi { sa += Double(a[i]); sb += Double(b[i + lag]) }
+        let ma = sa / Double(hi - lo), mb = sb / Double(hi - lo)
+        var ab = 0.0, aa = 0.0, bb = 0.0
+        for i in lo..<hi {
+            let x = Double(a[i]) - ma, y = Double(b[i + lag]) - mb
+            ab += x * y; aa += x * x; bb += y * y
+        }
+        return aa > 0 && bb > 0 ? (ab / (aa * bb).squareRoot(), ab / aa) : (0, 0)
+    }
+
+    /// a 是原来的声音，b 是转出来的。level：b 比 a 响多少 dB；left / right：两个声道的波形有多像。
+    /// 不算数（ok = false）的情况：转出来的比原来响；波形对不上；波形对得上但大小差了两成以上。
+    /// 只是变轻不拦：高解析录音里听不见的超声波多的，去掉以后会轻不少，而放出来轻了也伤不到东西
+    static func compare(_ a: Outline, _ b: Outline) -> (ok: Bool, level: Double, left: Double, right: Double) {
+        let quiet = 1e-9                                    // −90 dB 以下当它是静音
+        if a.power < quiet { return (b.power < quiet * 10, 0, 1, 1) }
+        let level = 10 * log10(max(b.power, 1e-12) / a.power)
+        func best(_ x: [Float], _ y: [Float]) -> Double {
+            if x.count < 60 { return 1 }                    // 不到 60 毫秒的一小段：没法比波形，只看响度
+            // 这个声道基本没有慢的起伏（每毫秒的平均值几乎不动，或者比起整段声音微不足道，比如一段纯高音）：
+            // 那点起伏里多半是每毫秒切法不同带来的零头，没法比波形，只看响度
+            let mean = x.reduce(0.0) { $0 + Double($1) } / Double(max(1, x.count))
+            let spread = x.reduce(0.0) { $0 + (Double($1) - mean) * (Double($1) - mean) } / Double(max(1, x.count))
+            if spread < max(1e-10, 0.01 * a.power) { return 1 }
+            let m = (-2...2).map { alike(x, y, lag: $0) }.max { $0.r < $1.r } ?? (0, 0)
+            return m.gain > 0.8 && m.gain < 1.25 ? m.r : 0
+        }
+        let left = best(a.l, b.l), right = best(a.r, b.r)
+        return (level < 1.5 && left > 0.9 && right > 0.9, level, left, right)
     }
 }

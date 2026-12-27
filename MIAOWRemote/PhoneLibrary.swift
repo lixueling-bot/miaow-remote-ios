@@ -3,9 +3,13 @@
 //   文件夹：在手机上自己添加的文件夹。只是引用：不拷贝，也绝不删里面的文件
 // 电脑是曲库的家，手机只带一部分出门；没有自动同步，“从手机移除”只删手机上这一份。
 import AVFoundation
+import CryptoKit
 import Foundation
 import ImageIO
 import UIKit
+#if canImport(MiaowDirect)
+import MiaowDirect
+#endif
 
 struct PhoneTrack: Codable, Hashable {
     var id: Int64
@@ -685,26 +689,46 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     }
 
     #if DEBUG
-    /// 调试版用线装在手机上时（-debugFolders 1）：打开就把每个文件夹重扫一遍，再每种格式各解一首歌，结果打印出来，Mac 上看得到
+    /// 调试版用线装在手机上时（-debugFolders 1）：打开就把每个文件夹重扫一遍，再每种格式各解一首歌，结果打印出来，Mac 上看得到。
+    /// -debugDecode N：每种格式解 N 首（默认 1）
     func debugFolders() async {
+        #if canImport(MiaowDirect)
+        // 这台手机上，我们自己的转换算出来的是不是和电脑版一样（内置的测试信号）
+        let differs = await Task.detached { Convert441.check() }.value
+        print("FOLDERDECODE conversion check on this device: " + (differs.isEmpty ? "ALL THE SAME as the computer" : "DIFFERENT: " + differs.joined(separator: "; ")))
+        #endif
         await rescan()
+        // 每种“格式 + 采样率 + 位数”各解几首（从短的挑起），解出来的和原文件对一遍：读头上几帧看不出整首成了噪音（2026-12-27）。
+        // 还打印整首解出来的 SHA-256 和文件的位置：Mac 上拿同一个文件用电脑的算法转一遍，两边应当一样
+        let each = max(1, UserDefaults.standard.integer(forKey: "debugDecode"))
+        var tried: [String: Int] = [:]
+        var all: [(PhoneFolder, PhoneAlbum, PhoneTrack)] = []
         for f in folders {
             let list = albums.filter { $0.folder == f.id }
             if list.isEmpty { print("FOLDERDECODE \(f.id) \(f.name): no albums") }
-            var tried: Set<String> = []
-            for a in list {
-                for t in a.tracks {
-                    let kind = t.format ?? "?"
-                    guard tried.insert(kind).inserted else { continue }
-                    let started = Date()
-                    do {
-                        let d = try pcm(key: PhoneLibrary.pcmKey(t), from: 0, count: 16)
-                        let took = String(format: "%.1f", Date().timeIntervalSince(started))
-                        print("FOLDERDECODE \(f.id) \(f.name): \(kind) \(t.sampleRate ?? 0) Hz \(t.bits ?? 0) bit, \(t.frames) frames: ok (\(d.count) bytes back, \(took) s)")
-                    } catch {
-                        print("FOLDERDECODE \(f.id) \(f.name): \(kind): FAILED \(AudioTags.text(error))")
-                    }
+            for a in list { for t in a.tracks { all.append((f, a, t)) } }
+        }
+        for (f, a, t) in all.sorted(by: { $0.2.frames < $1.2.frames }) {
+            let kind = "\(t.format ?? "?") \(t.sampleRate ?? 0) Hz \(t.bits ?? 0) bit"
+            guard t.frames > 441000, tried[kind, default: 0] < each, let u = fileURL(a, t) else { continue }
+            tried[kind, default: 0] += 1
+            let started = Date()
+            let place = f.name + "/" + t.file
+            do {
+                _ = try pcm(key: PhoneLibrary.pcmKey(t), from: 0, count: 16)
+                let took = String(format: "%.1f", Date().timeIntervalSince(started))
+                let m = PhonePCM.audit(u, frames: t.frames) { from, count in try self.pcm(key: PhoneLibrary.pcmKey(t), from: from, count: count) }
+                var hash = SHA256()
+                var at = 0
+                while at < t.frames {
+                    let n = min(65536, t.frames - at)
+                    hash.update(data: Data(try pcm(key: PhoneLibrary.pcmKey(t), from: at, count: n)))
+                    at += n
                 }
+                let sha = hash.finalize().map { String(format: "%02x", $0) }.joined()
+                print("FOLDERDECODE \(f.id) \(kind), \(t.frames) frames, decoded in \(took) s: \(m) | sha256 \(sha) | \(place)")
+            } catch {
+                print("FOLDERDECODE \(f.id) \(kind): FAILED \(AudioTags.text(error)) | \(place)")
             }
         }
         print("FOLDERDEBUG done")
@@ -818,7 +842,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 if report.examples.count < 5 { report.examples.append("\(u.lastPathComponent): \(AudioTags.why(u))") }
                 continue
             }
-            let frames = m.sampleRate == 44100 ? Int(m.samples) : Int((Double(m.samples) * 44100 / Double(m.sampleRate)).rounded())
+            // 恰好半帧时取偶数：和电脑版算的帧数一样
+            let frames = m.sampleRate == 44100 ? Int(m.samples) : Int((Double(m.samples) * 44100 / Double(m.sampleRate)).rounded(.toNearestOrEven))
             guard frames > 0 else {
                 report.unreadable += 1
                 report.failed[u.pathExtension.lowercased(), default: 0] += 1

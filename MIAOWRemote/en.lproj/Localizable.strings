@@ -246,6 +246,7 @@
 "手机读不了这个文件" = "This device can't read the file";
 "这首歌的长度和记下的不一样，请重新扫描文件夹或重新下载" = "This track's length differs from what was recorded. Rescan the folder or download it again.";
 "这首歌解出来和电脑上的不一样，请重新下载" = "This track does not decode to the same audio as on the computer. Please download it again.";
+"这首歌转出来的声音和原来的对不上，没有放。请把直连记录发给我们" = "The converted audio of this track does not match the original, so it was not played. Please send us the direct mode record.";
 "这种转盘手机还不能直接驱动" = "This device can't drive this kind of transport yet";
 "转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件" = "The transport's firmware doesn't match its board, so it can't play. Install the matching firmware on the transport";
 "这首歌手机读不出来" = "This device can't read this track";
