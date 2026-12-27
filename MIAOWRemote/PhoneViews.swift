@@ -22,6 +22,7 @@ struct PhoneSongsView: View {
     @State private var picking = false
     @State private var plugged = PhoneMode.plugged
     @State private var showTest = false
+    @State private var logCopied = false
 
     private var downloaded: [PhoneAlbum] {
         lib.albums.filter { $0.kind == .downloaded }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -64,10 +65,14 @@ struct PhoneSongsView: View {
                 Button("用手机直接放") { store.startPhone() }
             }
             Button("连接测试") { PhoneMode.pauseForTest(); showTest = true }
+            Button {
+                UIPasteboard.general.string = appAndDeviceLine() + "\n" + DirectLog.text()
+                logCopied = true
+            } label: { Text(verbatim: logCopied ? L("已拷贝") : L("拷贝直连记录")) }
         } header: {
             Text("手机直连")
         } footer: {
-            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。")
+            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。")
         }
     }
 

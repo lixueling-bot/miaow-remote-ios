@@ -38,6 +38,7 @@ final class Store: ObservableObject {
     private var unplugged = 0               // 连着几秒没见到转盘了
     private var stayRemote = false          // 线插着，但自己点了回电脑
     private var cameByCable = false         // 这次手机直连是插线时自动切过来的（不是自己点的）
+    private var cableSeen = false           // 上一秒转盘是不是接着（只为了记一笔）
     var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
     private var poll: Task<Void, Never>?
@@ -175,6 +176,10 @@ final class Store: ObservableObject {
     private func followCable() {
         guard PhoneMode.available, followsCable, !switching, !isDemo else { return }
         let plugged = PhoneMode.plugged
+        if plugged != cableSeen {
+            cableSeen = plugged
+            DirectLog.add(plugged ? "cable: the transport's network is there" : "cable: the transport's network is gone")
+        }
         if !plugged { stayRemote = false }
         if isPhone {
             if plugged {
@@ -182,6 +187,7 @@ final class Store: ObservableObject {
                 unplugged = 0
                 // 自动切过来才发现这块转盘手机驱动不了：别把人晾在一个放不了歌的页面上，回电脑那边去
                 if cameByCable, computer != nil, PhoneMode.refused {
+                    DirectLog.add("the transport cannot be driven, back to the computer")
                     say(L("这块转盘手机还驱动不了，已回到电脑"))
                     leavePhone()
                 }

@@ -122,7 +122,9 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         let t = PhonePlayer.testAddress
         let e = DirectEngine(config: .usb(host: t?.0, port: t?.1), provider: self)
         e.onState = { [weak self] s in self?.got(s) }
+        e.onLog = { DirectLog.add($0) }
         engine = e
+        DirectLog.add("phone mode on: " + appAndDeviceLine())
         e.start()
     }
 
@@ -131,6 +133,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         defer { lock.unlock() }
         engine?.stop()
         engine?.shutdown()
+        if engine != nil { DirectLog.add(suspended ? "phone mode paused for the connection test" : "phone mode off") }
         engine = nil
         st = DirectState()
         items = []
@@ -161,6 +164,12 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         lock.lock()
         defer { lock.unlock() }
         let before = st.phase
+        if s.phase != st.phase || s.error != st.error || s.index != st.index {
+            DirectLog.add("state \(s.phase.rawValue) index=\(s.index) error=\(s.error ?? "-")")
+        }
+        if s.info != st.info, !s.info.isEmpty {
+            DirectLog.add("transport: " + s.info.keys.sorted().filter { $0 != "uid" }.map { "\($0)=\(s.info[$0]!)" }.joined(separator: " "))
+        }
         st = s
         stAt = Date()
         if s.phase == .playing || s.phase == .paused || s.phase == .preparing, s.index >= 0 { pos = min(base + s.index, max(0, items.count - 1)) }
@@ -319,7 +328,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         if st.phase == .disconnected { return L("转盘没有接上。用 USB-C 线把转盘接到这台手机上。") }
         switch st.error {
         case nil: return ""
-        case "board": return L("这种转盘手机还不能直接驱动")
+        case "board": return st.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
         case "read": return L("这首歌手机读不出来")
         case "noarm": return L("转盘的播放部分没有反应。请看看转盘的电源")
         case let e?: return L("转盘出错：\(e)")

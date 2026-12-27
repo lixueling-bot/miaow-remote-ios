@@ -122,7 +122,7 @@ struct DirectTestView: View {
         guard let r else { return out }
         let why = r.failure ?? ""
         guard let net = r.interface else {
-            out[0] = Line(mark: .bad, text: L("没有找到。用 USB-C 线把转盘接到这台手机上，手机要解锁。"))
+            out[0] = Line(mark: .bad, text: L("没有找到。用 USB-C 线把转盘接到这台手机上，手机要解锁。线和转盘都没问题的话，多半是转盘的固件还不支持直接接手机。"))
             return out
         }
         out[0] = Line(mark: .ok, text: net.name + " · " + net.address)
@@ -140,7 +140,8 @@ struct DirectTestView: View {
         if let b = r.board {
             out[3] = Line(mark: .ok, text: L("\(b.hardware)，可以直接驱动"))
         } else if r.safeMode {
-            out[3] = Line(mark: .note, text: L("这块板子不是转盘：固件在安全模式，只能测试连接"))
+            let made = r.ping["for"] ?? "?", found = r.hardware ?? "?"
+            out[3] = Line(mark: .note, text: L("固件和板子对不上：固件是给 \(made) 的，这块板子是 \(found)。固件停在安全模式，不碰卡，只能测试连接。请给转盘换上 \(found) 的固件。"))
         } else if let no = r.refusal {
             out[3] = Line(mark: .bad, text: L("不能驱动：\(no)"))
         }
@@ -172,6 +173,7 @@ struct DirectTestView: View {
         report = nil
         Task.detached(priority: .userInitiated) {
             let r = DirectProbe.run()
+            DirectLog.add("connection test\n" + r.record)
             await MainActor.run {
                 report = r
                 running = false
