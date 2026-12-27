@@ -181,6 +181,22 @@ final class PhoneLibrary: ObservableObject {
         kind == .downloaded ? root.appendingPathComponent("dl/\(id)/cover.jpg") : root.appendingPathComponent("covers/\(id).jpg")
     }
 
+    // ---------- 声音 ----------
+
+    /// 一首歌的声音在缓存里叫什么：曲目号加指纹，文件换过（指纹变了）就重新解
+    static func pcmKey(_ t: PhoneTrack) -> String { "\(t.id)|\(t.key)" }
+
+    /// 这首歌从第 frame 帧起的 count 帧，44.1 kHz / 16 位 / 立体声（PhonePCM.swift）
+    func pcm(key: String, from frame: Int, count: Int) throws -> [UInt8] {
+        try PhonePCM.shared.read(key: key, source: {
+            guard let id = Int64(key.prefix { $0 != "|" }), let a = self.album(id / 1000), a.tracks.indices.contains(Int(id % 1000)) else { throw PhonePCMError.unreadable }
+            let t = a.tracks[Int(id % 1000)]
+            guard let u = self.fileURL(a, t) else { throw PhonePCMError.unreadable }
+            // 下载的那份是电脑转好的 44.1 kHz / 16 位，track 里记的格式是原文件的
+            return PhonePCM.Source(url: u, frames: t.frames, sha: a.kind == .downloaded ? t.sha : nil, bits: a.kind == .downloaded ? 16 : t.bits)
+        }, from: frame, count: count)
+    }
+
     /// 下载的歌一共占了多少
     var bytesDownloaded: Int64 { albums.filter { $0.kind == .downloaded }.reduce(0) { $0 + $1.bytes } }
 
@@ -474,17 +490,7 @@ final class PhoneLibrary: ObservableObject {
         guard let base = open(folder: f.id) else { return }
         await MainActor.run { scanning = f.name }
         defer { Task { @MainActor in self.scanning = nil } }
-        let found = await Task.detached(priority: .utility) { () -> [String: [URL]] in
-            var byDir: [String: [URL]] = [:]
-            guard let e = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return byDir }
-            let root = base.standardizedFileURL.path
-            for case let u as URL in e where PhoneLibrary.audioTypes.contains(u.pathExtension.lowercased()) {
-                let dir = u.deletingLastPathComponent().standardizedFileURL.path
-                let rel = dir.hasPrefix(root) ? String(dir.dropFirst(root.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")) : dir
-                byDir[rel, default: []].append(u)
-            }
-            return byDir
-        }.value
+        let found = await Task.detached(priority: .utility) { PhoneLibrary.audioFiles(under: base) }.value
         let before = albums.filter { $0.folder == f.id }
         var now: [PhoneAlbum] = []
         for (rel, files) in found.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
@@ -498,6 +504,20 @@ final class PhoneLibrary: ObservableObject {
             i.albums.removeAll { $0.folder == f.id }
             i.albums.append(contentsOf: now)
         }
+    }
+
+    /// base 底下的歌，按所在的目录（相对 base 的路径）分开
+    private static func audioFiles(under base: URL) -> [String: [URL]] {
+        var byDir: [String: [URL]] = [:]
+        guard let e = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return byDir }
+        let root = base.standardizedFileURL.path
+        while let u = e.nextObject() as? URL {
+            guard audioTypes.contains(u.pathExtension.lowercased()) else { continue }
+            let dir = u.deletingLastPathComponent().standardizedFileURL.path
+            let rel = dir.hasPrefix(root) ? String(dir.dropFirst(root.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")) : dir
+            byDir[rel, default: []].append(u)
+        }
+        return byDir
     }
 
     private func readAlbum(id: Int64, folder: PhoneFolder, base: URL, rel: String, files: [URL], old: PhoneAlbum?) async -> PhoneAlbum? {

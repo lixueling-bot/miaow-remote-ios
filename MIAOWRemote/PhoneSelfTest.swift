@@ -1,0 +1,216 @@
+// 调试版里的自检（正式包里没有）：照着人会做的顺序把“手机里的歌”和手机直连走一遍，结果写进 Documents/selftest.log。
+// 在模拟器上跑：-phoneSelfTest http://电脑播放器 -shotDirect 假转盘的地址:端口 -selfTestFolder 一个放着歌的文件夹
+// 日志是给开发看的，所以写英文，不进界面，也不翻译。
+#if DEBUG
+import Foundation
+import UIKit
+
+@MainActor
+enum PhoneSelfTest {
+    private static var failures: [String] = []
+    private static var logURL: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("selftest.log") }
+    private static let t0 = Date()
+    /// 主界面听这个通知，走到某一页（MainView.show）
+    static let show = Notification.Name("PhoneSelfTest.show")
+
+    static func runIfAsked(_ store: Store) {
+        guard let desktop = UserDefaults.standard.string(forKey: "phoneSelfTest") else { return }
+        try? FileManager.default.removeItem(at: logURL)
+        store.followsCable = false
+        Task {
+            await run(store, desktop: desktop)
+            log(failures.isEmpty ? "RESULT PASS" : "RESULT FAIL \(failures.count): " + failures.joined(separator: " | "))
+        }
+    }
+
+    private static func log(_ s: String) {
+        let line = String(format: "%7.2f ", Date().timeIntervalSince(t0)) + s + "\n"
+        if let h = try? FileHandle(forWritingTo: logURL) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else {
+            try? Data(line.utf8).write(to: logURL)
+        }
+        print("SELFTEST " + line, terminator: "")
+    }
+
+    private static func check(_ ok: Bool, _ what: String) {
+        log((ok ? "ok    " : "FAIL  ") + what)
+        if !ok { failures.append(what) }
+    }
+
+    private static func wait(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if cond() { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return cond()
+    }
+
+    private static func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+
+    /// 走到某一页，等它画好，记一行 SHOT（外面的脚本看到这行就截图），再留够截图的时间
+    private static func shot(_ name: String, page: String) async {
+        NotificationCenter.default.post(name: show, object: page)
+        await sleep(1.5)
+        log("SHOT " + name)
+        await sleep(3)
+    }
+    private static func f1(_ x: Double) -> String { String(format: "%.1f", x) }
+
+    /// 每首歌读头上几帧：第一次读会把整首解出来，下载的还要和电脑给的 SHA 对上
+    private static func decode(_ a: PhoneAlbum) async -> String? {
+        await Task.detached { () -> String? in
+            for t in a.tracks {
+                do { _ = try PhoneLibrary.shared.pcm(key: PhoneLibrary.pcmKey(t), from: 0, count: 16) }
+                catch { return "\(t.title): \(error.localizedDescription)" }
+            }
+            return nil
+        }.value
+    }
+
+    private static func run(_ store: Store, desktop: String) async {
+        let lib = PhoneLibrary.shared
+        log("start, desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+
+        // ---- 1. 连电脑，下载一张 ----
+        do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
+        guard let api = store.api, let libId = store.info?.lib else { check(false, "the desktop reports a library id"); return }
+        check(store.info?.offline == 1, "desktop offers downloads (offline=1)")
+        await store.reloadAlbums()
+        guard let remote = store.albums.first else { check(false, "the desktop has an album"); return }
+        log("downloading album \(remote.id) \(remote.name)")
+        let started = Date()
+        await lib.download(remote: remote.id, lib: libId, title: remote.name, api: api)
+        await sleep(0.3)
+        let job = lib.jobs[PhoneLibrary.jobKey(lib: libId, remote: remote.id)]
+        check(job == nil, "download finished without an error" + (job?.error.map { ": " + $0 } ?? ""))
+        guard let down = lib.downloaded(lib: libId, remote: remote.id) else { check(false, "the album is in the phone library"); return }
+        log("downloaded in \(f1(Date().timeIntervalSince(started))) s: \(down.tracks.count) tracks, \(down.bytes) bytes, cover \(down.hasCover ? "yes" : "no")")
+        for t in down.tracks { log("  track \(t.id) \(t.title) frames \(t.frames) sha \(t.sha ?? "-") file \(t.file)") }
+        check(down.tracks.count == (remote.tracks ?? -1), "all \(remote.tracks ?? -1) tracks downloaded")
+        check(down.hasCover, "cover downloaded")
+        check(lib.inPhone(remote.id), "the album wall marks it as on the phone")
+        let bad = await decode(down)
+        check(bad == nil, "every downloaded track decodes to the audio the desktop prepared (frame count and SHA)" + (bad.map { ": " + $0 } ?? ""))
+
+        // ---- 2. 手机上的文件夹，存到电脑 ----
+        var folderAlbum: PhoneAlbum?
+        if let path = UserDefaults.standard.string(forKey: "selfTestFolder") {
+            await lib.addFolder(path: path)
+            let found = lib.albums.filter { $0.kind == .folder }
+            check(!found.isEmpty, "the folder gives at least one album")
+            for a in found {
+                log("  folder album \(a.id) \(a.title) / \(a.artist), cover \(a.hasCover ? "yes" : "no")")
+                for t in a.tracks { log("    track \(t.id) \(t.title) frames \(t.frames) \(t.format ?? "?") \(t.sampleRate ?? 0) Hz \(t.bits ?? 0) bit") }
+            }
+            folderAlbum = found.first
+            if let a = folderAlbum {
+                let bad = await decode(a)
+                check(bad == nil, "every folder track decodes" + (bad.map { ": " + $0 } ?? ""))
+                check(store.info?.import == 1, "desktop takes folders from the phone (import=1)")
+                await lib.send(album: a.id, api: api, lib: libId)
+                await sleep(0.3)
+                let j = lib.jobs[PhoneLibrary.sendKey(a.id)]
+                check(j == nil && lib.album(a.id)?.sentLib == libId, "the folder album was saved to the computer" + (j?.error.map { ": " + $0 } ?? ""))
+            }
+        }
+
+        await shot("1-computer-album", page: "album \(remote.id)")
+        await shot("2-computer-songs", page: "songs")
+        if folderAlbum != nil { await shot("3-computer-folder", page: "folder") }
+        await shot("4-computer-albums", page: "albums")
+
+        // ---- 3. 手机直连 ----
+        guard PhoneMode.available else { log("this build has no direct module: the playing part is skipped"); return }
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
+        check(await wait(15) { store.isPhone && store.state != nil && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+        await store.reloadAlbums()
+        check(store.albums.count == lib.albums.count, "album wall shows the phone's \(lib.albums.count) albums (\(store.albums.count))")
+        await shot("5-phone-albums", page: "albums")
+
+        // 整张专辑从头放
+        let ids = down.tracks.map { $0.id }
+        var asked = Date()
+        await store.playAlbum(down.id)
+        check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "album plays from its first track")
+        log("first sound \(f1(Date().timeIntervalSince(asked))) s after play")
+        await sleep(6)
+        let p1 = store.position(at: Date())
+        check(p1 > 4 && p1 < 9, "position advances (\(f1(p1)) s after 6 s)")
+        await shot("6-phone-album-playing", page: "album \(down.id)")
+        await shot("7-phone-now-playing", page: "now")
+        await shot("8-phone-songs", page: "songs")
+        await shot("9-phone-albums-playing", page: "albums")
+
+        // 下一首
+        if ids.count > 1 {
+            asked = Date()
+            await store.next()
+            check(await wait(120) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[1] }, "next goes to the second track")
+            log("next took \(f1(Date().timeIntervalSince(asked))) s")
+            await sleep(5)
+        }
+
+        // 暂停、继续
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "pause")
+        await sleep(2)
+        asked = Date()
+        await store.toggle()
+        check(await wait(120) { store.state?.playing == true && store.state?.preparing != true }, "resume")
+        log("resume took \(f1(Date().timeIntervalSince(asked))) s")
+        await sleep(4)
+
+        // 拖到第 10 秒
+        asked = Date()
+        await store.seek(10)
+        check(await wait(120) { store.state?.playing == true && store.state?.preparing != true && store.position(at: Date()) >= 10 }, "seek to 10 s")
+        log("seek took \(f1(Date().timeIntervalSince(asked))) s, position \(f1(store.position(at: Date())))")
+        await sleep(4)
+
+        // 点最后一首，一直放到完
+        if let last = down.tracks.last {
+            asked = Date()
+            await store.playTrack(last.id)
+            check(await wait(120) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == last.id }, "picking the last track plays it")
+            log("pick took \(f1(Date().timeIntervalSince(asked))) s")
+            check(await wait(last.seconds + 60) { store.state?.state == "stopped" && store.state?.preparing != true }, "the queue ends after the last track")
+        }
+
+        // 文件夹里的一首，只播这一首
+        if let a = folderAlbum, let t = a.tracks.first {
+            asked = Date()
+            await store.playTrack(t.id, single: true)
+            check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == t.id }, "a folder track plays")
+            log("folder track took \(f1(Date().timeIntervalSince(asked))) s")
+            await sleep(6)
+            await store.stopPlay()
+            check(await wait(5) { store.state?.state == "stopped" }, "stop")
+        }
+
+        // 最近播放、卡带库页用的接口
+        if let papi = store.api {
+            let h: [HistoryItem]? = try? await papi.get("/v1/history", ["n": "50"])
+            check((h?.count ?? 0) >= 3, "history has \(h?.count ?? 0) plays")
+            let c: CardsPage? = try? await papi.get("/v1/cards")
+            check(c?.connected == true && (c?.slots.count ?? 0) > 0, "cards page: connected, \(c?.slots.count ?? 0) slots, firmware \(c?.firmware ?? "-")")
+            let q: QueuePage? = try? await papi.get("/v1/queue")
+            check(q != nil, "queue page answers")
+        }
+        await shot("10-phone-more", page: "more")
+
+        // ---- 4. 回到电脑；线在谁手上谁放 ----
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "leaving phone mode returns to the computer")
+        store.followsCable = true
+        await sleep(3.5)
+        check(!store.isPhone, "left by hand with the cable in: stays on the computer")
+        // 从手机移除
+        lib.remove(album: down.id)
+        check(!lib.inPhone(remote.id) && lib.album(down.id) == nil, "remove from the phone")
+        store.followsCable = false
+    }
+}
+#endif

@@ -209,7 +209,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
 
     private func entries(_ a: PhoneAlbum) -> [Entry] {
         a.tracks.indices.map { k in
-            Entry(album: a.id, k: k, track: DirectTrack(key: "\(a.tracks[k].id)|\(a.tracks[k].key)", title: a.tracks[k].title, frames: a.tracks[k].frames))
+            Entry(album: a.id, k: k, track: DirectTrack(key: PhoneLibrary.pcmKey(a.tracks[k]), title: a.tracks[k].title, frames: a.tracks[k].frames))
         }
     }
 
@@ -222,15 +222,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
     // ---------- 引擎来要声音 ----------
 
     func read(track: DirectTrack, from frame: Int, count: Int) throws -> [UInt8] {
-        try PhonePCM.shared.read(key: track.key, source: { try self.source(track.key) }, from: frame, count: count)
-    }
-
-    private func source(_ key: String) throws -> PhonePCM.Source {
-        guard let id = Int64(key.prefix { $0 != "|" }), let a = lib.album(id / 1000), a.tracks.indices.contains(Int(id % 1000)) else { throw PhonePCMError.unreadable }
-        let t = a.tracks[Int(id % 1000)]
-        guard let u = lib.fileURL(a, t) else { throw PhonePCMError.unreadable }
-        // 下载的那份是电脑转好的 44.1 kHz / 16 位，track 里记的格式是原文件的
-        return PhonePCM.Source(url: u, frames: t.frames, sha: a.kind == .downloaded ? t.sha : nil, bits: a.kind == .downloaded ? 16 : t.bits)
+        try lib.pcm(key: track.key, from: frame, count: count)
     }
 
     // ---------- 入口 ----------

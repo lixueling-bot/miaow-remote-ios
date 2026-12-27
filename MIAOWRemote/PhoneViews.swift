@@ -94,7 +94,7 @@ struct PhoneSongsView: View {
     private var folders: some View {
         Section {
             ForEach(lib.folders) { f in
-                NavigationLink { PhoneFolderView(folder: f) } label: {
+                NavigationLink(value: PhoneFolderRoute(id: f.id)) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(f.name)
                         Text("\(lib.albums.filter { $0.folder == f.id }.count) 张专辑").font(.caption).foregroundStyle(.secondary)
@@ -124,10 +124,10 @@ struct PhoneFolderView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var lib = PhoneLibrary.shared
     @Environment(\.navPath) private var path
-    let folder: PhoneFolder
+    let folderId: Int64
 
     private var albums: [PhoneAlbum] {
-        lib.albums.filter { $0.folder == folder.id }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        lib.albums.filter { $0.folder == folderId }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     /// 连着的这台电脑收不收手机传来的文件夹
@@ -156,7 +156,7 @@ struct PhoneFolderView: View {
                 }
             }
         }
-        .navigationTitle(folder.name)
+        .navigationTitle(lib.folders.first { $0.id == folderId }?.name ?? "")
     }
 
     @ViewBuilder private func row(_ a: PhoneAlbum) -> some View {

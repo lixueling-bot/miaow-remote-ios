@@ -37,6 +37,7 @@ final class Store: ObservableObject {
     private var sawCable = false            // 这次手机直连期间见过转盘接着
     private var unplugged = 0               // 连着几秒没见到转盘了
     private var stayRemote = false          // 线插着，但自己点了回电脑
+    var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
     private var poll: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
@@ -170,7 +171,7 @@ final class Store: ObservableObject {
     }
 
     private func followCable() {
-        guard PhoneMode.available, !switching, !isDemo else { return }
+        guard PhoneMode.available, followsCable, !switching, !isDemo else { return }
         let plugged = PhoneMode.plugged
         if !plugged { stayRemote = false }
         if isPhone {

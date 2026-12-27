@@ -335,7 +335,7 @@ struct MoreView: View {
             NavigationLink { QueueView() } label: { Label("播放队列", systemImage: "list.number") }
             NavigationLink { HistoryView() } label: { Label("最近播放", systemImage: "clock") }
             if PhoneLibrary.enabled, !store.isDemo {
-                NavigationLink { PhoneSongsView() } label: { Label("手机里的歌", systemImage: "iphone") }
+                NavigationLink(value: PhoneSongsRoute()) { Label("手机里的歌", systemImage: "iphone") }
             }
         }
     }

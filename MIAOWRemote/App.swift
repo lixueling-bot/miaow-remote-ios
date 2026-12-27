@@ -34,6 +34,9 @@ enum ShotHooks {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { _ in }
         }
         if let q = d.string(forKey: "shotQR"), let u = URL(string: q) { store.open(url: u) }
+        #if DEBUG
+        PhoneSelfTest.runIfAsked(store)      // -phoneSelfTest http://电脑:端口（PhoneSelfTest.swift），只在调试版里
+        #endif
     }
 }
 
@@ -114,7 +117,35 @@ struct MainView: View {
                 .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $showNowPlaying) { NowPlayingView().environmentObject(store) }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: PhoneSelfTest.show)) { n in show(n.object as? String ?? "") }
+        #endif
     }
+
+    #if DEBUG
+    /// 自检截图用：让主界面走到某一页（"albums" / "album 12" / "songs" / "folder" / "more" / "now"）
+    private func show(_ what: String) {
+        let p = what.split(separator: " ")
+        showNowPlaying = false
+        switch p.first.map(String.init) ?? "" {
+        case "album":
+            tab = AppSection.albums.rawValue
+            var np = NavigationPath(); if p.count > 1, let id = Int64(p[1]) { np.append(AlbumRoute(id: id)) }
+            paths[tab] = np
+        case "songs", "folder":
+            tab = AppSection.more.rawValue
+            var np = NavigationPath(); np.append(PhoneSongsRoute())
+            if p[0] == "folder", let f = PhoneLibrary.shared.folders.first { np.append(PhoneFolderRoute(id: f.id)) }
+            paths[tab] = np
+        case "more":
+            tab = AppSection.more.rawValue; paths[tab] = NavigationPath()
+        case "now":
+            showNowPlaying = true
+        default:
+            tab = AppSection.albums.rawValue; paths[tab] = NavigationPath()
+        }
+    }
+    #endif
 
     @ViewBuilder private var tabs: some View {
         if #available(iOS 18.0, *) {
@@ -169,17 +200,21 @@ struct OldPlayerBar: ViewModifier {
 }
 
 extension View {
-    /// 每个标签页的导航栈都认这两种跳转：专辑页、艺人页。
-    /// 只能用这两种（NavigationLink(value:) 或往 navPath 里加），别再用 navigationDestination(isPresented:)：
-    /// 两种混着用时，后点开的专辑会被压到艺人页底下，看着像没点动
+    /// 每个标签页的导航栈都认这几种跳转：专辑页、艺人页，还有“手机里的歌”和它里面的文件夹（这两页会再点进专辑页）。
+    /// 会再往下点进专辑的页面只能用这种（NavigationLink(value:) 或往 navPath 里加），别用 navigationDestination(isPresented:)
+    /// 或带目的页的 NavigationLink：两种混着用时，后点开的专辑会被压到上一页底下，看着像没点动
     func routes() -> some View {
         navigationDestination(for: AlbumRoute.self) { AlbumDetailView(albumId: $0.id) }
             .navigationDestination(for: ArtistRoute.self) { ArtistDetailView(name: $0.name, fromList: $0.fromList) }
+            .navigationDestination(for: PhoneSongsRoute.self) { _ in PhoneSongsView() }
+            .navigationDestination(for: PhoneFolderRoute.self) { PhoneFolderView(folderId: $0.id) }
     }
 }
 
 struct AlbumRoute: Hashable { let id: Int64 }
 struct ArtistRoute: Hashable { let name: String; var fromList = false }
+struct PhoneSongsRoute: Hashable {}
+struct PhoneFolderRoute: Hashable { let id: Int64 }
 
 /// 当前标签页走到哪了。代码里要推进、退回页面时用
 private struct NavPathKey: EnvironmentKey { static let defaultValue: Binding<NavigationPath> = .constant(NavigationPath()) }
