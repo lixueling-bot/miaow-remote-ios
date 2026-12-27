@@ -489,6 +489,11 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                     }
                 case .none:
                     break
+                case let .later(why):
+                    // 认出来了，但这一次图片给不出来：这张下次再问，接着问别的
+                    DirectLog.add("cover not handed out this time: \(why)")
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
                 case let .failed(why):
                     DirectLog.add("cover lookup put off: \(why)")
                     return
