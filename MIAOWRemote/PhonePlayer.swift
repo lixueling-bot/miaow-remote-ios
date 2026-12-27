@@ -190,6 +190,11 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var aheadBad: [String: Date] = [:]      // 提前取的时候电脑说读不出来的：一分钟内不再提前去问，先取它后面的
     private var skipNote: String?           // 跳过了一首电脑读不出来的歌：这句话留到跳到的那首放完，或者人点了别的
     private var skipFor = ""                // 跳到的那首
+    /// 要放的歌得先取，这边先叫正在出声的那一边停下（fetchThenPlay）：记下是什么时候叫的。它那一下“停了”报回来之前，
+    /// 报来的都是上一串的旧状态，不算数；那一下“停了”本身也不是“这一串放完了”。
+    /// （歌要是几毫秒就取到、或者电脑马上说读不出来，下一串已经交出去了，那一下“停了”才到，以前会被当成放完）
+    private var stopAt: Date?
+    private var stopPending: Bool { stopAt.map { Date().timeIntervalSince($0) < 15 } ?? false }
 
     /// 截图自检用：-shotDirect 127.0.0.1:7373 连电脑上的假转盘
     private static var testAddress: (String, UInt16)? {
@@ -233,6 +238,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         localOnlyFlag = false
         lost = nil
         st = PhonePlayer.atRest
+        stopAt = nil
         DirectLog.add("phone mode on: " + appAndDeviceLine())
         e.start()
     }
@@ -333,6 +339,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             dropFetch()
             idle = true
             st = PhonePlayer.atRest
+            stopAt = nil
             stAt = Date()
             engine?.stop()                  // 引擎自己记着“想放的那首”，接回来会自己接着放：让它忘掉，接回来放不放由这边定
             if playing {
@@ -360,11 +367,14 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             DirectLog.add("state \(s.phase.rawValue) index=\(s.index) error=\(s.error ?? "-")" + (local ? " (phone's own output)" : ""))
         }
         let moved = s.index != st.index
+        // 这边刚叫停、那一下“停了”还没报回来：这之前报来的（连同那一下“停了”）都是上一串的
+        let old = stopPending
+        if s.phase == .idle || s.phase == .disconnected { stopAt = nil }
         st = s
         stAt = Date()
         // （正在等云上的歌时，引擎那边还在路上的旧状态不算数）
-        if fetching == nil, s.phase == .playing || s.phase == .paused || s.phase == .preparing, s.index >= 0 { pos = min(base + s.index, max(0, items.count - 1)) }
-        if fetching == nil, s.phase == .playing, let t = s.track, t.key != lastPlayed {
+        if fetching == nil, !old, s.phase == .playing || s.phase == .paused || s.phase == .preparing, s.index >= 0 { pos = min(base + s.index, max(0, items.count - 1)) }
+        if fetching == nil, !old, s.phase == .playing, let t = s.track, t.key != lastPlayed {
             lastPlayed = t.key
             if let e = items.first(where: { $0.track.key == t.key }) { remember(e) }
             if skipNote != nil {
@@ -374,8 +384,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             if let q = queuedAlbum, items.indices.contains(pos), items[pos].album == q { queuedAlbum = nil }
         }
         // 这一串放完了：按循环的设定再来，或者就停在这（正在等云上的歌时引擎也是停着的，那不算放完）
-        if before == .playing, s.phase == .idle, !idle, fetching == nil { ended() }
-        if moved, s.phase == .playing, fetching == nil { prefetch() }
+        if before == .playing, s.phase == .idle, !idle, fetching == nil, !old { ended() }
+        if moved, s.phase == .playing, fetching == nil, !old { prefetch() }
         // 放歌、写卡的时候屏幕别灭：手机一锁，App 就被系统停下，卡就写不下去了
         let busy = s.phase == .playing || s.phase == .preparing
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = busy }
@@ -409,6 +419,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         guard wantLocal != local else { return }
         local = wantLocal
         st = local ? PhonePlayer.atRest : cart
+        stopAt = nil
         stAt = Date()
         DirectLog.add(local ? "output: the phone's own" : "output: the transport")
     }
@@ -436,6 +447,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             old.stop()
             local = wantLocal
             st = local ? PhonePlayer.atRest : cart
+            stopAt = nil
             stAt = Date()
             DirectLog.add(local ? "output: the phone's own" : "output: the transport")
         }
@@ -553,7 +565,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let round = fetchRound
         let it = items[at]
         fetching = at
-        out?.stop()                         // 别让上一首接着响
+        // 别让上一首接着响。它正出着声（或正在准备）的话，会报回来一下“停了”：见 stopAt
+        if st.phase == .playing || st.phase == .preparing || st.phase == .paused { stopAt = Date() }
+        out?.stop()
         DirectLog.add("fetching from the cloud: \(it.track.title)")
         let album = it.album, k = it.k
         Task.detached(priority: .userInitiated) { [weak self] in
