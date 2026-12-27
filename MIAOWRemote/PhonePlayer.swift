@@ -378,7 +378,8 @@ final class PhonePlayer: LocalBackend, PCMProvider {
 
     private func artists() -> [[String: Any]] {
         Dictionary(grouping: lib.albums) { $0.artist }.map { name, l in
-            ["name": name, "albums": l.count, "tracks": l.reduce(0) { $0 + $1.tracks.count }, "cover_album": l[0].id] as [String: Any]
+            // 艺人的头像用他有封面的那张专辑
+            ["name": name, "albums": l.count, "tracks": l.reduce(0) { $0 + $1.tracks.count }, "cover_album": (l.first { $0.hasCover } ?? l[0]).id] as [String: Any]
         }.sorted { ($0["name"] as? String ?? "").localizedStandardCompare($1["name"] as? String ?? "") == .orderedAscending }
     }
 
@@ -410,6 +411,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
             case "added": l.sort { $0.added > $1.added }
             default: l.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             }
+            l = PhoneLibrary.coverLast(l)       // 不管按什么排，没封面的都在最后
             return json(["rev": lib.revision, "total": l.count, "offset": 0, "albums": l.map { brief($0) }] as [String: Any])
         case "/v1/album":
             guard let a = lib.album(id(q["id"])) else { return fail(404, L("没有这张专辑")) }
@@ -417,14 +419,14 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         case "/v1/search":
             let s = (q["q"] ?? "").trimmingCharacters(in: .whitespaces)
             let all = lib.albums
-            let al = all.filter { $0.title.localizedCaseInsensitiveContains(s) || $0.artist.localizedCaseInsensitiveContains(s) }
+            let al = PhoneLibrary.coverLast(all.filter { $0.title.localizedCaseInsensitiveContains(s) || $0.artist.localizedCaseInsensitiveContains(s) })
             let ar = artists().filter { ($0["name"] as? String ?? "").localizedCaseInsensitiveContains(s) }
             let tr = all.flatMap { a in a.tracks.indices.filter { a.tracks[$0].title.localizedCaseInsensitiveContains(s) }.map { track(a, $0) } }
             return json(["q": s, "artists": ar, "albums": al.map { brief($0) }, "tracks": Array(tr.prefix(50))] as [String: Any])
         case "/v1/artists":
             return json(["rev": lib.revision, "artists": artists()] as [String: Any])
         case "/v1/artist":
-            return json(["name": q["name"] ?? "", "albums": lib.albums.filter { $0.artist == q["name"] }.map { brief($0) }] as [String: Any])
+            return json(["name": q["name"] ?? "", "albums": PhoneLibrary.coverLast(lib.albums.filter { $0.artist == q["name"] }).map { brief($0) }] as [String: Any])
         case "/v1/cards":
             return json(cards())
         case "/v1/queue":

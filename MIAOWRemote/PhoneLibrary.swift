@@ -592,6 +592,12 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     private static let audioTypes: Set<String> = ["flac", "wav", "aif", "aiff", "m4a", "mp3", "aac", "caf", "alac"]
     private static let imageNames = ["cover", "folder", "front", "album"]
 
+    /// 和电脑上一样：有封面的在前、没封面的在后，两边各自保持原来的顺序。
+    /// 专辑墙、艺人页、搜索结果、“手机里的歌”里的列表，排完序都过这一道（2026-12-27：手机上没封面的也排到最后）
+    static func coverLast(_ l: [PhoneAlbum]) -> [PhoneAlbum] {
+        l.filter { $0.hasCover } + l.filter { !$0.hasCover }
+    }
+
     /// 扫一个文件夹：每个直接放着歌的目录算一张专辑。以前扫过的专辑留着原来的编号。
     /// 读出几张就存几张、显示几张：扫到一半 App 被切走、被关掉，读好的也都在，下次接着来
     private func scan(_ f: PhoneFolder) async {
@@ -875,14 +881,19 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         // 封面：目录里的图片文件优先，没有就用歌里带的
         var hasCover = old?.hasCover ?? false
         var coverRev = old?.coverRev ?? 0
-        if old == nil || fresh != nil {
+        // 还没有封面的专辑每次扫都再找一遍：后来才放进目录的图片、第一次扫时还在云上的图片，这样才补得上
+        if old == nil || fresh != nil || !hasCover {
             let dir = rel.isEmpty ? base : base.appendingPathComponent(rel)
             var data: Data?
             if let list = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 let images = list.filter { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
                 let best = images.first { PhoneLibrary.imageNames.contains($0.deletingPathExtension().lastPathComponent.lowercased()) } ?? images.first
-                // 图片还在云上的不去读（一读就要等它下载）
-                data = best.flatMap { PhoneLibrary.notDownloaded($0, cloud: true) ? nil : try? Data(contentsOf: $0) }
+                // 图片还在云上的不去读（一读就要等它下载）：只请系统把它下载下来，下次扫描就有了
+                if let b = best, PhoneLibrary.notDownloaded(b, cloud: true) {
+                    try? FileManager.default.startDownloadingUbiquitousItem(at: b)
+                } else {
+                    data = best.flatMap { try? Data(contentsOf: $0) }
+                }
             }
             data = data ?? items.compactMap { $0.picture }.first
             if let d = data, let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200) {

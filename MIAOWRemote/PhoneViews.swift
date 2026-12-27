@@ -25,7 +25,7 @@ struct PhoneSongsView: View {
     @State private var logCopied = false
 
     private var downloaded: [PhoneAlbum] {
-        lib.albums.filter { $0.kind == .downloaded }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        PhoneLibrary.coverLast(lib.albums.filter { $0.kind == .downloaded }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
     }
 
     var body: some View {
@@ -156,7 +156,7 @@ struct PhoneFolderView: View {
     @State private var copied = false
 
     private var albums: [PhoneAlbum] {
-        lib.albums.filter { $0.folder == folderId }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        PhoneLibrary.coverLast(lib.albums.filter { $0.folder == folderId }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
     }
 
     /// 连着的这台电脑收不收手机传来的文件夹
