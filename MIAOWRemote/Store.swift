@@ -313,7 +313,11 @@ final class Store: ObservableObject {
         guard api != nil else { return }
         if loadingAlbums {
             reloadAgain = true
-            while loadingAlbums { try? await Task.sleep(nanoseconds: 50_000_000) }
+            // 等的人自己被取消了（页面离开）就不等了：被取消的任务里 sleep 立刻返回，接着等会空转
+            while loadingAlbums {
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
             return
         }
         loadingAlbums = true
