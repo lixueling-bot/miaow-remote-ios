@@ -147,7 +147,7 @@ struct AlbumDetailView: View {
             Text(a.name).font(style == .row ? .title.weight(.semibold) : style == .stack ? .title3.weight(.semibold) : .headline)
                 .lineLimit(style == .compact ? 3 : nil).multilineTextAlignment(textAlign)
             if let ar = a.artist, !ar.isEmpty {
-                Button { path.wrappedValue.append(ArtistRoute(name: ar)) } label: { Text(ar).font(style == .compact ? .subheadline : .body).foregroundStyle(Theme.accentText).multilineTextAlignment(textAlign) }.buttonStyle(.borderless)
+                Button { path.wrappedValue.append(GroupRoute(kind: .artist, key: store.tags?[nowId]?.artist ?? ar, name: ar)) } label: { Text(ar).font(style == .compact ? .subheadline : .body).foregroundStyle(Theme.accentText).multilineTextAlignment(textAlign) }.buttonStyle(.borderless)
             }
             Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)

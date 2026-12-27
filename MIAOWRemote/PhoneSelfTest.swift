@@ -28,8 +28,12 @@ enum PhoneSelfTest {
         let cue = UserDefaults.standard.bool(forKey: "selfTestCue")
         let covers = UserDefaults.standard.bool(forKey: "selfTestCovers")
         let wall = UserDefaults.standard.bool(forKey: "selfTestWall")
+        let groups = UserDefaults.standard.bool(forKey: "selfTestGroups")
+        let background = UserDefaults.standard.bool(forKey: "selfTestBackground")
         Task {
-            if wall { await runWall(store, desktop: desktop) }
+            if background { await runBackground(store) }
+            else if groups { await runGroups(store, desktop: desktop) }
+            else if wall { await runWall(store, desktop: desktop) }
             else if covers { await runCovers() }
             else if cue { await runCue() }
             else if formats { await runFormats() }
@@ -417,6 +421,183 @@ enum PhoneSelfTest {
             check(false, "the folder's own album has two songs"); return nil
         }
         return a
+    }
+
+    /// 第十二种跑法（-selfTestBackground 1）：转盘接在手机上放着歌，切到后台也接着放。记录里写一行 TO BACKGROUND，
+    /// 外面的脚本看到就把别的 App 调到前面，45 秒后再把这个 App 调回来。在后台的这段时间里：App 一直在跑、下一首接上了、
+    /// 锁屏上的歌名跟着换了。再带 -selfTestNoKeeper 1 跑一遍是对照：不放那一路无声的声音，系统应当把 App 停下
+    /// （要是没停，上面那一遍通过了也说明不了什么）
+    private static func runBackground(_ store: Store) async {
+        final class Ticks { var gap = 0.0; var last = Date() }
+        let lib = PhoneLibrary.shared
+        let control = UserDefaults.standard.bool(forKey: "selfTestNoKeeper")
+        log("start (playing goes on in the background\(control ? ", control: without the silent sound" : "")), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+        guard let own = await ownAlbum(lib) else { return }
+        guard PhoneMode.available else { log("this build has no direct module: nothing to test"); return }
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
+        check(await wait(15) { store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+        check(!PhoneKeeper.shared.debugRunning, "nothing is playing: the silent sound is off")
+        await store.playAlbum(own.id)
+        check(await wait(40) { store.state?.playing == true && store.state?.track?.albumId == own.id }, "the first song plays (\(store.state?.track?.title ?? "-"))")
+        guard let first = store.state?.track else { return }
+        await sleep(1.5)
+        check(PhoneKeeper.shared.debugRunning == !control, control ? "control: the silent sound stays off" : "while the transport plays, the phone plays its silent sound")
+        check(PhoneNowPlaying.shared.debugTitle == first.title, "the lock screen is told the song (\(PhoneNowPlaying.shared.debugTitle ?? "-"))")
+
+        let ticks = Ticks()
+        let ticker = Task { @MainActor in
+            while !Task.isCancelled {
+                let now = Date()
+                ticks.gap = max(ticks.gap, now.timeIntervalSince(ticks.last))
+                ticks.last = now
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+        let left = Date()
+        log("TO BACKGROUND")
+        check(await wait(15) { UIApplication.shared.applicationState == .background }, "the app is in the background")
+        // 第一首 20 秒：在后台等到第二首响起来
+        let moved = await wait(40) { store.state?.playing == true && store.state?.track != nil && store.state?.track?.id != first.id }
+        let stillBack = UIApplication.shared.applicationState == .background
+        let second = store.state?.track
+        let told = PhoneNowPlaying.shared.debugTitle
+        let keeping = PhoneKeeper.shared.debugRunning
+        log("  in the background for \(f1(Date().timeIntervalSince(left))) s: next song \(moved ? "started" : "did not start"), still in the background \(stillBack), longest pause \(f1(ticks.gap)) s")
+        _ = await wait(60) { UIApplication.shared.applicationState == .active }
+        ticker.cancel()
+        let pause = ticks.gap
+        if control {
+            check(pause > 5, "control: without the silent sound the system stops the app in the background (longest pause \(f1(pause)) s)")
+        } else {
+            check(moved && stillBack, "the next song started while the app was in the background (\(second?.title ?? "-"))")
+            check(pause < 3, "the app was never stopped while in the background (longest pause \(f1(pause)) s)")
+            check(keeping, "the silent sound was still on")
+            check(moved && told == second?.title, "the lock screen was told the new song (\(told ?? "-"))")
+        }
+        check(UIApplication.shared.applicationState == .active, "the app is in front again")
+        await store.stopPlay()
+        check(await wait(5) { !PhoneKeeper.shared.debugRunning }, "stopped: the silent sound is off")
+        check(await wait(5) { PhoneNowPlaying.shared.debugTitle == nil }, "and the lock screen shows nothing")
+        store.leavePhone()
+    }
+
+    /// 第十一种跑法（-selfTestGroups 1；电脑的替身这次是 1.8.1 的样子：会回 /v1/albums/tags，另有几张“手机文件夹里也有”的专辑；
+    /// -selfTestOld 是另一台 1.8.0 样子的替身）：“分类”那一栏（演示、老电脑、新电脑、手机直连），和合并的专辑墙去重：
+    /// 同一个目录、文件数也一样的专辑，墙上只有手机这一份，名字、封面照电脑的，放的是手机这一份
+    private static func runGroups(_ store: Store, desktop: String) async {
+        let lib = PhoneLibrary.shared
+        log("start (browse by label, conductor, most played; an album on both sides is on the wall once), desktop \(desktop)")
+        func tags() -> [Int64: AlbumTags] { store.tags ?? [:] }
+        func kinds() -> [GroupKind] { Groups.kinds(albums: store.albums, tags: tags()) }
+        func names(_ k: GroupKind, by: GroupSort = .name) -> [String] { Groups.sorted(Groups.make(k, albums: store.albums, tags: tags()), k, by: by).map { $0.name } }
+        func ids(_ k: GroupKind, _ key: String) -> Set<Int64> { Set(Groups.albums(k, key: key, albums: store.albums, tags: tags()).map { $0.id }) }
+        func loved() -> [Int64] { Groups.loved(albums: store.albums, tags: tags()).map { $0.id } }
+        func go(_ url: String, _ what: String) async -> Bool {
+            do { try await store.connect(url) } catch { check(false, "connect to \(what): \(error.localizedDescription)"); return false }
+            await store.reloadAlbums()
+            await store.loadTags()
+            return true
+        }
+
+        // ---- 1. 演示 ----
+        guard await go(API.demoURL.absoluteString, "the demo") else { return }
+        check(store.info?.tags == 1 && tags().count == store.albums.count && !store.albums.isEmpty, "demo: every album comes with what it is grouped by (\(tags().count) of \(store.albums.count))")
+        check(kinds() == GroupKind.allCases, "demo: all eight ways to browse are offered (\(kinds().map { $0.rawValue }.joined(separator: " ")))")
+        let demoLoved = loved()
+        check(demoLoved.count >= 3 && zip(demoLoved, demoLoved.dropFirst()).allSatisfy { (tags()[$0]?.plays ?? 0) >= (tags()[$1]?.plays ?? 0) },
+              "demo: the most played albums come first (\(demoLoved.prefix(5).map { "\($0)×\(tags()[$0]?.plays ?? 0)" }.joined(separator: ", ")))")
+        let labels = names(.label)
+        check(labels.count >= 2 && labels == labels.sorted(by: Groups.before), "demo: labels are listed by name (\(labels.prefix(4).joined(separator: ", ")))")
+        check(ids(.conductor, "Marta Solberg") == [10], "demo: a conductor's albums are found")
+        await shot("30-groups-demo", page: "groups loved")
+        await shot("31-groups-demo-label", page: "groups label")
+        await shot("32-groups-demo-composer", page: "groups composer")
+        if let first = names(.composer).first { await shot("33-groups-demo-one", page: "group composer " + first) }
+
+        // ---- 2. 老版本的电脑（1.8.0）：没有这些字段，只有艺人 ----
+        if let old = UserDefaults.standard.string(forKey: "selfTestOld"), await go(old, "the 1.8.0 computer") {
+            check(store.info?.tags == nil && store.tags == nil, "a 1.8.0 computer gives no grouping fields, and the app asks for none")
+            var ar: ArtistsPage?
+            if let api = store.api { ar = try? await api.get("/v1/artists") }
+            check(ar?.artists.isEmpty == false, "its artists are listed the old way (\(ar?.artists.count ?? 0))")
+            await shot("34-groups-old", page: "groups label")
+        }
+
+        // ---- 3. 1.8.1 的电脑 ----
+        guard await go(desktop, "the 1.8.1 computer") else { return }
+        guard let libId = store.info?.lib else { check(false, "the desktop reports a library id"); return }
+        let t = tags()
+        check(store.info?.tags == 1 && t.count == store.albums.count, "a 1.8.1 computer says what every album is grouped by (\(t.count) of \(store.albums.count))")
+        check(t[1]?.composers == ["Ludwig van Beethoven"] && t[1]?.conductors == ["试指挥"] && t[1]?.labels == ["试音唱片"] && t[1]?.genre == "classical"     // 不翻译
+              && t[1]?.instrument == "orchestra" && t[1]?.plays == 3 && (t[1]?.lastPlayed ?? 0) > 0 && t[1]?.folders?.first?.files == 3,
+              "its answer is read: composer, conductor, label, genre, instrument, plays, folder")
+        let k = kinds()
+        check(k.contains(.composer) && k.contains(.conductor) && k.contains(.label) && k.contains(.genre) && k.contains(.instrument) && !k.contains(.performer),
+              "what nobody is listed under is not offered (\(k.map { $0.rawValue }.joined(separator: " ")))")
+        check(ids(.label, "试音唱片") == [1, 2, 11] && ids(.label, "另一家唱片") == [2], "an album under two labels is in both")     // 不翻译
+        check(loved() == [11, 1], "most played: the two albums that were played, the one played more first (\(loved()))")
+        check(names(.genre) == [Groups.genreName("classical"), Groups.genreName("jazz"), Groups.genreName("pop"), Groups.genreName("")],
+              "genres in their fixed order, what has none last (\(names(.genre).joined(separator: ", ")))")
+        await shot("35-groups-computer", page: "groups label")
+        await shot("36-groups-computer-loved", page: "groups loved")
+
+        // ---- 4. 手机直连：墙上不重复 ----
+        guard let own = await ownAlbum(lib) else { return }
+        func mine(_ dir: String) -> PhoneAlbum? { lib.albums.first { $0.folder == own.folder && $0.path == dir } }
+        guard let deep = mine("Deep Album"), let flac = mine("FLAC Album"), let cd1 = mine("Box Set/CD1"), let cd2 = mine("Box Set/CD2") else {
+            check(false, "the test folder has the four albums this test needs"); return
+        }
+        for a in lib.albums where a.kind == .downloaded && a.lib == libId { lib.remove(album: a.id) }
+        guard PhoneMode.available else { log("this build has no direct module: the phone-mode part is skipped"); return }
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
+        guard let papi = store.api else { check(false, "phone mode answers"); return }
+        func onWall(_ id: Int64) -> Bool { store.albums.contains { $0.id == id } }
+        check(await wait(15) { onWall(-1) && onWall(-2) }, "the computer's albums are on the phone's wall")
+        log("on the wall: " + store.albums.map { "\($0.id) \($0.name)" }.joined(separator: ", "))
+        check(onWall(deep.id) && !onWall(-11), "an album in the same folder on both sides, with as many files, is on the wall once (the phone's)")
+        let d = store.album(deep.id)
+        check(d?.title == "电脑认出的名字" && d?.artist == "电脑上的艺人" && d?.year == "1999", "it carries the name, artist and year the computer has for it (\(d?.name ?? "-") / \(d?.artist ?? "-") / \(d?.year ?? "-"))")     // 不翻译
+        if deep.hasCover { log("  the phone's copy has a cover of its own: borrowing the computer's is not exercised") } else {
+            check(d?.cover?.hasPrefix("pc") == true, "the phone's copy has no cover: it shows the computer's (\(d?.cover ?? "-"))")
+            let pic = try? await papi.data(papi.coverURL(album: deep.id, size: 300, rev: d?.cover))
+            check(pic.flatMap { UIImage(data: $0) } != nil, "and that cover arrives")
+        }
+        let f = store.album(flac.id)
+        check(onWall(-13) && f?.title == flac.title, "a folder with another number of files is not taken for the same album: both are shown (\(f?.name ?? "-"))")
+        let s1 = store.album(cd1.id)?.title ?? "-", s2 = store.album(cd2.id)?.title ?? "-"
+        check(!onWall(-12) && s1 == "一套两碟 · CD1" && s2 == "一套两碟 · CD2", "a set the computer keeps as one album: each disc on the phone is shown under the set's name (\(s1), \(s2))")     // 不翻译
+        let page: AlbumDetail? = try? await papi.get("/v1/album", ["id": "-11"])
+        check(page?.id == deep.id && page?.tracks.count == deep.tracks.count, "asking for the computer's album gives the phone's copy")
+        let found: SearchPage? = try? await papi.get("/v1/search", ["q": "电脑认出"])     // 不翻译
+        check(found?.albums.map { $0.id } == [deep.id], "searching for the computer's name finds the phone's copy, once (\(found?.albums.map { $0.id } ?? []))")
+        await store.loadTags()
+        let pt = tags()
+        check(pt[deep.id]?.composers == ["Johann Sebastian Bach"] && pt[deep.id]?.instrument == "piano" && pt[-11] == nil, "the phone's copy is grouped the way the computer groups it")
+        check(pt[-1]?.labels == ["试音唱片"] && ids(.label, "试音唱片") == [deep.id, -1, -2], "browsing by label in phone mode has both sides' albums (\(ids(.label, "试音唱片").sorted()))")     // 不翻译
+        let before = pt[deep.id]?.plays ?? 0
+        check(before >= 5, "plays: the computer's count is in (\(before))")
+        await shot("37-wall-twins", page: "albums")
+        await shot("38-twin-album", page: "album \(deep.id)")
+        await shot("39-groups-phone", page: "groups label")
+        await shot("40-groups-phone-loved", page: "groups loved")
+
+        // 点电脑那张的号（别处记着的旧号）：放的是手机这一份，不去电脑取
+        check(await wait(15) { store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+        await store.playAlbum(-11)
+        check(await wait(20) { store.state?.track?.albumId == deep.id && store.state?.state == "playing" }, "playing the computer's number plays the phone's copy (album \(store.state?.track?.albumId ?? 0), \(store.state?.state ?? "-"))")
+        check(lib.downloaded(lib: libId, remote: 11) == nil, "and nothing is fetched from the computer")
+        var counted = false
+        for _ in 0..<10 where !counted {
+            await store.loadTags()
+            counted = (tags()[deep.id]?.plays ?? 0) == before + 1
+            if !counted { await sleep(0.5) }
+        }
+        check(counted, "playing it on the phone counts one more play (\(tags()[deep.id]?.plays ?? 0), was \(before))")
+        await store.stopPlay()
+        store.leavePhone()
+        check(await wait(6) { !store.isPhone }, "back at the computer")
     }
 
     /// 第十种跑法（-selfTestWall 1；电脑的替身这次有两张专辑，外面的脚本看到 DESKTOP down / DESKTOP up 这两行就关、开它）：

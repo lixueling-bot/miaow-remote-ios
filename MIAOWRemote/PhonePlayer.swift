@@ -2,6 +2,7 @@
 // 和演示模式一个办法：API 碰到“手机”这个地址时不上网，直接问这里；回的 JSON 和电脑上的播放器字段一样，
 // 所以专辑墙、专辑页、正在播放这些页面都照用。怎么写卡、怎么和转盘说话在直连模块里（源码不在这个仓库）。
 import Foundation
+import CryptoKit
 import UIKit
 
 /// 不上网、在手机里回话的“播放器”：演示模式和手机直连
@@ -260,6 +261,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         dropFetch()
         given = 0
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+        PhoneKeeper.shared.set(false)
     }
 
     func suspend() {
@@ -347,6 +349,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 if items.indices.contains(at) { lost = (at, Date()) }
             }
             DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+            PhoneKeeper.shared.set(false)
             return
         }
         apply(s)
@@ -389,6 +392,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         // 放歌、写卡的时候屏幕别灭：手机一锁，App 就被系统停下，卡就写不下去了
         let busy = s.phase == .playing || s.phase == .preparing
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = busy }
+        keepAwake()
     }
 
     private func ended() {
@@ -664,6 +668,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func remember(_ e: Entry) {
         history.insert([Int64(Date().timeIntervalSince1970), e.album, Int64(e.k)], at: 0)
         if history.count > 200 { history.removeLast(history.count - 200) }
+        PhonePlays.shared.add(e.album)
         if let d = try? JSONEncoder().encode(history) { UserDefaults.standard.set(d, forKey: "phoneHistory") }
     }
 
@@ -702,7 +707,14 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         if req.httpMethod != "POST" {
             switch c.path {
             case "/v1/cover":
-                guard let n = Int64(q["album"] ?? ""), n < 0 else { break }
+                guard let n = Int64(q["album"] ?? "") else { break }
+                if n > 0 {
+                    // 手机这份没有封面、电脑里有同一张：用电脑那张的封面
+                    guard let a = lib.album(n), !a.hasCover, let there = twins()?.far[n] else { break }
+                    let r = q["rev"] ?? ""
+                    guard let d = await shelf.cover(album: there, size: Int(q["size"] ?? "") ?? 0, rev: r.hasPrefix("pc") ? String(r.dropFirst(2)) : nil) else { return fail(404, L("没有封面")) }
+                    return (d, 200)
+                }
                 guard let d = await shelf.cover(album: -n, size: Int(q["size"] ?? "") ?? 0, rev: q["rev"]) else { return fail(404, L("没有封面")) }
                 return (d, 200)
             case "/v1/album":
@@ -710,15 +722,21 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 // 已经在手机里记过一笔的（点过播放）：就是手机里的那张
                 // （电脑这会儿不在也一样：从墙上点进来的那一页还在用电脑上的号）
                 if let l = shelf.lib, let a = lib.downloaded(lib: l, remote: -n) { return local("/v1/album", ["id": String(a.id)]) }
+                // 手机文件夹里另有同一张的：也是手机里的那张
+                if let a = twins()?.near[-n] { return local("/v1/album", ["id": String(a)]) }
                 guard let m = await shelf.manifest(-n) else { return fail(404, L("电脑上的这张专辑现在取不到")) }
                 return json(remoteDetail(n, m))
+            case "/v1/albums/tags":
+                // 听过几次要现问电脑（放歌不改它曲库的版本号）；问完照常在 handle 里拼
+                await shelf.loadTags()
             case "/v1/search":
                 // 专辑、艺人在 handle 里就搜了（电脑的专辑清单手上有）；歌要问电脑
                 let (d, code) = handle(req)
                 let more = await shelf.tracks(matching: (q["q"] ?? "").trimmingCharacters(in: .whitespaces))
                 guard code == 200, !more.isEmpty, var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return (d, code) }
                 let from = shelf.lib
-                let mine = Set(lib.albums.filter { $0.kind == .downloaded && $0.lib == from }.compactMap { $0.remoteId })
+                // 手机里已经有的（下载的、和手机文件夹里是同一张的）：歌在 handle 里按手机这份搜过了，电脑那份不再列
+                let mine = Set(lib.albums.filter { $0.kind == .downloaded && $0.lib == from }.compactMap { $0.remoteId }).union(twins()?.hidden ?? [])
                 var tracks = o["tracks"] as? [[String: Any]] ?? []
                 for t in more {
                     guard let id = (t["id"] as? NSNumber)?.int64Value, let a = (t["album_id"] as? NSNumber)?.int64Value, !mine.contains(a) else { continue }
@@ -745,6 +763,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let a: PhoneAlbum
         if let l = shelf.lib, let have = lib.downloaded(lib: l, remote: remote) {
             a = have                // 手机里已经记过这张了（页面上还是电脑上的号）
+        } else if track >= 0, let near = twins()?.near[remote], let have = lib.album(near) {
+            a = have                // 手机文件夹里另有同一张：放手机里这一份，不从电脑取
         } else {
             guard let at = shelf.computer, let got = try? await lib.borrow(remote: remote, lib: at.lib, api: at.api) else {
                 return fail(503, L("电脑上的这张专辑现在取不到"))
@@ -774,19 +794,163 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func wall() -> [[String: Any]] {
         let there = PhoneShelf.shared.albums()
         let all = lib.albums
+        let tw = there.map { twins($0.list, lib: $0.lib, phone: all) }
         var out: [[String: Any]] = []
         for a in all {
             // 边放边取、一首都还没取到的：电脑在就照常列，电脑不在就放不了，不列
             if a.kind == .downloaded, a.auto == true, a.lib != there?.lib, !a.tracks.contains(where: { $0.known }) { continue }
-            out.append(brief(a))
+            var d = brief(a)
+            dress(&d, a, tw)
+            out.append(d)
         }
         guard let s = there else { return out }
         let mine = Set(all.filter { $0.kind == .downloaded && $0.lib == s.lib }.compactMap { $0.remoteId })
         for var b in s.list {
-            guard let id = (b["id"] as? NSNumber)?.int64Value, !mine.contains(id) else { continue }
+            // 手机里另有一份的（下载过的、手机文件夹里是同一张的）不重复列
+            guard let id = (b["id"] as? NSNumber)?.int64Value, !mine.contains(id), tw?.hidden.contains(id) != true else { continue }
             b["id"] = -id
             b["id_state"] = "matched"       // 手机直连时没有“识别”这回事
             out.append(b)
+        }
+        return out
+    }
+
+    /// 手机和电脑里的同一张专辑配成的对。墙上只留手机这一份，转盘接在手机上，放的也是手机这一份
+    private struct Twins {
+        var hidden = Set<Int64>()               // 电脑上的专辑号：墙上不列
+        var like: [Int64: [String: Any]] = [:]  // 手机里的专辑号 → 电脑清单里它那一条（名字、艺人、年份、没有封面时的封面照它的）
+        var far: [Int64: Int64] = [:]           // 手机里的专辑号 → 电脑上的专辑号
+        var near: [Int64: Int64] = [:]          // 电脑上的专辑号 → 手机里的专辑号
+        var part = Set<Int64>()                 // 手机里的专辑号：电脑把套装的几碟并成了一张，这是其中一碟
+    }
+
+    private let twinLock = NSLock()
+    private var twinMemo: (rev: Int, lib: String, value: Twins)?
+    private var folderKeys: [String: String] = [:]
+
+    /// 目录指纹，算法和电脑一样：目录最后两级用 / 连起来，NFC，UTF-8，SHA-256 的小写十六进制前 32 位
+    static func folderKey(_ path: String) -> String {
+        SHA256.hash(data: Data(Groups.folderPath(path).utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 电脑的专辑清单里，手机上另有一份的是哪些（手机文件夹里的、从别的电脑下载的）。两种认法：
+    /// 一、按目录：电脑给每张专辑所在目录的指纹和里面入库的文件数（1.8.1 起），手机这个目录的指纹一样、音频文件数也一样。
+    ///     手机上还在云里没读过的歌只知道这些。套装的几碟电脑可能并成一张：那张的每个目录手机上都有才算；
+    ///     一个目录里电脑分出了两张：文件数加起来比，名字就不照搬了。
+    /// 二、按名字和时长：首数一样、总时长差不到两秒，专辑名或艺人有一样对得上（要手机这份每首都读过）。
+    /// 文件数对不上（电脑没收进坏文件之类）就不算：宁可显示两张，也不认错
+    private func twins(_ far: [[String: Any]], lib s: String, phone all: [PhoneAlbum]) -> Twins {
+        let now = rev
+        twinLock.lock()
+        defer { twinLock.unlock() }
+        if let m = twinMemo, m.rev == now, m.lib == s { return m.value }
+        var out = Twins()
+        defer { twinMemo = (now, s, out) }
+        func num(_ b: [String: Any]) -> Int64? { (b["id"] as? NSNumber)?.int64Value }
+        let names = Dictionary(lib.folders.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        var byKey: [String: [PhoneAlbum]] = [:], files: [Int64: Int] = [:], byCount: [Int: [PhoneAlbum]] = [:]
+        for a in all where !(a.kind == .downloaded && a.lib == s) && !a.tracks.isEmpty {
+            if a.kind == .folder, let f = a.folder, let n = names[f], let p = a.path, !p.isEmpty {
+                let path = n + "/" + p
+                let k: String
+                if let had = folderKeys[path] { k = had } else { k = PhonePlayer.folderKey(path); folderKeys[path] = k }
+                byKey[k, default: []].append(a)
+                files[a.id] = Set(a.tracks.map { $0.file }).count
+            }
+            if a.tracks.allSatisfy({ $0.known }) { byCount[a.tracks.count, default: []].append(a) }
+        }
+        guard !byKey.isEmpty || !byCount.isEmpty else { return out }
+        let tags = PhoneShelf.shared.tags()
+        var briefs: [Int64: [String: Any]] = [:]
+        var total: [String: Int] = [:], owners: [String: [Int64]] = [:], dirs: [Int64: [String]] = [:]
+        for b in far {
+            guard let id = num(b) else { continue }
+            briefs[id] = b
+            for f in tags[id]?["folders"] as? [[String: Any]] ?? [] {
+                guard let k = f["key"] as? String, let n = (f["files"] as? NSNumber)?.intValue, n > 0 else { continue }
+                total[k, default: 0] += n
+                if owners[k]?.contains(id) != true { owners[k, default: []].append(id) }
+                if dirs[id]?.contains(k) != true { dirs[id, default: []].append(k) }
+            }
+        }
+        var matched: [String: PhoneAlbum] = [:]
+        for (k, l) in byKey { if let t = total[k], let a = l.first(where: { files[$0.id] == t }) { matched[k] = a } }
+        for (id, ks) in dirs where ks.allSatisfy({ matched[$0] != nil }) {
+            out.hidden.insert(id)
+            if let a = matched[ks[0]] { out.near[id] = a.id }
+        }
+        for (k, a) in matched {
+            guard let o = owners[k], o.count == 1, out.hidden.contains(o[0]), let b = briefs[o[0]] else { continue }
+            out.like[a.id] = b
+            out.far[a.id] = o[0]
+            if (dirs[o[0]]?.count ?? 0) > 1 { out.part.insert(a.id) }
+        }
+        for b in far {
+            guard let id = num(b), !out.hidden.contains(id), let n = (b["tracks"] as? NSNumber)?.intValue, n > 0, let l = byCount[n],
+                  let sec = (b["duration_s"] as? NSNumber)?.doubleValue else { continue }
+            let t = b["title"] as? String ?? "", ar = b["artist"] as? String ?? ""
+            guard let a = l.first(where: { out.like[$0.id] == nil && Groups.sameAlbum(title: $0.title, artist: $0.artist, tracks: n, seconds: $0.seconds,
+                                                                                       title2: t, artist2: ar, tracks2: n, seconds2: sec) }) else { continue }
+            out.hidden.insert(id)
+            out.like[a.id] = b
+            out.far[a.id] = id
+            out.near[id] = a.id
+        }
+        return out
+    }
+
+    private func twins() -> Twins? { PhoneShelf.shared.albums().map { twins($0.list, lib: $0.lib, phone: lib.albums) } }
+
+    /// 手机里这张和电脑里的是同一张：名字、艺人、年份照电脑的（电脑认过，写得全；手机上没读过的歌只有目录名），
+    /// 手机这份没有封面就用电脑那张的（封面的版本前面加 pc，要封面时凭它知道去问电脑）
+    private func dress(_ d: inout [String: Any], _ a: PhoneAlbum, _ tw: Twins?) {
+        guard let b = tw?.like[a.id] else { return }
+        if let t = b["title"] as? String, !t.isEmpty {
+            // 电脑把套装的几碟并成了一张：手机上还是一碟一张，名字后面带上这一碟的目录名
+            d["title"] = tw?.part.contains(a.id) == true ? t + " · " + ((a.path ?? "") as NSString).lastPathComponent : t
+        }
+        for k in ["artist", "year"] { if let v = b[k] as? String, !v.isEmpty { d[k] = v } }
+        if !a.hasCover, let c = b["cover"] as? String { d["cover"] = "pc" + c }
+    }
+
+    /// 墙上每张专辑归类用的字段（“分类”那一栏）。手机里的：从这台电脑下载的、和电脑里是同一张的，照电脑现在说的
+    /// （电脑不在：下载的照下载时带的那份）；别的文件夹里的只有艺人和流派（标签里写的流派归到那九类里）。电脑里的照电脑说的，号写成负的。
+    /// 听过几次 = 手机自己放的次数 + 电脑上放的次数
+    private func tagRows() -> [[String: Any]] {
+        let there = PhoneShelf.shared.albums(), far = PhoneShelf.shared.tags(), plays = PhonePlays.shared.all(), tw = twins()
+        let fields = ["artist", "composers", "conductors", "performers", "labels", "genre", "instrument"]
+        func count(_ d: inout [String: Any], _ mine: (n: Int, last: Int64)?, _ theirs: [String: Any]?) {
+            let n = (mine?.n ?? 0) + ((theirs?["plays"] as? NSNumber)?.intValue ?? 0)
+            guard n > 0 else { return }
+            d["plays"] = n
+            d["last_played"] = max(mine?.last ?? 0, (theirs?["last_played"] as? NSNumber)?.int64Value ?? 0)
+        }
+        var out: [[String: Any]] = []
+        for a in lib.albums {
+            var d: [String: Any] = ["id": a.id, "artist": a.artist]
+            var theirs: [String: Any]?
+            if a.kind == .downloaded, let r = a.remoteId, a.lib == there?.lib { theirs = far[r] }
+            if theirs == nil, let r = tw?.far[a.id] { theirs = far[r] }         // 和电脑里是同一张的：归类照电脑的
+            if theirs == nil, let t = a.tags, let x = try? JSONEncoder.snake.encode(t) { theirs = (try? JSONSerialization.jsonObject(with: x)) as? [String: Any] }
+            if let t = theirs {
+                for k in fields where t[k] != nil && !(t[k] is NSNull) { d[k] = t[k] }
+            } else {
+                if let l = a.label, !l.isEmpty { d["labels"] = [l] }
+                if let g = Groups.genreKey(ofTag: a.genre) { d["genre"] = g }
+            }
+            count(&d, plays[a.id], theirs)
+            out.append(d)
+        }
+        guard let s = there else { return out }
+        let here = Set(lib.albums.filter { $0.kind == .downloaded && $0.lib == s.lib }.compactMap { $0.remoteId })
+        for b in s.list {
+            // 手机里另有一份的不在墙上（见 wall），这里也不列
+            guard let id = (b["id"] as? NSNumber)?.int64Value, !here.contains(id), tw?.hidden.contains(id) != true else { continue }
+            var d: [String: Any] = ["id": -id, "artist": b["artist"] as? String ?? ""]
+            let t = far[id]
+            for k in fields where t?[k] != nil && !(t?[k] is NSNull) { d[k] = t?[k] }
+            count(&d, nil, t)
+            out.append(d)
         }
         return out
     }
@@ -901,6 +1065,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func detail(_ a: PhoneAlbum) -> [String: Any] {
         lib.wantCover(a.id)                 // 还没有封面的（歌都在云上）：趁打开这张专辑，把目录里那张封面图取下来
         var d = brief(a)
+        dress(&d, a, twins())
         d["rev"] = rev
         d["genre"] = opt(a.genre)
         d["label"] = opt(a.label)
@@ -933,7 +1098,12 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }
     }
 
+    /// 转盘接在手机上、手上有一串歌（在放、暂停着、在等下一首取过来）：手机放一路无声的声音占着，
+    /// 这样切到后台、锁了屏，系统也不会把 App 停下（PhoneKeeper）。手机自己出声的时候不用
+    private func keepAwake() { PhoneKeeper.shared.set(engine != nil && !local && !idle && !suspended) }
+
     private func state() -> [String: Any] {
+        keepAwake()
         let cur = current
         let preparing = st.phase == .preparing || fetching != nil
         let shown = cur.flatMap { track($0) }
@@ -991,6 +1161,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             return json(["q": s, "artists": ar, "albums": al, "tracks": Array(tr.prefix(50))] as [String: Any])
         case "/v1/artists":
             return json(["rev": rev, "artists": artists(wall())] as [String: Any])
+        case "/v1/albums/tags":
+            return json(["rev": rev, "albums": tagRows()] as [String: Any])
         case "/v1/artist":
             return json(["name": q["name"] ?? "", "albums": sorted(wall().filter { $0["artist"] as? String == q["name"] }, by: "title")] as [String: Any])
         default:
@@ -1001,7 +1173,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func get(_ path: String, _ q: [String: String]) -> (Data, Int) {
         switch path {
         case "/v1/info":
-            return json(["name": "MIAOW", "api": 1, "build": L("手机直连"), "host": L("这台手机"), "urls": [String](), "pairing": false] as [String: Any])
+            return json(["name": "MIAOW", "api": 1, "build": L("手机直连"), "host": L("这台手机"), "urls": [String](), "pairing": false, "tags": 1] as [String: Any])
         case "/v1/state":
             return json(state())
         case "/v1/album":
@@ -1119,3 +1291,47 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     }
 }
 #endif
+
+/// 手机自己放过哪张专辑几次、最后一次是什么时候（“最爱听”用）。播放记录只留最近 200 条，次数另外记在这里
+final class PhonePlays: @unchecked Sendable {
+    static let shared = PhonePlays()
+    private let lock = NSLock()
+    private var counts: [String: [Int64]] = [:]     // "专辑号" → [次数, 最后一次的时间]
+
+    init() {
+        if let d = UserDefaults.standard.data(forKey: "phonePlays"), let c = try? JSONDecoder().decode([String: [Int64]].self, from: d) {
+            counts = c
+        } else if let d = UserDefaults.standard.data(forKey: "phoneHistory"), let h = try? JSONDecoder().decode([[Int64]].self, from: d) {
+            // 头一回：从以前留下的播放记录里数出来
+            for e in h where e.count == 3 {
+                let k = String(e[1]), old = counts[k] ?? [0, 0]
+                counts[k] = [old[0] + 1, max(old[1], e[0])]
+            }
+        }
+    }
+
+    func add(_ album: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        let k = String(album)
+        counts[k] = [(counts[k]?.first ?? 0) + 1, Int64(Date().timeIntervalSince1970)]
+        if let d = try? JSONEncoder().encode(counts) { UserDefaults.standard.set(d, forKey: "phonePlays") }
+    }
+
+    func all() -> [Int64: (n: Int, last: Int64)] {
+        lock.lock()
+        defer { lock.unlock() }
+        var out: [Int64: (n: Int, last: Int64)] = [:]
+        for (k, v) in counts where v.count == 2 { if let id = Int64(k) { out[id] = (Int(v[0]), v[1]) } }
+        return out
+    }
+}
+
+extension JSONEncoder {
+    /// 字段名写成 last_played 这种（和播放器回的一样）
+    static let snake: JSONEncoder = {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        return e
+    }()
+}

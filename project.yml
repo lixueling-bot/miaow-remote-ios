@@ -39,6 +39,9 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIUserInterfaceStyle: Dark
+        # 手机自己放歌（转盘接在手机上，或者用手机自己的声音）时，切到别的 App、锁了屏也接着放
+        UIBackgroundModes:
+          - audio
         # iOS 14 起连局域网里的设备要先问用户。权限说明的三种语言在各 .lproj/InfoPlist.strings，这里是兜底的英文
         NSLocalNetworkUsageDescription: MIAOW connects to the MIAOW player on a computer on your Wi-Fi, so you can pick music and manage your library. It also uses this to talk to a MIAOW transport plugged into this device by USB.
         # 播放器用 Bonjour 广播自己（_miaow._tcp），iOS 14 起要在这里列出才让听

@@ -165,6 +165,7 @@ struct ServerInfo: Codable {
     var offline: Int?           // 1 = 这台播放器能把专辑备好给手机下载
     var `import`: Int?          // 1 = 能收手机传来的文件夹
     var lib: String?            // 曲库的编号：专辑号只在同一个曲库里有意义
+    var tags: Int?              // 1 = 有 /v1/albums/tags（每张专辑归类用的字段，“分类”那一栏用）
 }
 
 struct ErrorBody: Codable { var ok: Bool?; var error: String? }

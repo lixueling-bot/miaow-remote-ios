@@ -77,6 +77,8 @@ struct PhoneAlbum: Codable, Identifiable, Hashable {
     // 不算“下载的专辑”，占的地方多了会自动清掉最久没取过的
     var auto: Bool?
     var played: Int64?          // 边放边取的：上一次从电脑取它的歌是什么时候
+    // 下载的：电脑给它归类用的字段（作曲、指挥、出版社、流派……），电脑不在的时候“分类”那一栏照这份摆
+    var tags: AlbumTags?
 
     var seconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
 }
@@ -792,6 +794,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var genre: String?
         var label: String?
         var cover: String?
+        var tags: AlbumTags?        // 1.8.1 起有：和 /v1/albums/tags 里的一项一样
         var tracks: [OfflineTrack]
     }
 
@@ -847,9 +850,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             if let d = try? await api.data(api.url("/v1/cover", ["album": String(remote), "size": "1200"])) {
                 hasCover = (try? d.write(to: dir.appendingPathComponent("cover.jpg"), options: .atomic)) != nil
             }
-            let a = PhoneAlbum(id: id, kind: .downloaded, title: m.title ?? "", artist: m.artist ?? "", year: m.year ?? "", genre: m.genre, label: m.label,
+            var a = PhoneAlbum(id: id, kind: .downloaded, title: m.title ?? "", artist: m.artist ?? "", year: m.year ?? "", genre: m.genre, label: m.label,
                                added: old?.added ?? Int64(Date().timeIntervalSince1970), tracks: tracks, hasCover: hasCover, coverRev: (old?.coverRev ?? 0) + 1,
                                bytes: bytes, lib: lib, remoteId: remote)
+            a.tags = m.tags ?? old?.tags
             // 下的这一会儿，手机直连时又点过这张（边放边取记了另一笔）：只留下好的这一份
             var extra: [Int64] = []
             change { i in
@@ -891,8 +895,9 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             hasCover = (try? d.write(to: dir.appendingPathComponent("cover.jpg"), options: .atomic)) != nil
         }
-        let a = PhoneAlbum(id: id, kind: .downloaded, title: m.title ?? "", artist: m.artist ?? "", year: m.year ?? "", genre: m.genre, label: m.label,
+        var a = PhoneAlbum(id: id, kind: .downloaded, title: m.title ?? "", artist: m.artist ?? "", year: m.year ?? "", genre: m.genre, label: m.label,
                            added: now, tracks: tracks, hasCover: hasCover, coverRev: hasCover ? 1 : 0, lib: lib, remoteId: remote, auto: true, played: now)
+        a.tags = m.tags
         var mine = false
         change { i in
             // 等清单、等封面的这一会儿，另一处（连点了两下）可能已经记好了

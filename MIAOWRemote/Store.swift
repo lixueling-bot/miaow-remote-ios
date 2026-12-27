@@ -5,7 +5,10 @@ import SwiftUI
 
 @MainActor
 final class Store: ObservableObject {
-    @Published var server: String = UserDefaults.standard.string(forKey: "server") ?? ""
+    @Published var server: String = UserDefaults.standard.string(forKey: "server") ?? "" {
+        // 换了播放器：上一台的归类字段不能留着，专辑号对不上
+        didSet { if server != oldValue, tags != nil { tags = nil; tagsStamp += 1 } }
+    }
     @Published private(set) var api: API?
     @Published var info: ServerInfo? {
         didSet { PhoneLibrary.shared.setComputer(api?.isLocal == false ? info?.lib : nil) }
@@ -19,6 +22,10 @@ final class Store: ObservableObject {
     @Published var albums: [AlbumBrief] = []
     @Published var albumsRev = -1
     @Published var albumsError: String?
+    @Published private(set) var albumsStamp = 0     // 专辑墙每换一份加一（“分类”那一栏凭它知道该重排了）
+    /// 每张专辑归类用的字段（“分类”那一栏）。nil = 这台播放器不给（1.8.0 和更早的电脑版），那一栏只有“最爱听”和“艺人”
+    @Published private(set) var tags: [Int64: AlbumTags]?
+    @Published private(set) var tagsStamp = 0
     @Published var sort: String = UserDefaults.standard.string(forKey: "sort") ?? "title" {
         didSet { UserDefaults.standard.set(sort, forKey: "sort"); Task { await reloadAlbums() } }
     }
@@ -336,6 +343,7 @@ final class Store: ObservableObject {
         rest.positionS = nil
         if rest != state { state = rest }
         if let r = s.rev, r != albumsRev { Task { await reloadAlbums() } }
+        PhoneNowPlaying.shared.update(self)
     }
 
     /// 播放位置：两次轮询之间按时间往前走，进度条不会一秒跳一下
@@ -368,12 +376,26 @@ final class Store: ObservableObject {
             do {
                 let page: AlbumsPage = try await api.get("/v1/albums", ["sort": sort], timeout: 20)
                 albums = page.albums
+                albumsStamp += 1
                 albumsRev = page.rev ?? 0
                 albumsError = nil
             } catch {
                 albumsError = error.localizedDescription
             }
         } while reloadAgain
+    }
+
+    /// 取每张专辑归类用的字段。放歌不会让曲库的版本号变，所以“分类”那一栏每次露出来都来取一次
+    func loadTags() async {
+        guard let api = api, info != nil else { return }
+        guard info?.tags == 1 else {
+            if tags != nil { tags = nil; tagsStamp += 1 }
+            return
+        }
+        let from = server
+        guard let p: AlbumTagsPage = try? await api.get("/v1/albums/tags", timeout: 20), from == server else { return }
+        let t = Dictionary(p.albums.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        if t != tags { tags = t; tagsStamp += 1 }
     }
 
     func album(_ id: Int64) -> AlbumBrief? { albums.first { $0.id == id } }

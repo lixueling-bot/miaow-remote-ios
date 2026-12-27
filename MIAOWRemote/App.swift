@@ -17,8 +17,9 @@ struct MIAOWRemoteApp: App {
                 .task { ShotHooks.run(store) }
         }
         .onChange(of: phase) { p in
-            // 在后台不问，回到前台马上问一次
-            if p == .active { store.start(); Task { await store.refreshState() } } else { store.stop() }
+            // 当遥控器用：在后台不问，回到前台马上问一次。手机自己放歌（手机直连）：到了后台也接着问，
+            // 歌换了锁屏上要跟着换，线拔了也要知道（没在放歌的话系统自己会把 App 停下，问不问都一样）
+            if p == .active { store.start(); Task { await store.refreshState() } } else if !store.isPhone { store.stop() }
         }
     }
 }
@@ -63,13 +64,13 @@ enum Theme {
 enum AppSection: Int, CaseIterable, Identifiable {
     case albums, artists, search, more
     var id: Int { rawValue }
-    var title: String { [L("专辑"), L("艺人"), L("搜索"), L("更多")][rawValue] }
-    var icon: String { ["square.grid.2x2", "music.mic", "magnifyingglass", "ellipsis.circle"][rawValue] }
+    var title: String { [L("专辑"), L("分类"), L("搜索"), L("更多")][rawValue] }
+    var icon: String { ["square.grid.2x2", "square.stack", "magnifyingglass", "ellipsis.circle"][rawValue] }
 
     @ViewBuilder var page: some View {
         switch self {
         case .albums: AlbumsView()
-        case .artists: ArtistsView()
+        case .artists: GroupsView()
         case .search: SearchView()
         case .more: MoreView()
         }
@@ -126,7 +127,7 @@ struct MainView: View {
     }
 
     #if DEBUG
-    /// 自检截图用：让主界面走到某一页（"albums" / "album 12" / "songs" / "folder" / "folder 7" / "more" / "now"）
+    /// 自检截图用：让主界面走到某一页（"albums" / "album 12" / "groups" / "groups label" / "group composer 某某" / "songs" / "folder" / "folder 7" / "more" / "now"）
     private func show(_ what: String) {
         let p = what.split(separator: " ")
         showNowPlaying = false
@@ -148,6 +149,17 @@ struct MainView: View {
                 if let id = want { np.append(PhoneFolderRoute(id: id)) }
             }
             paths[tab] = np
+        case "groups":
+            // "groups" = 分类那一栏；"groups label" = 先换到出版社那一类
+            if p.count > 1 { UserDefaults.standard.set(String(p[1]), forKey: "groupKind") }
+            tab = AppSection.artists.rawValue; paths[tab] = NavigationPath()
+        case "group":
+            // "group composer 某某" = 点开作曲家里的某某
+            tab = AppSection.artists.rawValue; paths[tab] = NavigationPath()
+            if p.count > 2, let k = GroupKind(rawValue: String(p[1])) {
+                let name = p[2...].joined(separator: " "), at = tab
+                DispatchQueue.main.async { paths[at].append(GroupRoute(kind: k, key: name, name: name, fromList: false)) }
+            }
         case "more":
             tab = AppSection.more.rawValue; paths[tab] = NavigationPath()
         case "now":
@@ -211,19 +223,18 @@ struct OldPlayerBar: ViewModifier {
 }
 
 extension View {
-    /// 每个标签页的导航栈都认这几种跳转：专辑页、艺人页，还有“手机里的歌”和它里面的文件夹（这两页会再点进专辑页）。
+    /// 每个标签页的导航栈都认这几种跳转：专辑页、“分类”里一位艺人（一家出版社……）的专辑，还有“手机里的歌”和它里面的文件夹（这两页会再点进专辑页）。
     /// 会再往下点进专辑的页面只能用这种（NavigationLink(value:) 或往 navPath 里加），别用 navigationDestination(isPresented:)
     /// 或带目的页的 NavigationLink：两种混着用时，后点开的专辑会被压到上一页底下，看着像没点动
     func routes() -> some View {
         navigationDestination(for: AlbumRoute.self) { AlbumDetailView(albumId: $0.id) }
-            .navigationDestination(for: ArtistRoute.self) { ArtistDetailView(name: $0.name, fromList: $0.fromList) }
+            .navigationDestination(for: GroupRoute.self) { GroupDetailView(route: $0) }
             .navigationDestination(for: PhoneSongsRoute.self) { _ in PhoneSongsView() }
             .navigationDestination(for: PhoneFolderRoute.self) { PhoneFolderView(folderId: $0.id) }
     }
 }
 
 struct AlbumRoute: Hashable { let id: Int64 }
-struct ArtistRoute: Hashable { let name: String; var fromList = false }
 struct PhoneSongsRoute: Hashable {}
 struct PhoneFolderRoute: Hashable { let id: Int64 }
 

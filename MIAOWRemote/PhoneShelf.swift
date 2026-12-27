@@ -18,6 +18,8 @@ final class PhoneShelf: @unchecked Sendable {
     private var changes = 0
     private var round = 0                       // 换了电脑、停了，就加一：还在路上的旧答复不算数
     private var trackAlbum: [Int64: Int64] = [:]    // 电脑上的曲目号 → 专辑号（专辑页、搜歌结果里见过的）
+    private var tagsOK = false                  // 它给不给每张专辑归类用的字段（/v1/albums/tags，电脑版 1.8.1 起）
+    private var tagList: [Int64: [String: Any]] = [:]   // 那些字段，按电脑上的专辑号
     private var others: [API] = []              // 这台电脑的其他地址（它换了 IP 时用）
     private var first: URL?                     // Store 给的那个地址
     private var loop: Task<Void, Never>?
@@ -40,6 +42,8 @@ final class PhoneShelf: @unchecked Sendable {
         listAt = .distantPast
         fails = 0
         trackAlbum = [:]
+        tagsOK = false
+        tagList = [:]
         if online { online = false; changes += 1 }
         guard api != nil else { return }
         let mine = round
@@ -147,14 +151,47 @@ final class PhoneShelf: @unchecked Sendable {
 
     private func known() -> (lib: String?, rev: Int?, at: Date) { lock.lock(); defer { lock.unlock() }; return (libId, listRev, listAt) }
 
+    private func canTags() -> Bool { lock.lock(); defer { lock.unlock() }; return tagsOK }
+
+    /// 电脑给每张专辑归类用的字段（专辑号是电脑上的）。电脑不在、它不给（1.8.0 和更早）就是空的
+    func tags() -> [Int64: [String: Any]] { lock.lock(); defer { lock.unlock() }; return online ? tagList : [:] }
+
+    private func tagSource() -> (API, Int)? { lock.lock(); defer { lock.unlock() }; return online && tagsOK ? api.map { ($0, round) } : nil }
+
+    private func keep(tags t: [Int64: [String: Any]], _ mine: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard mine == round else { return }
+        // 目录变了（哪两张算同一张跟着变）墙要重排；只是听过的次数变了不用
+        func dirs(_ l: [Int64: [String: Any]]) -> [Int64: String] {
+            l.compactMapValues { ($0["folders"] as? [[String: Any]])?.map { "\($0["key"] ?? "")#\($0["files"] ?? "")" }.joined(separator: " ") }
+        }
+        if dirs(t) != dirs(tagList) { changes += 1 }
+        tagList = t
+    }
+
+    private static func byId(_ l: [[String: Any]]) -> [Int64: [String: Any]] {
+        var t: [Int64: [String: Any]] = [:]
+        for x in l { if let id = (x["id"] as? NSNumber)?.int64Value { t[id] = x } }
+        return t
+    }
+
+    /// 重取一次那些字段。放歌不会让电脑曲库的版本号变，所以“分类”那一栏每次露出来都来取；没取到就留着上次的
+    func loadTags() async {
+        guard let (a, mine) = tagSource(), let p = await ask(a, "/v1/albums/tags", timeout: 10), let l = p["albums"] as? [[String: Any]] else { return }
+        keep(tags: PhoneShelf.byId(l), mine)
+    }
+
     /// 这一眼看完了：记下来。mine 不是现在这一轮（换了电脑、停了）就不记
-    private func seen(_ mine: Int, ok: Bool, lib: String?, rev: Int?, fresh: [[String: Any]]?) {
+    private func seen(_ mine: Int, ok: Bool, lib: String?, rev: Int?, fresh: [[String: Any]]?, canTag: Bool?, tags: [Int64: [String: Any]]?) {
         lock.lock()
         defer { lock.unlock() }
         guard mine == round else { return }
         if ok {
             fails = 0
             libId = lib
+            if let c = canTag { tagsOK = c }
+            if let t = tags { tagList = t }
             if let f = fresh {
                 list = f
                 listRev = rev
@@ -177,12 +214,15 @@ final class PhoneShelf: @unchecked Sendable {
         var fresh: [[String: Any]]?
         var rev: Int?
         var ok = false
+        var canTag: Bool?
+        var tags: [Int64: [String: Any]]?
         check: do {
             if lib == nil {
                 guard let i = await ask(a, "/v1/info", timeout: 4) else { break check }
                 // 老版本的播放器不会给手机备歌：它的专辑上不了墙
                 guard (i["offline"] as? NSNumber)?.intValue == 1, let l = i["lib"] as? String, !l.isEmpty else { break check }
                 lib = l
+                canTag = (i["tags"] as? NSNumber)?.intValue == 1
             }
             guard let s = await ask(a, "/v1/state", timeout: 4) else { break check }
             rev = (s["rev"] as? NSNumber)?.intValue ?? 0
@@ -190,10 +230,12 @@ final class PhoneShelf: @unchecked Sendable {
             if rev != had, had == nil || Date().timeIntervalSince(before.at) >= 30 {
                 guard let p = await ask(a, "/v1/albums", ["sort": "title"], timeout: 20), let l = p["albums"] as? [[String: Any]] else { break check }
                 fresh = l
+                // 归类用的字段跟着清单一起取：里面有每张专辑在电脑上的目录，墙上去重要用。没取到不碍事，清单照用
+                if canTag ?? canTags(), let t = await ask(a, "/v1/albums/tags", timeout: 20), let tl = t["albums"] as? [[String: Any]] { tags = PhoneShelf.byId(tl) }
             }
             ok = true
         }
-        seen(mine, ok: ok, lib: lib, rev: rev, fresh: fresh)
+        seen(mine, ok: ok, lib: lib, rev: rev, fresh: fresh, canTag: canTag, tags: tags)
         return ok
     }
 
