@@ -17,8 +17,9 @@ enum PhoneSelfTest {
         guard let desktop = UserDefaults.standard.string(forKey: "phoneSelfTest") else { return }
         try? FileManager.default.removeItem(at: logURL)
         store.followsCable = false
+        let cable = UserDefaults.standard.bool(forKey: "selfTestCable")
         Task {
-            await run(store, desktop: desktop)
+            if cable { await runCable(store, desktop: desktop) } else { await run(store, desktop: desktop) }
             log(failures.isEmpty ? "RESULT PASS" : "RESULT FAIL \(failures.count): " + failures.joined(separator: " | "))
         }
     }
@@ -67,6 +68,36 @@ enum PhoneSelfTest {
             }
             return nil
         }.value
+    }
+
+    /// 第二种跑法（-selfTestCable 1）：线在谁手上谁放。连着电脑、转盘“插”在手机上（-shotDirect）时应当自己切到手机直连；
+    /// 那块转盘要是手机驱动不了（-selfTestRefused 1，-shotDirect 指向一块停在安全模式里的板子），应当自己回到电脑
+    private static func runCable(_ store: Store, desktop: String) async {
+        let refused = UserDefaults.standard.bool(forKey: "selfTestRefused")
+        log("start (cable\(refused ? ", a transport that cannot be driven" : "")), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+        do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
+        guard let libId = store.info?.lib else { check(false, "the desktop reports a library id"); return }
+        guard PhoneMode.available else { log("this build has no direct module: skipped"); return }
+        store.followsCable = true
+        let asked = Date()
+        check(await wait(8) { store.isPhone }, "with the transport on the phone, phone mode starts by itself")
+        log("switched after \(f1(Date().timeIntervalSince(asked))) s, toast: \(store.toast ?? "-")")
+        if refused {
+            check(await wait(25) { !store.isPhone && store.info?.lib == libId }, "the phone cannot drive this transport: back to the computer by itself")
+            log("back after \(f1(Date().timeIntervalSince(asked))) s, toast: \(store.toast ?? "-")")
+            await shot("11-cable-refused", page: "albums")
+            await sleep(3)
+            check(!store.isPhone, "and it stays on the computer while the cable is in")
+        } else {
+            check(await wait(15) { store.isPhone && store.state != nil && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+            await sleep(6)
+            check(store.isPhone, "and it stays in phone mode")
+            store.leavePhone()
+            check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "leaving by hand returns to the computer")
+            await sleep(4)
+            check(!store.isPhone, "left by hand with the cable in: stays on the computer")
+        }
+        store.followsCable = false
     }
 
     private static func run(_ store: Store, desktop: String) async {

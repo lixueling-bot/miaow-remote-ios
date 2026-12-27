@@ -37,6 +37,7 @@ final class Store: ObservableObject {
     private var sawCable = false            // 这次手机直连期间见过转盘接着
     private var unplugged = 0               // 连着几秒没见到转盘了
     private var stayRemote = false          // 线插着，但自己点了回电脑
+    private var cameByCable = false         // 这次手机直连是插线时自动切过来的（不是自己点的）
     var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
     private var poll: Task<Void, Never>?
@@ -66,9 +67,10 @@ final class Store: ObservableObject {
     func startDemo() { Task { try? await connect(API.demoURL.absoluteString) } }
 
     /// 手机直连：转盘用 USB-C 线接在这台手机上，手机自己放（PhonePlayer.swift）。电脑的地址留着，回头还用
-    func startPhone() {
+    func startPhone(byCable: Bool = false) {
         guard PhoneMode.available, !isPhone, !switching else { return }
         if let a = api, !a.isLocal { computer = server }
+        cameByCable = byCable
         switching = true
         sawCable = false
         unplugged = 0
@@ -178,6 +180,11 @@ final class Store: ObservableObject {
             if plugged {
                 sawCable = true
                 unplugged = 0
+                // 自动切过来才发现这块转盘手机驱动不了：别把人晾在一个放不了歌的页面上，回电脑那边去
+                if cameByCable, computer != nil, PhoneMode.refused {
+                    say(L("接上的这块转盘手机还不能直接驱动，回到电脑上的播放器了"))
+                    leavePhone()
+                }
             } else if sawCable {
                 unplugged += 1
                 if unplugged >= 5, computer != nil {
@@ -187,7 +194,7 @@ final class Store: ObservableObject {
             }
         } else if plugged, !stayRemote {
             say(L("转盘接到手机上了，现在由手机直接放"))
-            startPhone()
+            startPhone(byCable: true)
         }
     }
 

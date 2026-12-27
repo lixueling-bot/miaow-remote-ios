@@ -12,11 +12,11 @@ struct ConnectView: View {
     @State private var found: [FoundPlayer] = []
     @State private var scanning = false
     @State private var scanned = false
-    @State private var sheet: Sheet?
+    @State private var sheet: Sheet? = UserDefaults.standard.bool(forKey: "shotSongsSheet") ? .songs : nil    // 截图自检用
     @State private var cable = PhoneMode.plugged      // 转盘用 USB-C 线接在这台手机上
 
     private enum Sheet: Identifiable {
-        case camera, address, help
+        case camera, address, help, songs
         var id: Self { self }
     }
 
@@ -47,6 +47,7 @@ struct ConnectView: View {
             case .camera: QRScanSheet { code in handleScan(code) }
             case .address: AddressSheet(text: $text, go: go)
             case .help: ConnectHelp()
+            case .songs: PhoneSongsSheet().environmentObject(store)
             }
         }
         .onAppear {
@@ -98,9 +99,11 @@ struct ConnectView: View {
             }
             .buttonStyle(BigButton(filled: found.isEmpty))
             .disabled(busy)
+            // 一行放得下就一行；放不下（英文）就把“手机里的歌”折到第二行，再不行才一行一个
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 40) { links }
-                VStack(spacing: 0) { links }
+                HStack(spacing: PhoneLibrary.enabled ? 30 : 40) { links; songsLink }
+                VStack(spacing: 0) { HStack(spacing: 40) { links }; songsLink }
+                VStack(spacing: 0) { links; songsLink }
             }
             .font(.subheadline)
             .tint(Theme.accentText)
@@ -117,6 +120,13 @@ struct ConnectView: View {
                 DirectTestEntry()
             }
             .disabled(busy)
+        }
+    }
+
+    /// 没连电脑、也没接转盘的时候，也能先进“手机里的歌”把文件夹加好（编进了直连模块才有）
+    @ViewBuilder private var songsLink: some View {
+        if PhoneLibrary.enabled {
+            Button { error = nil; sheet = .songs } label: { Text("手机里的歌").frame(minHeight: 44) }
         }
     }
 
@@ -333,6 +343,19 @@ private struct AddressSheet: View {
 }
 
 /// 怎么连接：三步，和两种常见的连不上
+/// 连接页上打开的“手机里的歌”：还没连任何播放器，也能先添加文件夹、看看下载了什么
+private struct PhoneSongsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            PhoneSongsView().routes()
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+}
+
 private struct ConnectHelp: View {
     @Environment(\.dismiss) private var dismiss
 

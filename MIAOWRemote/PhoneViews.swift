@@ -151,7 +151,9 @@ struct PhoneFolderView: View {
             } footer: {
                 if canSend {
                     Text("“存到电脑”把原文件原样传给电脑上的播放器，它收齐以后放进曲库、照常识别。手机上的文件不动。")
-                } else if !store.isPhone {
+                } else if store.api == nil {
+                    Text("连上电脑上的播放器以后，可以把这里的专辑存到电脑。")
+                } else if !store.isPhone, !store.isDemo {
                     Text("这台电脑上的播放器还不能收手机传来的专辑，请先把它更新到新版。")
                 }
             }

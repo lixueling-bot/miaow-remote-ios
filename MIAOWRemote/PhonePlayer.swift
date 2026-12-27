@@ -60,6 +60,15 @@ enum PhoneMode {
         return false
         #endif
     }
+
+    /// 接上的这块转盘手机驱动不了（不认识的板子，或者它自己停在安全模式里）
+    static var refused: Bool {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.shared.refused
+        #else
+        return false
+        #endif
+    }
 }
 
 #if canImport(MiaowDirect)
@@ -144,6 +153,8 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         suspended = false
         start()
     }
+
+    var refused: Bool { lock.lock(); defer { lock.unlock() }; return st.error == "board" }
 
     /// 引擎报状态（它自己的线程上）
     private func got(_ s: DirectState) {
@@ -310,6 +321,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         case nil: return ""
         case "board": return L("这种转盘手机还不能直接驱动")
         case "read": return L("这首歌手机读不出来")
+        case "noarm": return L("转盘的播放部分没有反应。请看看转盘的电源")
         case let e?: return L("转盘出错：\(e)")
         }
     }
