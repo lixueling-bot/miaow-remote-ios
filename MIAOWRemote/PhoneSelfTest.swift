@@ -594,6 +594,11 @@ enum PhoneSelfTest {
         check(without.count == mine().count - 1, "the albums the service does not know stay without a cover (\(without.map { $0.path ?? "" }.joined(separator: ", ")))")
         if let a = mine().first(where: { $0.path == "Two Discs" }) {
             check(lib.coverData(a) != nil && UIImage(data: lib.coverData(a) ?? Data()) != nil, "the cover is a picture the app can show")
+            // 给的是小图：点开这张专辑时再要一张大的，要到了就不再要
+            check(a.coverRelease != nil, "the picture is the small one; a larger one is still to be asked for")
+            let rev = a.coverRev
+            lib.wantCover(a.id)
+            check(await wait(20) { lib.album(a.id)?.coverRelease == nil && (lib.album(a.id)?.coverRev ?? 0) > rev }, "opening the album brings the larger picture")
         }
         // 再扫一遍：问过的不再问，封面还在
         let asked = mine().map { $0.coverAsked }

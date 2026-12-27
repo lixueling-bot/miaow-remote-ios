@@ -61,6 +61,8 @@ struct PhoneAlbum: Codable, Identifiable, Hashable {
     var sentLib: String?
     // 文件夹的、没有封面的：什么时候去 MIAOW 识别问过封面（问到了、或者那边说没有）。30 天内不再问
     var coverAsked: Int64?
+    // 封面是 MIAOW 识别给的 500 像素小图时：它是哪一张发行的。点开这张专辑时凭它再要一张大的，要到了就清掉
+    var coverRelease: String?
 
     var seconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
 }
@@ -445,6 +447,22 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         set { UserDefaults.standard.set(newValue, forKey: "findCovers") }
     }
     private var looking = false
+    private var largerTried: Set<Int64> = []                    // 这次运行里已经要过大图的专辑
+
+    /// 现在可不可以去问 MIAOW 识别：开关开着；自检、截图的时候不去问真的服务器（要测这一段时给一个假的：-coverServer）
+    private func mayAsk() -> Bool {
+        #if canImport(MiaowDirect)
+        #if DEBUG
+        let d = UserDefaults.standard
+        if let fake = d.string(forKey: "coverServer") { CoverLookup.server = fake }
+        else if d.string(forKey: "phoneSelfTest") != nil || d.string(forKey: "shotDirect") != nil || d.bool(forKey: "shotPhoneLibrary") { return false }
+        #endif
+        CoverLookup.client = "MIAOW-iOS/" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")
+        return PhoneLibrary.findsCovers
+        #else
+        return false
+        #endif
+    }
     private func startLooking() -> Bool { lock.lock(); defer { lock.unlock() }; if looking { return false }; looking = true; return true }
     private func doneLooking() { lock.lock(); looking = false; lock.unlock() }
 
@@ -454,14 +472,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     /// 目录里自己有图片的（多半还在云上没取下来）用它自己的，不去问
     func findCovers() {
         #if canImport(MiaowDirect)
-        #if DEBUG
-        // 自检、截图的时候不去问真的服务器；要测这一段时给一个假的（-coverServer）
-        let d = UserDefaults.standard
-        if let fake = d.string(forKey: "coverServer") { CoverLookup.server = fake }
-        else if d.string(forKey: "phoneSelfTest") != nil || d.string(forKey: "shotDirect") != nil || d.bool(forKey: "shotPhoneLibrary") { return }
-        #endif
-        guard PhoneLibrary.findsCovers, startLooking() else { return }
-        CoverLookup.client = "MIAOW-iOS/" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")
+        guard mayAsk(), startLooking() else { return }
         Task.detached(priority: .utility) { [self] in
             defer { doneLooking() }
             var tried: Set<Int64> = []
@@ -481,10 +492,12 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 let ask = CoverLookup.Album(title: a.title, artist: a.artist, frames: a.tracks.map { $0.frames },
                                             exact: a.tracks.allSatisfy { $0.sampleRate == 44100 })
                 var got = false
+                var small: String?
                 switch await CoverLookup.find(ask) {
-                case let .found(image, release, how):
+                case let .found(image, release, how, larger):
                     if let img = UIImage(data: image), let jpg = img.scaledJPEG(maxSide: 1200), (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil {
                         got = true
+                        if larger { small = release }
                         DirectLog.add("cover found by \(how) (\(release))")
                     }
                 case .none:
@@ -504,6 +517,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                     if got, !i.albums[k].hasCover {
                         i.albums[k].hasCover = true
                         i.albums[k].coverRev += 1
+                        i.albums[k].coverRelease = small
                     }
                 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -528,18 +542,43 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             i.albums[ai].hasCover = true
             i.albums[ai].coverRev += 1
             i.albums[ai].coverAsked = nil
+            i.albums[ai].coverRelease = nil
         }
         return true
     }
 
-    /// 打开一张还没有封面的专辑时：目录里要是有封面图片（多半也还在云上），把这一张小图取下来。每张专辑每次运行只试一回
+    /// 封面是 MIAOW 识别给的小图：点开这张专辑时再要一张大的（那边要现去取，可能要等上一分钟）。
+    /// 要到了换上；那边说没有大的就不再要；这次要不到，小的留着，下次打开 App 再要
+    private func largerCover(_ a: PhoneAlbum) async {
+        #if canImport(MiaowDirect)
+        guard let release = a.coverRelease, mayAsk() else { return }
+        var jpg: Data?
+        switch await CoverLookup.larger(release: release) {
+        case let .picture(d):
+            jpg = UIImage(data: d)?.scaledJPEG(maxSide: 1200)
+            if jpg == nil { return }
+        case .none: break
+        case .notNow: return
+        }
+        change { i in
+            guard let k = i.albums.firstIndex(where: { $0.id == a.id }), i.albums[k].coverRelease == release else { return }
+            i.albums[k].coverRelease = nil
+            if let jpg = jpg, (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil { i.albums[k].coverRev += 1 }
+        }
+        #endif
+    }
+
+    /// 打开一张专辑时。还没有封面的：目录里要是有封面图片（多半也还在云上），把这一张取下来。
+    /// 封面是 MIAOW 识别给的小图的：再要一张大的。每张专辑每次运行各只试一回
     func wantCover(_ id: Int64) {
-        guard let a = album(id), a.kind == .folder, !a.hasCover, a.folder != nil else { return }
+        guard let a = album(id), a.kind == .folder, a.folder != nil, !a.hasCover || a.coverRelease != nil else { return }
         lock.lock()
-        let fresh = coverTried.insert(id).inserted
+        let fresh = a.hasCover ? largerTried.insert(id).inserted : coverTried.insert(id).inserted
         lock.unlock()
         guard fresh else { return }
-        Task.detached(priority: .utility) { _ = await self.ownCover(a) }
+        Task.detached(priority: .utility) {
+            if a.hasCover { await self.largerCover(a) } else { _ = await self.ownCover(a) }
+        }
     }
 
     /// 下载的歌一共占了多少
@@ -1336,6 +1375,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var hasCover = old?.hasCover ?? false
         var coverRev = old?.coverRev ?? 0
         var asked = old?.coverAsked
+        var small = old?.coverRelease
         // 还没有封面的专辑每次扫都再找一遍：后来才放进目录的图片、第一次扫时还在云上的图片，这样才补得上。
         // 封面是从 MIAOW 识别找来的也再看一遍：专辑自己后来有了图片，就换成它自己的
         if old == nil || fresh != nil || !hasCover || asked != nil {
@@ -1356,6 +1396,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 if (try? jpg.write(to: coverURL(id, .folder), options: .atomic)) != nil {
                     hasCover = true
                     asked = nil
+                    small = nil
                 } else if asked == nil {
                     hasCover = false
                 }
@@ -1364,7 +1405,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
         return PhoneAlbum(id: id, kind: .folder, title: title, artist: artist, year: items.compactMap { $0.year }.first ?? old?.year ?? "",
                           genre: items.compactMap { $0.genre }.first ?? old?.genre, label: nil, added: old?.added ?? Int64(Date().timeIntervalSince1970),
-                          tracks: tracks, hasCover: hasCover, coverRev: coverRev, bytes: bytes, folder: folder.id, path: rel, sentLib: old?.sentLib, coverAsked: asked)
+                          tracks: tracks, hasCover: hasCover, coverRev: coverRev, bytes: bytes, folder: folder.id, path: rel, sentLib: old?.sentLib, coverAsked: asked, coverRelease: small)
     }
 }
 
