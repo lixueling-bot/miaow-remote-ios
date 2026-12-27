@@ -625,23 +625,34 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         return best?.url
     }
 
-    /// 0 = 就叫 cover 这类名字，1 = 看名字是封面，5 = 看不出来，9 = 封底、碟面这些（不用）
+    /// 0 = 就叫 cover 这类名字，1 = 看名字是封面，5 = 看不出来，7 = 看不出来、而且是另一张的副本，9 = 封底、碟面这些（不用）
     static func pictureRank(_ base: String) -> Int {
-        let name = base.lowercased()
+        var name = base.lowercased()
+        // “Folder.jpg.jpg”“11.webp.jpg”：多带的那个扩展名不算名字
+        while ["jpg", "jpeg", "png", "webp"].contains((name as NSString).pathExtension) { name = (name as NSString).deletingPathExtension }
         if imageNames.contains(name) { return 0 }
         if ["封底", "背面", "碟面", "盘面", "内页", "侧面", "侧标"].contains(where: { name.contains($0) }) { return 9 }     // 不翻译
         if ["封面", "正面", "盒面"].contains(where: { name.contains($0) }) { return 1 }     // 不翻译
-        // 最后一段英文词（后面的编号不算：cover1、back 2）
-        var words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        // 拆成一段一段：连着的英文字母算一段，数字、汉字各算各的（“穆特卡门幻想曲BACK”的最后一段是 back，“cover1”是 cover）
+        var words: [String] = []
+        var kind = 0
+        for c in name {
+            let k = c.isASCII && c.isLetter ? 1 : c.isNumber ? 2 : c.isLetter ? 3 : 0
+            if k == 0 { kind = 0; continue }
+            if k == kind, !words.isEmpty { words[words.count - 1].append(c) } else { words.append(String(c)) }
+            kind = k
+        }
+        // 后面的编号不算：cover1、back 2
         while let w = words.last, w.allSatisfy({ $0.isNumber }) { words.removeLast() }
-        var last = words.last ?? ""
-        while let c = last.last, c.isNumber { last.removeLast() }
+        let last = words.last ?? ""
         if ["back", "rear", "backcover", "rearcover", "inlay", "tray", "booklet", "inside", "disc", "disk", "cd", "dvd", "label", "matrix", "spine", "obi"].contains(last) { return 9 }
         // “Back Cover”“back_cover”是封底；“Get Back-cover”是专辑《Get Back》的封面（横线前面是专辑名）
         if last == "cover", words.count >= 2, ["back", "rear", "inside", "inner", "tray"].contains(words[words.count - 2]) {
             if words.count == 2 || name.range(of: #"(back|rear|inside|inner|tray)[ _]?cover[ _0-9]*$"#, options: .regularExpression) != nil { return 9 }
         }
         if ["cover", "front", "folder", "album"].contains(last) { return 1 }
+        // “ml_001 - 副本.jpg”“cover copy.jpg”：有原件就用原件
+        if last == "copy" || name.contains("副本") || name.contains("拷贝") { return 7 }     // 不翻译
         return 5
     }
 

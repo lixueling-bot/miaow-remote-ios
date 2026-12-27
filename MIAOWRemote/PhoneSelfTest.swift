@@ -91,6 +91,8 @@ enum PhoneSelfTest {
             (["Get Back-back.png", "Get Back-cover.png"], "Get Back-cover.png"), (["a.jpg", "cover.jpg", "front cover.jpg"], "cover.jpg"),
             ([".cover.jpg.icloud", "01 song.flac"], "cover.jpg"), ([".DS_Store", "notes.txt"], "-"), (["Back Cover.jpg"], "-"),
             (["Disc1.jpg", "Booklet03.jpg", "IMG_0412.jpg"], "IMG_0412.jpg"),
+            (["穆特卡门幻想曲BACK.jpg", "穆特卡门幻想曲COVER.jpg"], "穆特卡门幻想曲COVER.jpg"), (["ml_001 - 副本.jpg", "ml_001.jpg", "CD.jpg"], "ml_001.jpg"),     // 不翻译
+            (["11.webp.jpg", "22.webp.jpg"], "11.webp.jpg"), (["cd.jpg"], "-"), (["云淡风清.jpg"], "云淡风清.jpg"), (["a.jpg", "Folder.jpg.jpg"], "Folder.jpg.jpg"),     // 不翻译
         ]
         let wrong = cases.filter { pick($0.0) != $0.1 }.map { "\($0.0) gives \(pick($0.0))" }
         check(wrong.isEmpty, "which picture of a directory is the cover (\(cases.count) sets of names)" + (wrong.isEmpty ? "" : ": " + wrong.joined(separator: "; ")))
