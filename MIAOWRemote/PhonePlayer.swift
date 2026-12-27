@@ -320,10 +320,11 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         fetching = at
         engine?.stop()                      // 别让上一首接着响
         DirectLog.add("fetching from the cloud: \(it.track.title)")
+        let album = it.album, k = it.k
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
-                let t = try await self.lib.resolve(album: it.album, track: it.k)
+                let t = try await self.lib.resolve(album: album, track: k)
                 self.fetched(round, at, t, nil)
             } catch {
                 self.fetched(round, at, nil, error)
@@ -357,18 +358,23 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             guard ahead.isEmpty else { return }
             ahead.insert(name)
             DirectLog.add("fetching ahead: \(it.track.title)")
+            let album = it.album, k = it.k, title = it.track.title
             Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
-                let t = try? await self.lib.resolve(album: it.album, track: it.k)
-                self.lock.lock()
-                defer { self.lock.unlock() }
-                self.ahead.remove(name)
-                guard let t = t else { DirectLog.add("! could not fetch ahead: \(it.track.title)"); return }
-                DirectLog.add("fetched ahead: \(t.title), \(t.frames) frames")
-                if self.update(t) { self.regive() }
+                let t = try? await self.lib.resolve(album: album, track: k)
+                self.aheadDone(name, title, t)
             }
             return
         }
+    }
+
+    private func aheadDone(_ name: String, _ title: String, _ t: PhoneTrack?) {
+        lock.lock()
+        defer { lock.unlock() }
+        ahead.remove(name)
+        guard let t = t else { DirectLog.add("! could not fetch ahead: \(title)"); return }
+        DirectLog.add("fetched ahead: \(t.title), \(t.frames) frames")
+        if update(t) { regive() }
     }
 
     /// 人点了停、暂停、别的歌：不等云上那首了
