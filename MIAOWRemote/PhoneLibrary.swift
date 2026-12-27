@@ -928,8 +928,9 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             (frames, key, sha) = (n, r.key ?? "", r.sha)
         } catch {
             DirectLog.add("! \(t.title): not fetched from the computer: \((error as? APIError)?.message ?? error.localizedDescription)")
-            // 电脑没连上、半路断了：是“取不过来”；电脑答了话但给不出这首（源文件不在了、读不出来）：是这首歌的事
-            if let e = error as? APIError, !e.unreachable { throw PhonePCMError.source(e.message) }
+            // 电脑没连上、半路断了：是“取不过来”；电脑答了话但给不出这首（源文件不在了、读不出来）：是这首歌的事。
+            // 它回 500 是说这个文件它读不出来、转不了，再问也一样：放到这首时跳过去
+            if let e = error as? APIError, !e.unreachable { throw PhonePCMError.source(e.message, skip: e.status == 500) }
             throw PhonePCMError.computer
         }
         var out = t
@@ -1066,8 +1067,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 try await Task.sleep(nanoseconds: 5_000_000_000)
                 continue
             }
-            if let b = body, let e = try? JSONDecoder().decode(ErrorBody.self, from: b), let m = e.error { throw APIError(message: m) }
-            throw APIError(message: code == 503 ? L("电脑一直没有把这首歌备好") : L("播放器回了 HTTP \(code)"))
+            if let b = body, let e = try? JSONDecoder().decode(ErrorBody.self, from: b), let m = e.error { throw APIError(message: m, status: code) }
+            throw APIError(message: code == 503 ? L("电脑一直没有把这首歌备好") : L("播放器回了 HTTP \(code)"), status: code)
         }
     }
 

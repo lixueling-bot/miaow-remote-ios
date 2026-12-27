@@ -441,6 +441,12 @@ enum PhoneSelfTest {
             guard let api = store.api else { return nil }
             return try? await api.get("/v1/album", ["id": String(id)])
         }
+        /// 对那台假电脑说一句（只有它懂的 /test/…）
+        func tell(_ path: String) async -> Bool {
+            guard let u = URL(string: (desktop.hasSuffix("/") ? String(desktop.dropLast()) : desktop) + path),
+                  let (_, r) = try? await URLSession.shared.data(from: u) else { return false }
+            return (r as? HTTPURLResponse)?.statusCode == 200
+        }
 
         // ---- 1. 进手机直连：电脑的专辑也在墙上 ----
         store.startPhone()
@@ -513,6 +519,21 @@ enum PhoneSelfTest {
         log("first sound \(f1(Date().timeIntervalSince(asked))) s after the tap")
         check(await wait(30) { lib.album(other.id)?.tracks[2].known == true }, "the song after it is fetched ahead")
         check(lib.album(other.id)?.tracks[0].known == false, "the song before it, never asked for, is not fetched")
+
+        // ---- 4b. 电脑说读不出来的那首：跳过去放下一首，说是哪首、为什么 ----
+        check(await tell("/test/bad?id=\(-p4.tracks[0].id)"), "the stand-in computer now cannot read the first song of that album")
+        await store.playAlbum(other.id)
+        // （上一步点的就是第二首，可能还在放着：先等“跳过了”这句话出来，再看放的是哪首）
+        check(await wait(30) { status().contains(other.tracks[0].title) && status().contains("cannot be read") },
+              "the album is played from its first song, which the computer cannot read: it says which song was skipped and the computer's reason (\(status()))")
+        check(await wait(30) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == other.tracks[1].id },
+              "and the next song plays (\(store.state?.track?.title ?? "-"))")
+        check(lib.album(other.id)?.tracks[0].known == false, "the skipped song is not on the phone")
+        await shot("25-wall-skipped", page: "now")
+        await store.next()
+        check(await wait(20) { store.state?.playing == true && store.state?.track?.id == other.tracks[2].id && (store.state?.status ?? "x").isEmpty },
+              "next: the song after it plays and the note is gone (\(status()))")
+        check(await tell("/test/bad?id=0"), "the stand-in computer reads every song again")
 
         // ---- 5. 电脑又不在了：没取过的那首放不了，说一句为什么 ----
         log("DESKTOP down")

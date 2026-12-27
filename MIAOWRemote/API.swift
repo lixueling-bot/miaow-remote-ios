@@ -5,6 +5,7 @@ import UIKit
 struct APIError: LocalizedError {
     let message: String
     var unreachable = false     // 网络层就没连上（超时、拒绝连接），不是播放器回了错
+    var status = 0              // 播放器回的 HTTP 状态（从电脑取歌时记下：500 是这首歌它读不出来）
     var errorDescription: String? { message }
 }
 

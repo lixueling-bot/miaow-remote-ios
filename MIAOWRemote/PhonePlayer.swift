@@ -187,6 +187,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var fetchRound = 0              // 每次重新安排要放什么就加一：过时的“取到了”不算数
     private var fetchNote: String?          // 取不下来时给人看的话
     private var ahead: Set<String> = []     // 正在提前取的后面几首
+    private var aheadBad: [String: Date] = [:]      // 提前取的时候电脑说读不出来的：一分钟内不再提前去问，先取它后面的
+    private var skipNote: String?           // 跳过了一首电脑读不出来的歌：这句话留到跳到的那首放完，或者人点了别的
+    private var skipFor = ""                // 跳到的那首
 
     /// 截图自检用：-shotDirect 127.0.0.1:7373 连电脑上的假转盘
     private static var testAddress: (String, UInt16)? {
@@ -364,6 +367,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         if fetching == nil, s.phase == .playing, let t = s.track, t.key != lastPlayed {
             lastPlayed = t.key
             if let e = items.first(where: { $0.track.key == t.key }) { remember(e) }
+            if skipNote != nil {
+                if skipFor.isEmpty { skipFor = t.key } else if skipFor != t.key { skipNote = nil }
+            }
             // 放到“接着放这张”的那张了
             if let q = queuedAlbum, items.indices.contains(pos), items[pos].album == q { queuedAlbum = nil }
         }
@@ -574,7 +580,19 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         } else {
             DirectLog.add("! could not fetch: \(error.map { AudioTags.text($0) } ?? "?")")
             // 电脑里的歌取不过来，说的是电脑那头的事；别的是云上的歌
-            fetchNote = (error as? PhonePCMError).flatMap { $0.far ? $0.localizedDescription : nil } ?? L("这首歌还在云上，现在取不下来。请看看手机的网络")
+            let why = (error as? PhonePCMError).flatMap { $0.far ? $0.localizedDescription : nil } ?? L("这首歌还在云上，现在取不下来。请看看手机的网络")
+            // 电脑说这首歌它读不出来（文件坏了、这种格式它转不了）：等也没用，跳过去放下一首，话留在界面上。
+            // 只点了这一首、单曲循环、后面没有歌了：停在这里
+            if case .source(_, skip: true)? = error as? PhonePCMError, !single, repeatMode != "track", items.indices.contains(at), items.indices.contains(at + 1) {
+                let title = items[at].track.title
+                DirectLog.add("the computer cannot read it: on to the next song")
+                lastPlayed = ""
+                give(e, play: at + 1)
+                skipNote = L("跳过了“\(title)”。\(why)")
+                skipFor = ""
+                return
+            }
+            fetchNote = why
             idle = true
             settle()
         }
@@ -586,24 +604,36 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         for at in (pos + 1)..<min(items.count, pos + 3) where !ready(items[at]) {
             let it = items[at]
             let name = "\(it.album)/\(it.k)"
+            if let said = aheadBad[name], Date().timeIntervalSince(said) < 60 { continue }
             guard ahead.isEmpty else { return }
             ahead.insert(name)
             DirectLog.add("fetching ahead: \(it.track.title)")
             let album = it.album, k = it.k, title = it.track.title
             Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
-                let t = try? await self.lib.resolve(album: album, track: k)
-                self.aheadDone(name, title, t)
+                do {
+                    let t = try await self.lib.resolve(album: album, track: k)
+                    self.aheadDone(name, title, t, bad: false)
+                } catch {
+                    var bad = false
+                    if case .source(_, skip: true)? = error as? PhonePCMError { bad = true }
+                    self.aheadDone(name, title, nil, bad: bad)
+                }
             }
             return
         }
     }
 
-    private func aheadDone(_ name: String, _ title: String, _ t: PhoneTrack?) {
+    private func aheadDone(_ name: String, _ title: String, _ t: PhoneTrack?, bad: Bool) {
         lock.lock()
         defer { lock.unlock() }
         ahead.remove(name)
-        guard let t = t else { DirectLog.add("! could not fetch ahead: \(title)"); return }
+        guard let t = t else {
+            DirectLog.add("! could not fetch ahead: \(title)" + (bad ? " (the computer cannot read it)" : ""))
+            // 电脑读不出来的那首先放一边，接着取它后面的：轮到它时跳过去，后面那首就已经在手机上了
+            if bad { aheadBad[name] = Date(); prefetch() }
+            return
+        }
         DirectLog.add("fetched ahead: \(t.title), \(t.frames) frames")
         if update(t) { regive() }
     }
@@ -613,6 +643,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         fetchRound += 1
         fetching = nil
         fetchNote = nil
+        skipNote = nil
         waitingCart = false
     }
 
@@ -876,6 +907,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             return items.indices.contains(at) && lib.album(items[at].album)?.kind == .downloaded ? L("正在从电脑取这首歌") : L("正在从云上取这首歌")
         }
         if let n = fetchNote { return n }
+        if let n = skipNote { return n }
         // 接着一块手机驱动不了的转盘：声音走手机自己的输出，但要说清楚为什么没走转盘
         let board = cart.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
         switch st.error ?? (cart.error == "board" ? "board" : nil) {
@@ -985,7 +1017,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func post(_ path: String, _ b: [String: Any]) -> (Data, Int) {
         func num(_ k: String) -> Int64 { (b[k] as? NSNumber)?.int64Value ?? 0 }
         guard engine != nil, let e = out else { return fail(503, L("手机直连没有打开")) }
-        if path != "/v1/open_album", path != "/v1/repeat" { lost = nil }      // 人点了别的：转盘接回来也不自己接着放了
+        if path != "/v1/open_album", path != "/v1/repeat" { lost = nil; skipNote = nil }      // 人点了别的：转盘接回来也不自己接着放了
         defer { settle() }
         switch path {
         case "/v1/play":
