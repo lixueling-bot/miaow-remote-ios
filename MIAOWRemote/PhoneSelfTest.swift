@@ -81,7 +81,7 @@ enum PhoneSelfTest {
             + "under 4 kB \(r.broken), place \(r.place), found \(r.resolved), granted \(r.granted), bookmark \(r.bookmark ?? "-"), error \(r.error ?? "-"), \(f1(r.seconds)) s"
     }
 
-    /// 目录里的图片默认当封面：哪一张算封面；后来才放进目录的、还在云上的，取到以后自己换掉歌里带的那张
+    /// 专辑自己的封面：目录里的哪一张图片算封面；歌里带的排在目录图片前面
     private static func pictures(_ lib: PhoneLibrary, folder: Int64, album a: PhoneAlbum, dir: URL) async {
         func pick(_ names: [String]) -> String { PhoneLibrary.bestPicture(names.map { URL(fileURLWithPath: "/x/" + $0) })?.lastPathComponent ?? "-" }
         let cases: [([String], String)] = [
@@ -98,23 +98,17 @@ enum PhoneSelfTest {
         check(wrong.isEmpty, "which picture of a directory is the cover (\(cases.count) sets of names)" + (wrong.isEmpty ? "" : ": " + wrong.joined(separator: "; ")))
 
         check(a.coverSource == "tag" && a.dirPicture == "", "the cover came from inside the file, the directory has no picture (\(a.coverSource ?? "-"), \(a.dirPicture ?? "-"))")
-        // 两张不一样颜色的图片：一张封底、一张封面。封面那张假装还在云上
+        // 后来目录里放进了两张图片（一张封底、一张封面）：记下哪张是封面，可是歌里带的排在目录图片前面，封面不换
         func picture(_ c: UIColor) -> Data? {
             UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300)).image { g in c.setFill(); g.fill(CGRect(x: 0, y: 0, width: 300, height: 300)) }.jpegData(compressionQuality: 0.9)
         }
         let front = dir.appendingPathComponent("selftest-COVER.jpg"), back = dir.appendingPathComponent("selftest-BACK.jpg")
         guard (try? picture(.systemTeal)?.write(to: front)) != nil, (try? picture(.systemRed)?.write(to: back)) != nil else { check(false, "two pictures written into the album's directory"); return }
-        PhoneLibrary.pretend(cloud: front.path, seconds: 3)
         await lib.rescan(folder)
+        await sleep(3)
         let b = lib.album(a.id)
-        check(b?.dirPicture == "selftest-COVER.jpg" && b?.coverSource == "tag" && b?.coverRev == a.coverRev,
-              "a cover picture in the directory that is still in the cloud: noted, the cover from the file stays for now (\(b?.dirPicture ?? "-"), \(b?.coverSource ?? "-"))")
-        check(await wait(15) { lib.album(a.id)?.coverSource == "dir" && (lib.album(a.id)?.coverRev ?? 0) > a.coverRev },
-              "once it is fetched, the directory's picture replaces the cover from the file by itself (\(lib.album(a.id)?.coverSource ?? "-"))")
-        let rev = lib.album(a.id)?.coverRev
-        await lib.rescan(folder)
-        await sleep(1)
-        check(lib.album(a.id)?.coverSource == "dir" && lib.album(a.id)?.coverRev == rev, "scanning again keeps the directory's picture and does not fetch it again")
+        check(b?.dirPicture == "selftest-COVER.jpg", "of two pictures put into the directory later, the cover is noted, not the back cover (\(b?.dirPicture ?? "-"))")
+        check(b?.coverSource == "tag" && b?.coverRev == a.coverRev, "the cover from inside the file stays: it comes before the directory's picture (\(b?.coverSource ?? "-"))")
     }
 
     /// 文件夹扫描：FLAC（带标签和内嵌封面的、不带的）、认不得的格式、照系统给的地址加的文件夹、只有读不了的格式的文件夹
@@ -640,19 +634,26 @@ enum PhoneSelfTest {
         #endif
     }
 
-    /// 第九种跑法（-selfTestCovers 1 -coverServer http://假服务器）：没有封面的专辑去问一张封面。问的是脚本起的假服务器：
-    /// 它只认得 “Two Discs” 这一张（凭每首歌的长度，给的专辑名和艺人都对不上），别的都说没有
+    /// 第九种跑法（-selfTestCovers 1 -coverServer http://假服务器）：每张专辑都去问封面，认出来的用它给的（比专辑自己的优先）。
+    /// 问的是脚本起的假服务器：它只认得 “Two Discs” 这一张（凭每首歌的长度，给的专辑名和艺人都对不上），别的都说没有。
+    /// “Two Discs” 的目录里先放一张图片：它先当封面，认出来以后换成服务给的
     private static func runCovers() async {
         let lib = PhoneLibrary.shared
         log("start (covers for albums that have none), stand-in service \(UserDefaults.standard.string(forKey: "coverServer") ?? "-")")
         guard let path = UserDefaults.standard.string(forKey: "selfTestFolder") else { check(false, "a folder for this test was given"); return }
         #if canImport(MiaowDirect)
+        let own = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300)).image { g in UIColor.systemOrange.setFill(); g.fill(CGRect(x: 0, y: 0, width: 300, height: 300)) }
+        let ownFile = URL(fileURLWithPath: path).appendingPathComponent("Two Discs/cover.jpg")
+        check((try? own.jpegData(compressionQuality: 0.9)?.write(to: ownFile)) != nil, "a picture of its own put into the directory of \"Two Discs\"")
         await lib.addFolder(path: path)
         let fid = lib.folders.first { $0.plainPath == path }?.id ?? -1
         log("  scan: " + line(lib.scanReport(fid)))
         func mine() -> [PhoneAlbum] { lib.albums.filter { $0.folder == fid }.sorted { $0.id < $1.id } }
-        check(mine().count >= 2 && mine().allSatisfy { !$0.hasCover || $0.coverAsked != nil }, "the albums of the folder come without covers (\(mine().count) albums)")
-        check(await wait(40) { mine().first { $0.path == "Two Discs" }?.hasCover == true }, "the album the service knows by its track lengths gets its cover")
+        func two() -> PhoneAlbum? { mine().first { $0.path == "Two Discs" } }
+        check(mine().count >= 2 && mine().allSatisfy { $0.path == "Two Discs" || !$0.hasCover }, "the other albums of the folder come without covers (\(mine().count) albums)")
+        check(two()?.hasCover == true && two()?.dirPicture == "cover.jpg", "the album with a picture in its directory has a cover from the start (\(two()?.coverSource ?? "-"))")
+        check(await wait(40) { two()?.coverSource == "id" && (two()?.coverRev ?? 0) >= 2 },
+              "the album the service knows by its track lengths gets the service's cover in place of its own picture (\(two()?.coverSource ?? "-"), cover changed \(two()?.coverRev ?? 0) times)")
         check(await wait(40) { mine().allSatisfy { $0.coverAsked != nil } }, "every album was asked about")
         let without = mine().filter { !$0.hasCover }
         check(without.count == mine().count - 1, "the albums the service does not know stay without a cover (\(without.map { $0.path ?? "" }.joined(separator: ", ")))")
@@ -668,7 +669,8 @@ enum PhoneSelfTest {
         let asked = mine().map { $0.coverAsked }
         await lib.rescan(fid)
         await sleep(4)
-        check(mine().map { $0.coverAsked } == asked && mine().first { $0.path == "Two Discs" }?.hasCover == true, "scanning again keeps the cover and asks nothing a second time")
+        check(mine().map { $0.coverAsked } == asked && two()?.hasCover == true && two()?.coverSource == "id",
+              "scanning again keeps the service's cover (the directory's picture does not take it back) and asks nothing a second time")
         await shot("23-covers-folder", page: "folder \(fid)")
         #else
         log("this build has no direct module: covers are not looked up, skipped")

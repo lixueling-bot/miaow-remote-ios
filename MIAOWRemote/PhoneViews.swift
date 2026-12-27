@@ -155,7 +155,7 @@ struct PhoneSongsView: View {
             Text("手机上的文件夹")
         } footer: {
             Text(verbatim: L("只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在手机直连时出现在专辑墙上。")
-                 + (lib.folders.isEmpty || !PhoneMode.available ? "" : " " + L("没有封面的专辑，会到 MIAOW 识别找一张。")))
+                 + (lib.folders.isEmpty || !PhoneMode.available ? "" : " " + L("封面先到 MIAOW 识别找；找不到的，用歌里带的或者专辑目录里的图片。")))
         }
     }
 }

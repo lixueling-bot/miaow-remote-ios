@@ -63,7 +63,7 @@ struct PhoneAlbum: Codable, Identifiable, Hashable {
     var coverAsked: Int64?
     // 封面是 MIAOW 识别给的 500 像素小图时：它是哪一张发行的。点开这张专辑时凭它再要一张大的，要到了就清掉
     var coverRelease: String?
-    // 文件夹的：封面是哪来的。"dir" = 专辑目录里的图片（有就用它，最优先），"tag" = 歌里带的，"id" = MIAOW 识别给的。
+    // 文件夹的：封面是哪来的。"id" = MIAOW 识别给的（最优先），"tag" = 歌里带的，"dir" = 专辑目录里的图片（前两样都没有才用）。
     // 没记 = 老版本留下的，不知道
     var coverSource: String?
     // 文件夹的：目录里可以当封面的那张图片叫什么。"" = 看过了，没有；没记 = 还没看过（老版本扫的）
@@ -476,12 +476,12 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     private var askedAgain: Bool { lock.lock(); defer { lock.unlock() }; return lookAgain }
     private func firstLarger(_ id: Int64) -> Bool { lock.lock(); defer { lock.unlock() }; return largerTried.insert(id).inserted }
 
-    /// 给文件夹里的专辑补封面，分两步。
-    /// 第一步（ownCovers）：专辑目录里自己有图片的，用它自己的，不管歌读没读过、封面现在是哪来的。
-    /// 第二步：还是没有封面的（目录里没有图片，歌里也没带），按每首歌的长度、专辑名和艺人去 MIAOW 识别问一张。
+    /// 文件夹里的专辑的封面，先后是：MIAOW 识别认出来的，歌里带的，专辑目录里的图片。分两步做。
+    /// 第一步（ownCovers）：还没有封面、目录里有图片的（图片多半还在云上），先把它自己的图片取下来用上，墙上不空着。
+    /// 第二步：按每首歌的长度、专辑名和艺人去 MIAOW 识别问。认出来的换上它给的封面；认不出来、连不上的，现成的封面不动。
     /// 只问、不传任何东西上去。一次一张，一秒一张；问过了说没有的 30 天内不再问；连不上、那边忙就先停，
-    /// 下次扫描或者打开 App 再接着问。每首歌的长度都知道了才问（还在云上没读过的专辑先不问）；
-    /// 目录里有图片、只是这会儿取不下来的也不问，等它自己的
+    /// 下次扫描或者打开 App 再接着问。每首歌的长度都知道了才问（还在云上没读过的专辑先用现成的）。
+    /// “自动找封面”关着时只做第一步
     func findCovers() {
         guard startLooking() else { return }
         Task.detached(priority: .utility) { [self] in
@@ -497,9 +497,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         while PhoneLibrary.findsCovers, !askedAgain {
             let now = Int64(Date().timeIntervalSince1970)
             guard let a = albums.first(where: { a in
-                guard a.kind == .folder, !a.hasCover, !tried.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
-                guard (a.dirPicture ?? "").isEmpty else { return false }
+                guard a.kind == .folder, !tried.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
                 guard let asked = a.coverAsked else { return true }
+                // 问过了：已经用着它给的封面的不再问（老版本没记来源：问过又有封面的就是）；说没有的 30 天后再问
+                if a.coverSource == "id" || (a.coverSource == nil && a.hasCover) { return false }
                 return now - asked > 30 * 86400
             }) else { break }
             tried.insert(a.id)
@@ -528,7 +529,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             change { i in
                 guard let k = i.albums.firstIndex(where: { $0.id == a.id }) else { return }
                 i.albums[k].coverAsked = now
-                if got, !i.albums[k].hasCover {
+                if got {                    // 认出来的封面最优先：原来用着歌里带的、目录里的，也换成它
                     i.albums[k].hasCover = true
                     i.albums[k].coverRev += 1
                     i.albums[k].coverRelease = small
@@ -540,7 +541,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         #endif
     }
 
-    /// 专辑目录里有封面图片、可是还没用上的（图片还在云上；先用了歌里带的；老版本扫的）：一张一张取下来换上。
+    /// 还没有封面、专辑目录里有图片的（图片多半还在云上，扫描时没去读）：一张一张取下来用上。
     /// 只取图片，不取歌；不经过 MIAOW 识别，所以不看“自动找封面”那个开关。
     /// 哪张取不下来就先跳过；连着三张都取不下来（多半是没有网）这一轮就停
     private func ownCovers() async {
@@ -549,7 +550,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         while failed < 3 {
             let next = albums.first { a in
                 guard a.kind == .folder, a.folder != nil, !tried.contains(a.id) else { return false }
-                return a.coverSource != "dir" && a.dirPicture != ""
+                return !a.hasCover && a.dirPicture != ""
             }
             guard let a = next else { return }
             tried.insert(a.id)
@@ -561,8 +562,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// 专辑目录里自己的封面图片（多半还在云上）：取下来用上，换掉歌里带的或者 MIAOW 识别给的那张。
-    /// true = 用上了；false = 目录里没有能用的图片；nil = 有，但现在取不下来
+    /// 还没有封面的专辑，目录里自己的封面图片（多半还在云上）：取下来用上。
+    /// true = 用上了；false = 目录里没有能用的图片（或者这会儿已经有封面了）；nil = 有，但现在取不下来
     private func ownCover(_ a: PhoneAlbum) async -> Bool? {
         guard let f = a.folder, let base = open(folder: f) else { return false }
         let dir = (a.path ?? "").isEmpty ? base : base.appendingPathComponent(a.path ?? "")
@@ -589,17 +590,16 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             try? fm.startDownloadingUbiquitousItem(at: placeholder)
         }
         guard (try? await PhoneLibrary.fetched(best)) != nil else { return nil }
-        guard let d = try? Data(contentsOf: best), let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200),
-              (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil else {
+        guard let d = try? Data(contentsOf: best), let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200) else {
             note("")            // 取下来了，却不是一张能用的图片：不再来取它
             return false
         }
+        // 等它下载的这一会儿，封面可能已经从别处来了（MIAOW 识别认出来了、读到了歌里带的）：那两样都在它前面，不换
+        guard album(a.id)?.hasCover == false, (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil else { return false }
         change { i in
-            guard let ai = i.albums.firstIndex(where: { $0.id == a.id }) else { return }
+            guard let ai = i.albums.firstIndex(where: { $0.id == a.id }), !i.albums[ai].hasCover else { return }
             i.albums[ai].hasCover = true
             i.albums[ai].coverRev += 1
-            i.albums[ai].coverAsked = nil
-            i.albums[ai].coverRelease = nil
             i.albums[ai].coverSource = "dir"
         }
         return true
@@ -677,11 +677,11 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         #endif
     }
 
-    /// 打开一张专辑时。目录里有封面图片还没用上的（多半还在云上）：把这一张取下来。
+    /// 打开一张专辑时。还没有封面、目录里有图片的（多半还在云上）：把这一张取下来。
     /// 封面是 MIAOW 识别给的小图的：再要一张大的。每张专辑每次运行各只试一回
     func wantCover(_ id: Int64) {
         guard let a = album(id), a.kind == .folder, a.folder != nil else { return }
-        let own = a.coverSource != "dir" && a.dirPicture != ""
+        let own = !a.hasCover && a.dirPicture != ""
         guard own || (a.hasCover && a.coverRelease != nil) else { return }
         lock.lock()
         let first = own ? coverTried.insert(id).inserted : true
@@ -1484,12 +1484,12 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         let title = items.compactMap { $0.album }.first ?? old.map { $0.title == bare ? dirName : $0.title } ?? dirName
         let artists = items.compactMap { $0.track.artist }.filter { !$0.isEmpty }
         let artist = items.compactMap { $0.albumArtist }.first ?? (Set(artists).count == 1 ? artists[0] : old?.artist ?? "")
-        // 封面：目录里的图片文件优先，没有就用歌里带的
         var hasCover = old?.hasCover ?? false
         var coverRev = old?.coverRev ?? 0
-        var asked = old?.coverAsked
-        var small = old?.coverRelease
-        var source = old?.coverSource
+        let asked = old?.coverAsked
+        let small = old?.coverRelease
+        // 老版本没记来源：去 MIAOW 识别问过、又有封面的，就是它给的
+        var source = old?.coverSource ?? (hasCover && asked != nil ? "id" : nil)
         var dirPicture = old?.dirPicture
         // 目录里哪张图片可以当封面，每次扫都看一遍、记下来（后来才放进目录的、改了名的，这样才跟得上）
         let dir = rel.isEmpty ? base : base.appendingPathComponent(rel)
@@ -1498,29 +1498,25 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             best = PhoneLibrary.bestPicture(list)
             dirPicture = best?.lastPathComponent ?? ""
         }
-        // 封面：目录里的图片最优先，没有（或者还在云上）才用歌里带的。封面不是目录里那张的专辑每次扫都再看一遍：
-        // 后来才放进目录的图片、第一次扫时还在云上的图片，这样才换得上；从 MIAOW 识别找来的封面也一样让给它自己的
-        if old == nil || fresh != nil || !hasCover || asked != nil || source != "dir" {
-            var data: Data?
-            var from = "dir"
-            // 图片还在云上的不去读（一读就要等它下载）：扫完以后 findCovers 会把它取下来换上
-            if let b = best, FileManager.default.fileExists(atPath: b.path), !PhoneLibrary.notDownloaded(b, cloud: true) {
+        // 专辑自己的封面：歌里带的在前，目录里的图片在后。MIAOW 识别给的封面比这两样都优先，扫描不动它。
+        // 什么时候再看一遍：新专辑；这次读到了新的歌（可能带着图片）；还没有封面；用着目录里的图片而那张图片换了
+        let repicked = source == "dir" && old?.dirPicture != dirPicture
+        if source != "id", old == nil || fresh != nil || !hasCover || repicked || source == nil {
+            var data = items.compactMap { $0.picture }.first
+            var from = "tag"
+            // 图片还在云上的不去读（一读就要等它下载）：扫完以后 findCovers 会把它取下来
+            if data == nil, source != "tag", let b = best, FileManager.default.fileExists(atPath: b.path), !PhoneLibrary.notDownloaded(b, cloud: true) {
                 data = try? Data(contentsOf: b)
-            }
-            if data == nil {
-                data = items.compactMap { $0.picture }.first
-                from = "tag"
+                from = "dir"
             }
             if let d = data, let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200) {
                 if (try? jpg.write(to: coverURL(id, .folder), options: .atomic)) != nil {
                     hasCover = true
-                    asked = nil
-                    small = nil
                     source = from
-                } else if asked == nil {
-                    hasCover = false
+                    coverRev += 1
                 }
-                coverRev += 1
+            } else if hasCover, source == nil, dirPicture == "" {
+                source = "tag"          // 老版本留下的封面，目录里又没有图片：只能是歌里带的
             }
         }
         return PhoneAlbum(id: id, kind: .folder, title: title, artist: artist, year: items.compactMap { $0.year }.first ?? old?.year ?? "",
