@@ -86,9 +86,46 @@ final class PhoneLibrary: ObservableObject {
     @Published private(set) var rev = 0
     @Published private(set) var jobs: [String: Job] = [:]       // 正在下载的：“曲库|专辑号”→ 进度；正在存到电脑的：“send|专辑号”
     @Published private(set) var scanning: String?               // 正在扫哪个文件夹
+    @Published private(set) var scanned = 0                     // 这次已经读出几张专辑
     @Published private(set) var computerLib: String?            // 现在连着的那台电脑的曲库（没连电脑时是 nil）
 
+    /// 上一次扫一个文件夹看到了什么。一张专辑都没扫出来时，界面照它说原因；也能整段拷贝出来发给我们
+    struct FolderScan {
+        var seconds = 0.0
+        var place = ""                  // 这个文件夹在哪一类地方（不带路径）
+        var resolved = true             // 书签还认得这个文件夹
+        var stale = false
+        var granted = true              // 系统给了访问权
+        var bookmark: String?           // 刚添加时验的：下次打开 App 还找不找得到它
+        var error: String?              // 系统报的错
+        var files = 0
+        var dirs = 0
+        var cloud = 0                   // 还在云上、没有下载到手机的歌
+        var types: [String: Int] = [:]  // 各种扩展名各有几个
+        var audio = 0                   // 格式认得、也在手机上的歌
+        var albums = 0
+        var tracks = 0
+        var unreadable = 0
+        var examples: [String] = []     // 读不出来的头几个：文件名和原因
+
+        /// 扩展名按个数从多到少：“flac 300, jpg 40”
+        var typeList: String { FolderScan.list(types) }
+        /// 是歌、但 MIAOW 还读不了的格式
+        var other: [String: Int] { types.filter { PhoneLibrary.otherAudio.contains($0.key) } }
+        var otherCount: Int { other.values.reduce(0, +) }
+        var otherList: String { FolderScan.list(other) }
+
+        private static func list(_ t: [String: Int]) -> String {
+            t.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(12)
+                .map { "\($0.key.isEmpty ? "(none)" : $0.key) \($0.value)" }.joined(separator: ", ")
+        }
+    }
+
     private let lock = NSLock()
+    private var scans: [Int64: FolderScan] = [:]
+    private struct Access { var resolved: Bool; var stale: Bool; var granted: Bool; var bookmark: String? }
+    private var access: [Int64: Access] = [:]
+    private var busy: Set<Int64> = []                           // 正在扫的文件夹
     private var index = Index()
     private var changes = 1
     private var have = Set<String>()                            // 下载好的：“曲库|专辑号”
@@ -126,6 +163,7 @@ final class PhoneLibrary: ObservableObject {
     /// 歌库改过几次（哪个线程都能问；界面用上面的 rev）
     var revision: Int { lock.lock(); defer { lock.unlock() }; return changes }
     var folders: [PhoneFolder] { lock.lock(); defer { lock.unlock() }; return index.folders }
+    func scanReport(_ folder: Int64) -> FolderScan? { lock.lock(); defer { lock.unlock() }; return scans[folder] }
     func album(_ id: Int64) -> PhoneAlbum? { albums.first { $0.id == id } }
 
     /// 电脑上的这张专辑，手机里有没有下载好的
@@ -429,14 +467,35 @@ final class PhoneLibrary: ObservableObject {
 
     // ---------- 手机上的文件夹 ----------
 
-    /// 添加一个文件夹（系统的文件夹选择给的地址）。只记下它在哪，以后每次从这里读
-    func addFolder(_ url: URL) async {
+    /// 添加一个文件夹（系统的文件夹选择给的地址）。只记下它在哪，以后每次从这里读。记不下来时回 false
+    @discardableResult
+    func addFolder(_ url: URL) async -> Bool {
         let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let mark = try? url.bookmarkData() else { return }
+        guard let mark = try? url.bookmarkData() else {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            return false
+        }
         let f = PhoneFolder(id: newId(), name: url.lastPathComponent, bookmark: mark, plainPath: nil)
+        hold(f.id, url, scoped: scoped, mark: mark)
         change { $0.folders.append(f) }
         await scan(f)
+        return true
+    }
+
+    /// 系统刚给的这个地址，这次运行一直用它（访问权不交回去）。书签是给下次打开 App 用的，这里顺手验一下它管不管用
+    private func hold(_ id: Int64, _ url: URL, scoped: Bool, mark: Data) {
+        var stale = false
+        var later = "cannot be resolved"
+        if let r = try? URL(resolvingBookmarkData: mark, bookmarkDataIsStale: &stale) {
+            let ok = r.startAccessingSecurityScopedResource()
+            if ok { r.stopAccessingSecurityScopedResource() }
+            // 本来就不用另给访问权的地址（App 自己的文件夹）：拿不到“访问权”是正常的
+            later = ok ? "ok" : scoped ? "resolves, access not granted" : "ok, needs no grant"
+        }
+        lock.lock()
+        opened[id] = url
+        access[id] = Access(resolved: true, stale: false, granted: scoped, bookmark: later)
+        lock.unlock()
     }
 
     /// 截图自检用：直接按路径加文件夹
@@ -464,7 +523,7 @@ final class PhoneLibrary: ObservableObject {
         for f in folders { await scan(f) }
     }
 
-    /// 拿到文件夹的访问权（整个 App 运行期间留着：放歌时随时要读）
+    /// 拿到文件夹的访问权（整个 App 运行期间留着：放歌时随时要读）。拿的时候怎么样记在 access 里，扫描记录要用
     private func open(folder id: Int64) -> URL? {
         lock.lock()
         defer { lock.unlock() }
@@ -473,54 +532,194 @@ final class PhoneLibrary: ObservableObject {
         if let p = f.plainPath {
             let u = URL(fileURLWithPath: p, isDirectory: true)
             opened[id] = u
+            access[id] = Access(resolved: true, stale: false, granted: true, bookmark: nil)
             return u
         }
         var stale = false
-        guard let mark = f.bookmark, let u = try? URL(resolvingBookmarkData: mark, bookmarkDataIsStale: &stale) else { return nil }
-        _ = u.startAccessingSecurityScopedResource()
-        opened[id] = u
+        guard let mark = f.bookmark, let u = try? URL(resolvingBookmarkData: mark, bookmarkDataIsStale: &stale) else {
+            access[id] = Access(resolved: false, stale: false, granted: false, bookmark: nil)
+            return nil
+        }
+        let granted = u.startAccessingSecurityScopedResource()
+        access[id] = Access(resolved: true, stale: stale, granted: granted, bookmark: nil)
+        // 书签旧了（文件夹挪过、系统升过级）：趁现在还认得，换一张新的
+        if stale, let fresh = try? u.bookmarkData(), let k = index.folders.firstIndex(where: { $0.id == id }) {
+            index.folders[k].bookmark = fresh
+            if let data = try? JSONEncoder().encode(index) { try? data.write(to: root.appendingPathComponent("index.json"), options: .atomic) }
+        }
+        // 读不了的不记成“已经打开”：下次重新扫描时再试一次
+        if granted || FileManager.default.isReadableFile(atPath: u.path) { opened[id] = u }
         return u
     }
 
+    /// 是歌，但系统解不了、MIAOW 现在也读不了的格式：扫描时只数个数，好告诉人为什么没有扫出来
+    static let otherAudio: Set<String> = ["dsf", "dff", "ape", "wv", "ogg", "oga", "opus", "wma", "tta", "tak", "dts", "mka", "mpc", "iso"]
     private static let audioTypes: Set<String> = ["flac", "wav", "aif", "aiff", "m4a", "mp3", "aac", "caf", "alac"]
     private static let imageNames = ["cover", "folder", "front", "album"]
 
     /// 扫一个文件夹：每个直接放着歌的目录算一张专辑。以前扫过的专辑留着原来的编号
     private func scan(_ f: PhoneFolder) async {
-        guard let base = open(folder: f.id) else { return }
-        await MainActor.run { scanning = f.name }
+        guard begin(f.id) else { return }
+        defer { end(f.id) }
+        let started = Date()
+        var report = FolderScan()
+        let base = open(folder: f.id)
+        let how = accessNote(f.id)
+        report.resolved = how?.resolved ?? false
+        report.stale = how?.stale ?? false
+        report.granted = how?.granted ?? false
+        report.bookmark = how?.bookmark
+        guard let base = base else { keep(report, for: f.id, since: started); return }
+        report.place = PhoneLibrary.place(base)
+        await MainActor.run { scanning = f.name; scanned = 0 }
         defer { Task { @MainActor in self.scanning = nil } }
-        let found = await Task.detached(priority: .utility) { PhoneLibrary.audioFiles(under: base) }.value
+        let seen = await Task.detached(priority: .utility) { PhoneLibrary.look(under: base) }.value
+        report.error = seen.error
+        report.files = seen.files; report.dirs = seen.dirs; report.cloud = seen.cloud; report.types = seen.types
+        report.audio = seen.byDir.values.reduce(0) { $0 + $1.count }
         let before = albums.filter { $0.folder == f.id }
         var now: [PhoneAlbum] = []
-        for (rel, files) in found.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
+        var shown = Date()
+        for (rel, files) in seen.byDir.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
             let old = before.first { $0.path == rel }
             let id = old?.id ?? newId()
-            if let a = await readAlbum(id: id, folder: f, base: base, rel: rel, files: files, old: old) { now.append(a) }
+            if let a = await readAlbum(id: id, folder: f, base: base, rel: rel, files: files, old: old, report: &report) { now.append(a) }
+            let n = now.count
+            DispatchQueue.main.async { self.scanned = n }
+            // 第一次扫：读出几张就先显示几张，不让人对着“0 张专辑”干等
+            if before.isEmpty, !now.isEmpty, Date().timeIntervalSince(shown) > 1.5 {
+                shown = Date()
+                put(now, into: f.id)
+            }
         }
+        report.albums = now.count
+        report.tracks = now.reduce(0) { $0 + $1.tracks.count }
+        // 这次什么都没看到（多半是没拿到访问权）：以前扫出来的先留着，别清空
+        if seen.files == 0, seen.dirs == 0, !before.isEmpty { keep(report, for: f.id, since: started); return }
         let kept = Set(now.map { $0.id })
         for a in before where !kept.contains(a.id) { try? FileManager.default.removeItem(at: coverURL(a.id, .folder)) }
+        put(now, into: f.id)
+        keep(report, for: f.id, since: started)
+    }
+
+    /// 这个文件夹的专辑换成这些（文件夹在扫的时候被拿掉了就不放）
+    private func put(_ list: [PhoneAlbum], into folder: Int64) {
         change { i in
-            i.albums.removeAll { $0.folder == f.id }
-            i.albums.append(contentsOf: now)
+            guard i.folders.contains(where: { $0.id == folder }) else { return }
+            i.albums.removeAll { $0.folder == folder }
+            i.albums.append(contentsOf: list)
         }
     }
 
-    /// base 底下的歌，按所在的目录（相对 base 的路径）分开
-    private static func audioFiles(under base: URL) -> [String: [URL]] {
-        var byDir: [String: [URL]] = [:]
-        guard let e = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return byDir }
-        let root = base.standardizedFileURL.path
-        while let u = e.nextObject() as? URL {
-            guard audioTypes.contains(u.pathExtension.lowercased()) else { continue }
-            let dir = u.deletingLastPathComponent().standardizedFileURL.path
-            let rel = dir.hasPrefix(root) ? String(dir.dropFirst(root.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")) : dir
-            byDir[rel, default: []].append(u)
-        }
-        return byDir
+    private func begin(_ id: Int64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return busy.insert(id).inserted
     }
 
-    private func readAlbum(id: Int64, folder: PhoneFolder, base: URL, rel: String, files: [URL], old: PhoneAlbum?) async -> PhoneAlbum? {
+    private func end(_ id: Int64) {
+        lock.lock()
+        busy.remove(id)
+        lock.unlock()
+    }
+
+    private func accessNote(_ id: Int64) -> Access? {
+        lock.lock()
+        defer { lock.unlock() }
+        return access[id]
+    }
+
+    private func keep(_ r: FolderScan, for id: Int64, since: Date) {
+        var r = r
+        r.seconds = Date().timeIntervalSince(since)
+        lock.lock()
+        scans[id] = r
+        lock.unlock()
+        DispatchQueue.main.async { self.rev += 1 }
+    }
+
+    /// 只重新扫一个文件夹
+    func rescan(_ id: Int64) async {
+        if let f = folders.first(where: { $0.id == id }) { await scan(f) }
+    }
+
+    /// 这个文件夹在哪一类地方。只说类别，不带路径（路径里有人名、账号）
+    private static func place(_ u: URL) -> String {
+        let p = u.path
+        if p.contains("/CoreSimulator/") { return "simulator" }
+        if p.contains("/Mobile Documents/") { return "iCloud Drive" }
+        if p.contains("/File Provider Storage") { return "On My iPhone" }
+        if p.contains("/LiveFiles/") { return "external or network drive" }
+        if p.contains("/Containers/Shared/AppGroup/") || p.contains("/Containers/Data/Application/") { return "another app's folder" }
+        return "other"
+    }
+
+    private struct Seen {
+        var byDir: [String: [String]] = [:]     // 目录（相对文件夹）→ 里面的歌（相对文件夹的路径）
+        var files = 0, dirs = 0, cloud = 0
+        var types: [String: Int] = [:]
+        var error: String?
+    }
+
+    /// 文件夹底下有什么：能读的歌按所在的目录分开，别的只数个数。
+    /// 经过系统的“文件协调”再看：云盘、别的 App 提供的文件夹，不这样可能什么都列不出来
+    private static func look(under base: URL) -> Seen {
+        var seen = Seen()
+        var problem: NSError?
+        var walked = false
+        NSFileCoordinator().coordinate(readingItemAt: base, options: [.withoutChanges], error: &problem) { dir in
+            walked = true
+            walk(dir, into: &seen)
+        }
+        if let e = problem { seen.error = AudioTags.text(e) }
+        if !walked { walk(base, into: &seen) }
+        return seen
+    }
+
+    private static func walk(_ dir: URL, into seen: inout Seen) {
+        // 先列一下最上面这层：列不出来时系统在这里说原因（没有权限、文件夹不在了……）
+        do { _ = try FileManager.default.contentsOfDirectory(atPath: dir.path) } catch {
+            if seen.error == nil { seen.error = AudioTags.text(error) }
+        }
+        guard let e = FileManager.default.enumerator(atPath: dir.path) else {
+            if seen.error == nil { seen.error = "cannot list the folder" }
+            return
+        }
+        while let rel = e.nextObject() as? String {
+            let name = (rel as NSString).lastPathComponent
+            let isDir = (e.fileAttributes?[.type] as? FileAttributeType) == .typeDirectory
+            if name.hasPrefix(".") {
+                // 老式的 iCloud 占位文件 “.歌名.flac.icloud”：歌还在云上
+                if !isDir, name.hasSuffix(".icloud") {
+                    let real = String(name.dropFirst().dropLast(7))
+                    let ext = (real as NSString).pathExtension.lowercased()
+                    seen.files += 1
+                    seen.types[ext, default: 0] += 1
+                    if audioTypes.contains(ext) { seen.cloud += 1 }
+                }
+                if isDir { e.skipDescendants() }
+                continue
+            }
+            if isDir { seen.dirs += 1; continue }
+            let ext = (name as NSString).pathExtension.lowercased()
+            seen.files += 1
+            seen.types[ext, default: 0] += 1
+            guard audioTypes.contains(ext) else { continue }
+            // 只有名字在手机上、内容还在云上的：一读就会把整首下载下来，几百首就是几十 G。不读，只记个数
+            if notDownloaded(dir.appendingPathComponent(rel)) { seen.cloud += 1; continue }
+            seen.byDir[(rel as NSString).deletingLastPathComponent, default: []].append(rel)
+        }
+    }
+
+    private static func notDownloaded(_ u: URL) -> Bool {
+        var st = stat()
+        if lstat(u.path, &st) == 0, st.st_flags & 0x4000_0000 != 0 { return true }      // SF_DATALESS
+        if let v = try? u.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]), v.isUbiquitousItem == true,
+           let d = v.ubiquitousItemDownloadingStatus, d == .notDownloaded { return true }
+        return false
+    }
+
+    private func readAlbum(id: Int64, folder: PhoneFolder, base: URL, rel: String, files: [String], old: PhoneAlbum?, report: inout FolderScan) async -> PhoneAlbum? {
         struct Item {
             var track: PhoneTrack
             var album: String?
@@ -532,10 +731,8 @@ final class PhoneLibrary: ObservableObject {
         }
         var items: [Item] = []
         var bytes: Int64 = 0
-        let root = base.standardizedFileURL.path
-        for u in files {
-            let path = u.standardizedFileURL.path
-            let relFile = path.hasPrefix(root) ? String(path.dropFirst(root.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")) : u.lastPathComponent
+        for relFile in files {
+            let u = base.appendingPathComponent(relFile)
             let values = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let size = Int64(values?.fileSize ?? 0)
             bytes += size
@@ -545,9 +742,19 @@ final class PhoneLibrary: ObservableObject {
                 items.append(Item(track: o, name: u.lastPathComponent))
                 continue
             }
-            guard let m = await AudioTags.read(u) else { continue }
+            // 内嵌的封面一张专辑只要一张：后面的歌不再读（大的有好几 MB，几千首读下来很慢）
+            let wantPicture = !items.contains(where: { $0.picture != nil })
+            guard let m = await AudioTags.read(u, picture: wantPicture) else {
+                report.unreadable += 1
+                if report.examples.count < 5 { report.examples.append("\(u.lastPathComponent): \(AudioTags.why(u))") }
+                continue
+            }
             let frames = m.sampleRate == 44100 ? Int(m.samples) : Int((Double(m.samples) * 44100 / Double(m.sampleRate)).rounded())
-            guard frames > 0 else { continue }
+            guard frames > 0 else {
+                report.unreadable += 1
+                if report.examples.count < 5 { report.examples.append("\(u.lastPathComponent): no audio in it") }
+                continue
+            }
             let t = PhoneTrack(id: 0, title: m.title ?? AudioTags.titleFromName(u.deletingPathExtension().lastPathComponent), artist: m.artist,
                                trackNo: m.trackNo ?? 0, discNo: m.discNo ?? 0, frames: frames, file: relFile, key: key, sha: nil,
                                format: u.pathExtension.uppercased(), sampleRate: m.sampleRate, bits: m.bits)
@@ -608,9 +815,15 @@ struct AudioTags {
     var discNo: Int?
     var picture: Data?
 
-    static func read(_ url: URL) async -> AudioTags? {
-        if url.pathExtension.lowercased() == "flac", let t = flac(url) { return t }
-        return await system(url)
+    static func read(_ url: URL, picture: Bool = true) async -> AudioTags? {
+        if url.pathExtension.lowercased() == "flac", let t = flac(url, picture: picture) { return t }
+        return await system(url, picture: picture)
+    }
+
+    /// 系统报的错，带上是哪一类、第几号（记录里用）
+    static func text(_ error: Error) -> String {
+        let e = error as NSError
+        return "\(e.domain) \(e.code): \(e.localizedDescription)"
     }
 
     /// “01 - 歌名”“01. 歌名”“1 歌名”→ 歌名
@@ -629,7 +842,7 @@ struct AudioTags {
         return Int(s.prefix { $0.isNumber })
     }
 
-    private static func flac(_ url: URL) -> AudioTags? {
+    private static func flac(_ url: URL, picture: Bool) -> AudioTags? {
         guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? h.close() }
         func take(_ n: Int) -> [UInt8]? {
@@ -652,7 +865,7 @@ struct AudioTags {
             last = b[0] & 0x80 != 0
             let type = b[0] & 0x7F
             let len = Int(b[1]) << 16 | Int(b[2]) << 8 | Int(b[3])
-            if type == 0 || type == 4 || (type == 6 && t.picture == nil) {
+            if type == 0 || type == 4 || (type == 6 && picture && t.picture == nil) {
                 guard let d = take(len) else { break }
                 if type == 0, d.count >= 18 {
                     t.sampleRate = Int(d[10]) << 12 | Int(d[11]) << 4 | Int(d[12]) >> 4
@@ -711,7 +924,16 @@ struct AudioTags {
         return t
     }
 
-    private static func system(_ url: URL) async -> AudioTags? {
+    /// 读不出来时，系统是怎么说的（只在出错时问，给扫描记录用）
+    static func why(_ url: URL) -> String {
+        if !FileManager.default.isReadableFile(atPath: url.path) { return "the file cannot be opened" }
+        do {
+            let f = try AVAudioFile(forReading: url)
+            return f.length > 0 ? "no length or sample rate" : "length 0"
+        } catch { return text(error) }
+    }
+
+    private static func system(_ url: URL, picture: Bool) async -> AudioTags? {
         guard let f = try? AVAudioFile(forReading: url), f.length > 0 else { return nil }
         var t = AudioTags()
         t.sampleRate = Int(f.fileFormat.sampleRate)
@@ -723,7 +945,7 @@ struct AudioTags {
         for i in items {
             guard let k = i.commonKey else { continue }
             if k == .commonKeyArtwork {
-                if t.picture == nil { t.picture = try? await i.load(.dataValue) }
+                if picture, t.picture == nil { t.picture = try? await i.load(.dataValue) }
                 continue
             }
             guard let s = try? await i.load(.stringValue), !s.isEmpty else { continue }

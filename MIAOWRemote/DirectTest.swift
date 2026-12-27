@@ -157,13 +157,7 @@ struct DirectTestView: View {
 
     /// 发给我们的记录：App 版本、机型、系统版本，加上模块给的那几行
     private func record(_ r: DirectProbe.Report) -> String {
-        let info = Bundle.main.infoDictionary
-        var sys = utsname()
-        uname(&sys)
-        let model = withUnsafeBytes(of: &sys.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "MIAOW \(version) (\(build)), \(model), iOS \(UIDevice.current.systemVersion)\n" + r.record
+        appAndDeviceLine() + "\n" + r.record
     }
 
     private func copy(_ r: DirectProbe.Report) {

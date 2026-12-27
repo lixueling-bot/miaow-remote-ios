@@ -59,6 +59,54 @@ enum PhoneSelfTest {
     }
     private static func f1(_ x: Double) -> String { String(format: "%.1f", x) }
 
+    private static func line(_ r: PhoneLibrary.FolderScan?) -> String {
+        guard let r = r else { return "no scan report" }
+        return "seen \(r.files) files in \(r.dirs) folders (\(r.typeList)), songs \(r.audio), cloud \(r.cloud), other formats \(r.otherCount), "
+            + "albums \(r.albums), tracks \(r.tracks), unreadable \(r.unreadable)\(r.examples.isEmpty ? "" : " " + r.examples.joined(separator: "; ")), "
+            + "place \(r.place), found \(r.resolved), granted \(r.granted), bookmark \(r.bookmark ?? "-"), error \(r.error ?? "-"), \(f1(r.seconds)) s"
+    }
+
+    /// 文件夹扫描：FLAC（带标签和内嵌封面的、不带的）、认不得的格式、照系统给的地址加的文件夹、只有读不了的格式的文件夹
+    private static func folders(_ lib: PhoneLibrary, first path: String) async {
+        let firstId = lib.folders.first { $0.plainPath == path }?.id ?? -1
+        let r = lib.scanReport(firstId)
+        log("  scan: " + line(r))
+        check(r != nil && r?.unreadable == 0 && r?.cloud == 0, "the folder scan read every song it saw")
+        if let a = lib.albums.first(where: { $0.folder == firstId && $0.path == "FLAC Album" }) {
+            check(a.tracks.count == 2 && a.tracks.allSatisfy { $0.format == "FLAC" }, "the FLAC album has its 2 tracks (\(a.tracks.count))")
+            check(a.title == "自检专辑" && a.artist == "自检乐队", "album name and artist come from the FLAC tags (\(a.title) / \(a.artist))")     // 不翻译
+            check(a.tracks.first?.title == "带标签的一首" && a.tracks.first?.trackNo == 1, "track title and number come from the FLAC tags (\(a.tracks.first?.title ?? "-"))")     // 不翻译
+            check(a.hasCover, "the cover inside the FLAC file is used")
+            check(r?.otherCount == 1, "a format MIAOW cannot read is counted, not read (\(r?.otherCount ?? -1))")
+            let bad = await decode(a)
+            check(bad == nil, "every FLAC folder track decodes" + (bad.map { ": " + $0 } ?? ""))
+        } else {
+            log("  no \"FLAC Album\" inside the test folder: the FLAC checks are skipped")
+        }
+        // 照系统的文件夹选择给的那种地址加（书签那条路）；再加一个里面只有读不了的格式的
+        let parent = (path as NSString).deletingLastPathComponent
+        for (name, albums) in [("Selftest Bookmark", 1), ("Selftest Unsupported", 0)] {
+            let dir = parent + "/" + name
+            guard FileManager.default.fileExists(atPath: dir) else { log("  no \(name) folder: skipped"); continue }
+            let added = await lib.addFolder(URL(fileURLWithPath: dir, isDirectory: true))
+            let f = lib.folders.first { $0.name == name }
+            let n = lib.albums.filter { $0.folder == f?.id }.count
+            let rep = f.flatMap { lib.scanReport($0.id) }
+            log("  \(name): " + line(rep))
+            check(added && f != nil && n == albums, "\(name): added by its address, \(albums) album(s) (\(n))")
+            if albums == 0 {
+                check(rep?.audio == 0 && (rep?.otherCount ?? 0) > 0, "\(name): says the songs are in formats it cannot read")
+                if let id = f?.id { await shot("3b-folder-unreadable", page: "folder \(id)") }
+            } else {
+                check(rep?.bookmark?.hasPrefix("ok") == true, "\(name): the bookmark for the next launch resolves (\(rep?.bookmark ?? "-"))")
+            }
+            if let id = f?.id {
+                lib.removeFolder(id)
+                check(!lib.folders.contains { $0.id == id } && !lib.albums.contains { $0.folder == id }, "\(name): removed again, its albums are gone")
+            }
+        }
+    }
+
     /// 每首歌读头上几帧：第一次读会把整首解出来，下载的还要和电脑给的 SHA 对上
     private static func decode(_ a: PhoneAlbum) async -> String? {
         await Task.detached { () -> String? in
@@ -136,6 +184,7 @@ enum PhoneSelfTest {
                 for t in a.tracks { log("    track \(t.id) \(t.title) frames \(t.frames) \(t.format ?? "?") \(t.sampleRate ?? 0) Hz \(t.bits ?? 0) bit") }
             }
             folderAlbum = found.first
+            await folders(lib, first: path)
             if let a = folderAlbum {
                 let bad = await decode(a)
                 check(bad == nil, "every folder track decodes" + (bad.map { ": " + $0 } ?? ""))

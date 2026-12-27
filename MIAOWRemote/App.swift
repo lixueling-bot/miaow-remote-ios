@@ -123,7 +123,7 @@ struct MainView: View {
     }
 
     #if DEBUG
-    /// 自检截图用：让主界面走到某一页（"albums" / "album 12" / "songs" / "folder" / "more" / "now"）
+    /// 自检截图用：让主界面走到某一页（"albums" / "album 12" / "songs" / "folder" / "folder 7" / "more" / "now"）
     private func show(_ what: String) {
         let p = what.split(separator: " ")
         showNowPlaying = false
@@ -135,7 +135,11 @@ struct MainView: View {
         case "songs", "folder":
             tab = AppSection.more.rawValue
             var np = NavigationPath(); np.append(PhoneSongsRoute())
-            if p[0] == "folder", let f = PhoneLibrary.shared.folders.first { np.append(PhoneFolderRoute(id: f.id)) }
+            if p[0] == "folder" {
+                // "folder" = 第一个文件夹；"folder 7" = 编号 7 的那个
+                let want = p.count > 1 ? Int64(p[1]) : PhoneLibrary.shared.folders.first?.id
+                if let id = want { np.append(PhoneFolderRoute(id: id)) }
+            }
             paths[tab] = np
         case "more":
             tab = AppSection.more.rawValue; paths[tab] = NavigationPath()

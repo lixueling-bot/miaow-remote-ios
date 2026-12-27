@@ -182,7 +182,7 @@ final class Store: ObservableObject {
                 unplugged = 0
                 // 自动切过来才发现这块转盘手机驱动不了：别把人晾在一个放不了歌的页面上，回电脑那边去
                 if cameByCable, computer != nil, PhoneMode.refused {
-                    say(L("接上的这块转盘手机还不能直接驱动，回到电脑上的播放器了"))
+                    say(L("这块转盘手机还驱动不了，已回到电脑"))
                     leavePhone()
                 }
             } else if sawCable {

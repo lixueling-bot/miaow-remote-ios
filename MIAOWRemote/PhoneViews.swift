@@ -1,7 +1,19 @@
 // 更多 → 手机里的歌：从电脑下载的专辑、手机上添加的文件夹，和“手机直连”的开关。
 // 电脑是曲库的家，手机只带一部分出门：下载的可以随时从手机移除；文件夹只是引用，App 不拷贝也不删里面的文件。
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
+
+/// 发给我们的记录的第一行：App 版本、机型、系统版本
+func appAndDeviceLine() -> String {
+    let info = Bundle.main.infoDictionary
+    var sys = utsname()
+    uname(&sys)
+    let model = withUnsafeBytes(of: &sys.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+    let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+    let build = info?["CFBundleVersion"] as? String ?? "?"
+    return "MIAOW \(version) (\(build)), \(model), iOS \(UIDevice.current.systemVersion)"
+}
 
 struct PhoneSongsView: View {
     @EnvironmentObject var store: Store
@@ -24,7 +36,12 @@ struct PhoneSongsView: View {
         }
         .navigationTitle("手机里的歌")
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
-            if case .success(let u) = r { Task { await lib.addFolder(u) } }
+            if case .success(let u) = r {
+                Task { @MainActor in
+                    let added = await lib.addFolder(u)
+                    if !added { store.say(L("这个文件夹记不下来，请换一个再试")) }
+                }
+            }
         }
         .sheet(isPresented: $showTest, onDismiss: { PhoneMode.resumeAfterTest() }) { DirectTestSheet() }
         .task {
@@ -97,7 +114,9 @@ struct PhoneSongsView: View {
                 NavigationLink(value: PhoneFolderRoute(id: f.id)) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(f.name)
-                        Text("\(lib.albums.filter { $0.folder == f.id }.count) 张专辑").font(.caption).foregroundStyle(.secondary)
+                        let n = lib.albums.filter { $0.folder == f.id }.count
+                        Text(verbatim: n == 0 && lib.scanning == nil && lib.scanReport(f.id) != nil ? L("没有扫出专辑，点开看原因") : L("\(n) 张专辑"))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .swipeActions {
@@ -105,7 +124,7 @@ struct PhoneSongsView: View {
                 }
             }
             if let s = lib.scanning {
-                HStack(spacing: 10) { ProgressView(); Text("正在扫描：\(s)").foregroundStyle(.secondary) }
+                HStack(spacing: 10) { ProgressView(); Text("正在扫描：\(s)，已读出 \(lib.scanned) 张").foregroundStyle(.secondary) }
             }
             Button("添加文件夹…") { picking = true }
             if !lib.folders.isEmpty {
@@ -125,6 +144,7 @@ struct PhoneFolderView: View {
     @ObservedObject private var lib = PhoneLibrary.shared
     @Environment(\.navPath) private var path
     let folderId: Int64
+    @State private var copied = false
 
     private var albums: [PhoneAlbum] {
         lib.albums.filter { $0.folder == folderId }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -135,6 +155,7 @@ struct PhoneFolderView: View {
 
     var body: some View {
         let _ = lib.rev
+        let report = lib.scanReport(folderId)
         List {
             Section {
                 ForEach(albums) { a in
@@ -145,11 +166,18 @@ struct PhoneFolderView: View {
                         row(a)
                     }
                 }
-                if albums.isEmpty {
-                    Text("这个文件夹里没有找到歌").foregroundStyle(.secondary)
+                if albums.isEmpty, lib.scanning == nil {
+                    // 一张都没有：照上次扫描看到的，说是为什么
+                    if let r = report {
+                        Text(verbatim: reason(r))
+                    } else {
+                        Text("这个文件夹里没有找到歌").foregroundStyle(.secondary)
+                    }
                 }
             } footer: {
-                if canSend {
+                if albums.isEmpty {
+                    EmptyView()
+                } else if canSend {
                     Text("“存到电脑”把原文件原样传给电脑上的播放器，它收齐以后放进曲库、照常识别。手机上的文件不动。")
                 } else if store.api == nil {
                     Text("连上电脑上的播放器以后，可以把这里的专辑存到电脑。")
@@ -157,8 +185,74 @@ struct PhoneFolderView: View {
                     Text("这台电脑上的播放器还不能收手机传来的专辑，请先把它更新到新版。")
                 }
             }
+            Section {
+                if let s = lib.scanning {
+                    HStack(spacing: 10) { ProgressView(); Text("正在扫描：\(s)，已读出 \(lib.scanned) 张").foregroundStyle(.secondary) }
+                } else {
+                    if let r = report {
+                        ForEach(notes(r), id: \.self) { Text(verbatim: $0).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    Button("重新扫描") {
+                        copied = false
+                        Task { await lib.rescan(folderId) }
+                    }
+                    if let r = report {
+                        Button {
+                            UIPasteboard.general.string = record(r)
+                            copied = true
+                        } label: { Text(verbatim: copied ? L("已拷贝") : L("拷贝扫描记录")) }
+                    }
+                }
+            } footer: {
+                Text("歌没有扫出来或者少了，请把扫描记录拷贝下来发给我们。记录里有文件个数、格式和读不出来的文件名，没有文件夹的位置。")
+            }
         }
         .navigationTitle(lib.folders.first { $0.id == folderId }?.name ?? "")
+        .task {
+            // 还不知道这个文件夹为什么是空的（App 重开过）：扫一遍，好说出原因
+            if albums.isEmpty, lib.scanning == nil, lib.scanReport(folderId) == nil { await lib.rescan(folderId) }
+        }
+    }
+
+    /// 一张专辑都没扫出来时，用人话说原因
+    private func reason(_ r: PhoneLibrary.FolderScan) -> String {
+        if !r.resolved { return L("系统已经找不到这个文件夹了，它可能被挪走或者改了名。请回到上一页把它左滑“不再引用”，再重新添加。") }
+        if r.files == 0, r.dirs == 0 {
+            if !r.granted || r.error != nil { return L("系统没有让 MIAOW 读这个文件夹。请回到上一页把它左滑“不再引用”，再重新添加一次。") }
+            return L("这个文件夹是空的。")
+        }
+        if r.audio == 0, r.cloud > 0 { return L("这里的 \(r.cloud) 首歌还在云上，没有下载到手机。请在“文件”里按住这个文件夹选“立即下载”，下载完再点“重新扫描”。") }
+        if r.audio == 0, r.otherCount > 0 { return L("这里的歌是 MIAOW 现在还读不了的格式（\(r.otherList)）。现在能读 FLAC、WAV、AIFF、M4A、MP3。") }
+        if r.audio == 0 { return L("看到了 \(r.files) 个文件，但里面没有歌（\(r.typeList)）。") }
+        return L("找到了 \(r.audio) 首歌，但一首也读不出来。请把扫描记录发给我们。")
+    }
+
+    /// 扫描结果下面的几行小字：读出了多少，漏了什么
+    private func notes(_ r: PhoneLibrary.FolderScan) -> [String] {
+        var out: [String] = []
+        if r.albums > 0 {
+            out.append(L("看到 \(r.files) 个文件，读出 \(r.albums) 张专辑、\(r.tracks) 首歌。"))
+            if r.cloud > 0 { out.append(L("另有 \(r.cloud) 首还在云上，没有下载到手机，这次没有算进来。")) }
+            if r.otherCount > 0 { out.append(L("有 \(r.otherCount) 个文件是现在还读不了的格式（\(r.otherList)）。")) }
+            if r.unreadable > 0 { out.append(L("有 \(r.unreadable) 个文件读不出来。")) }
+        }
+        if let b = r.bookmark, !b.hasPrefix("ok") { out.append(L("下次打开 MIAOW 时系统可能不让读这个文件夹，到时请重新添加一次。")) }
+        return out
+    }
+
+    /// 发给我们的扫描记录。给开发看的，写英文；只有个数、格式和读不出来的文件名，没有文件夹在哪
+    private func record(_ r: PhoneLibrary.FolderScan) -> String {
+        var lines = [appAndDeviceLine()]
+        lines.append("folder scan: \(r.place.isEmpty ? "?" : r.place), took \(String(format: "%.1f", r.seconds)) s")
+        lines.append("access: folder \(r.resolved ? "found" : "NOT found"), granted \(r.granted ? "yes" : "no"), stale \(r.stale ? "yes" : "no")"
+                     + (r.bookmark.map { ", bookmark for next launch: \($0)" } ?? ""))
+        lines.append("seen: \(r.files) files, \(r.dirs) folders")
+        lines.append("types: \(r.typeList.isEmpty ? "-" : r.typeList)")
+        lines.append("songs on the phone: \(r.audio), still in the cloud: \(r.cloud)")
+        lines.append("read: \(r.albums) albums, \(r.tracks) tracks, \(r.unreadable) unreadable")
+        lines += r.examples.map { "  " + $0 }
+        if let e = r.error { lines.append("error: \(e)") }
+        return lines.joined(separator: "\n")
     }
 
     @ViewBuilder private func row(_ a: PhoneAlbum) -> some View {
