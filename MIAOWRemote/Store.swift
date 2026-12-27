@@ -7,7 +7,9 @@ import SwiftUI
 final class Store: ObservableObject {
     @Published var server: String = UserDefaults.standard.string(forKey: "server") ?? ""
     @Published private(set) var api: API?
-    @Published var info: ServerInfo?
+    @Published var info: ServerInfo? {
+        didSet { PhoneLibrary.shared.setComputer(api?.isLocal == false ? info?.lib : nil) }
+    }
     /// 除了播放位置都在这里。每秒问一次，没变就不发通知：每发一次，开着的页面都要重画，
     /// 正打开的菜单会跟着重做，刚好点在那一下就没反应
     @Published private(set) var state: PlayerState?
@@ -30,18 +32,72 @@ final class Store: ObservableObject {
     private var lastRelocate = Date.distantPast
     private var lostNote: String?           // 找过一次没找到时，播放栏上一直显示这句
 
+    // 线在谁手上谁放：连着电脑时把转盘接到手机上，自动换成手机直连；拔掉了再回到电脑
+    private var switching = false
+    private var sawCable = false            // 这次手机直连期间见过转盘接着
+    private var unplugged = 0               // 连着几秒没见到转盘了
+    private var stayRemote = false          // 线插着，但自己点了回电脑
+
     private var poll: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
     init() {
+        // 上次停在手机直连，这个包里却没有直连模块（比如换回了没带模块的包）：回到原来那台电脑
+        if let u = API.normalize(server), u.host == PhoneMode.url.host, !PhoneMode.available {
+            server = computer ?? ""
+            UserDefaults.standard.set(server, forKey: "server")
+        }
         if let u = API.normalize(server) { api = API(base: u) }
     }
 
     var connected: Bool { api != nil && info != nil }
     var isDemo: Bool { api?.isDemo == true }
+    /// 手机直连：转盘接在手机上，放的是“手机里的歌”
+    var isPhone: Bool { api?.isPhone == true }
+
+    /// 进手机直连之前连着的那台电脑：退出手机直连就回到它
+    private(set) var computer: String? {
+        get { UserDefaults.standard.string(forKey: "computer") }
+        set { UserDefaults.standard.set(newValue, forKey: "computer") }
+    }
 
     /// 演示模式：连到手机里自带的假播放器（DemoPlayer.swift）。“更多”页里退出
     func startDemo() { Task { try? await connect(API.demoURL.absoluteString) } }
+
+    /// 手机直连：转盘用 USB-C 线接在这台手机上，手机自己放（PhonePlayer.swift）。电脑的地址留着，回头还用
+    func startPhone() {
+        guard PhoneMode.available, !isPhone, !switching else { return }
+        if let a = api, !a.isLocal { computer = server }
+        switching = true
+        sawCable = false
+        unplugged = 0
+        Task {
+            try? await connect(PhoneMode.url.absoluteString)
+            switching = false
+        }
+    }
+
+    /// 退出手机直连：放开转盘，回到原来那台电脑（没有就回连接页）。
+    /// byHand：自己点的。线还插着的话，拔掉之前不再自动切回手机直连（比如想回电脑那边再下载几张）
+    func leavePhone(byHand: Bool = true) {
+        guard isPhone else { return }
+        stayRemote = byHand && PhoneMode.plugged
+        let back = computer
+        stop()
+        PhoneMode.leave()
+        api = nil
+        info = nil
+        state = nil
+        albums = []
+        albumsRev = -1
+        linkError = nil
+        server = back ?? ""
+        UserDefaults.standard.set(server, forKey: "server")
+        if let u = API.normalize(server) {
+            api = API(base: u)
+            start()
+        }
+    }
 
     /// 连接页：先问 /v1/info，通了才记下来
     func connect(_ text: String) async throws {
@@ -85,6 +141,8 @@ final class Store: ObservableObject {
 
     func forget() {
         stop()
+        if isPhone { PhoneMode.leave() }
+        computer = nil
         api = nil
         info = nil
         state = nil
@@ -111,7 +169,29 @@ final class Store: ObservableObject {
         poll = nil
     }
 
+    private func followCable() {
+        guard PhoneMode.available, !switching, !isDemo else { return }
+        let plugged = PhoneMode.plugged
+        if !plugged { stayRemote = false }
+        if isPhone {
+            if plugged {
+                sawCable = true
+                unplugged = 0
+            } else if sawCable {
+                unplugged += 1
+                if unplugged >= 5, computer != nil {
+                    say(L("转盘拔掉了，回到电脑上的播放器"))
+                    leavePhone(byHand: false)
+                }
+            }
+        } else if plugged, !stayRemote {
+            say(L("转盘接到手机上了，现在由手机直接放"))
+            startPhone()
+        }
+    }
+
     func refreshState() async {
+        followCable()
         guard let api = api else { return }
         do {
             if info == nil {
@@ -137,7 +217,7 @@ final class Store: ObservableObject {
 
     /// 记下这台播放器的全部地址和电脑名
     private func remember(_ i: ServerInfo, base: URL) {
-        if isDemo { return }     // 演示的“电脑名”别拿去找真播放器
+        if api?.isLocal == true { return }     // 演示、手机直连的“电脑名”别拿去找真播放器
         let port = base.port ?? API.defaultPort
         var list = (i.urls ?? []).compactMap { API.normalize($0)?.absoluteString }
         if let h = i.host, !h.isEmpty, let u = API.normalize("\(h.lowercased()).local:\(port)") { list.append(u.absoluteString) }
@@ -153,7 +233,7 @@ final class Store: ObservableObject {
 
     /// 原来的地址连不上：先试记下的其他地址，再扫一遍 Wi-Fi 网段，找到原来那台（电脑名相同）就换过去
     func relocate() async {
-        guard let cur = api?.base, !relocating else { return }
+        guard let cur = api?.base, api?.isLocal != true, !relocating else { return }
         relocating = true
         lastRelocate = Date()
         defer { relocating = false }

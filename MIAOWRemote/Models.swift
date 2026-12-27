@@ -148,6 +148,9 @@ struct ServerInfo: Codable {
     var host: String?
     var urls: [String]?
     var pairing: Bool?
+    var offline: Int?           // 1 = 这台播放器能把专辑备好给手机下载
+    var `import`: Int?          // 1 = 能收手机传来的文件夹
+    var lib: String?            // 曲库的编号：专辑号只在同一个曲库里有意义
 }
 
 struct ErrorBody: Codable { var ok: Bool?; var error: String? }

@@ -212,7 +212,8 @@ struct CardsView: View {
                 List {
                     if let p = page {
                         if !p.connected {
-                            NoteView(icon: "sdcard", text: p.wanted == true ? L("卡带库没连上（播放器在等它）") : L("这台播放器现在没用卡带库"))
+                            NoteView(icon: "sdcard", text: store.isPhone ? L("转盘没有接上。用 USB-C 线把转盘接到这台手机上。")
+                                     : p.wanted == true ? L("卡带库没连上（播放器在等它）") : L("这台播放器现在没用卡带库"))
                         } else {
                             Section("卡位") { ForEach(p.slots) { s in SlotRow(slot: s) } }
                             if two.axis == nil { songs(p) }
@@ -328,9 +329,14 @@ struct MoreView: View {
 
     private var tools: some View {
         Section {
-            NavigationLink { IdentifyCenterView() } label: { Label("识别中心", systemImage: "wand.and.stars") }
+            if !store.isPhone {      // 识别在电脑上做；手机直连时没有
+                NavigationLink { IdentifyCenterView() } label: { Label("识别中心", systemImage: "wand.and.stars") }
+            }
             NavigationLink { QueueView() } label: { Label("播放队列", systemImage: "list.number") }
             NavigationLink { HistoryView() } label: { Label("最近播放", systemImage: "clock") }
+            if PhoneLibrary.enabled, !store.isDemo {
+                NavigationLink { PhoneSongsView() } label: { Label("手机里的歌", systemImage: "iphone") }
+            }
         }
     }
 
@@ -338,16 +344,20 @@ struct MoreView: View {
         Section("播放器") {
             if store.isDemo {
                 Text("演示模式：专辑都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
+            } else if store.isPhone {
+                Text("手机直连：转盘用 USB-C 线接在这台手机上，由手机自己放“手机里的歌”。").font(.footnote).foregroundStyle(.secondary)
             } else {
                 LabeledContent("地址", value: store.server)
             }
-            if let i = store.info, !store.isDemo {
+            if let i = store.info, store.api?.isLocal == false {
                 if let h = i.host { LabeledContent("电脑", value: h) }
                 if let b = i.build { LabeledContent("播放器版本", value: b) }
             }
             NavigationLink("卡带库") { CardsView() }
             if store.isDemo {
                 Button("退出演示，连接播放器") { store.forget() }
+            } else if store.isPhone {
+                Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
             } else {
                 Button("换一台播放器", role: .destructive) { confirmForget = true }
             }

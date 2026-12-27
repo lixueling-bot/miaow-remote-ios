@@ -4,7 +4,7 @@
 import Foundation
 import UIKit
 
-final class DemoPlayer {
+final class DemoPlayer: LocalBackend {
     private struct Album {
         let id: Int64
         var title: String

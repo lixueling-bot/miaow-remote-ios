@@ -13,6 +13,7 @@ struct ConnectView: View {
     @State private var scanning = false
     @State private var scanned = false
     @State private var sheet: Sheet?
+    @State private var cable = PhoneMode.plugged      // 转盘用 USB-C 线接在这台手机上
 
     private enum Sheet: Identifiable {
         case camera, address, help
@@ -54,6 +55,14 @@ struct ConnectView: View {
         }
         // 去电脑上打开播放器，回来就接着找
         .onChange(of: phase) { p in if p == .active { scanIfNone() } }
+        .task {
+            guard PhoneMode.available else { return }
+            while !Task.isCancelled {
+                let c = PhoneMode.plugged
+                if c != cable { withAnimation { cable = c } }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
     }
 
     // ---------- 上半：唱片和名字 ----------
@@ -77,6 +86,11 @@ struct ConnectView: View {
         VStack(spacing: 14) {
             if let e = error, !busy {
                 Text(e).font(.footnote).foregroundStyle(Theme.error).multilineTextAlignment(.center)
+            }
+            if cable {
+                Button { store.startPhone() } label: { cableRow }.buttonStyle(.plain)
+                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .disabled(busy)
             }
             status
             Button { error = nil; sheet = .camera } label: {
@@ -143,6 +157,22 @@ struct ConnectView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(f.host.isEmpty ? f.name : f.host).font(.body.weight(.medium)).foregroundStyle(.white)
                 Text("点一下就连上").font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(minHeight: 66)
+        .contentShape(Rectangle())
+    }
+
+    /// 转盘接在手机上时多出来的一行：点一下，手机自己放“手机里的歌”，不用电脑
+    private var cableRow: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "cable.connector").font(.title3).foregroundStyle(Theme.accentText).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("转盘接在这台手机上").font(.body.weight(.medium)).foregroundStyle(.white)
+                Text("点一下，用手机直接放").font(.footnote).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)

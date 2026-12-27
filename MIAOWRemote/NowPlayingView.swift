@@ -45,6 +45,7 @@ struct MiniPlayer: View {
         guard let s = s else { return L("正在连接…") }
         if s.preparing == true, let p = s.pending { return L("正在准备：\(p.name)") }
         if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") { return L("演示模式 · 不会出声") }
+        if store.isPhone, let n = s.notice { return n }       // 转盘没接上、转盘出错
         if let n = s.nextName { return L("下一首：\(n)") }
         return [s.track?.artist, s.track?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }

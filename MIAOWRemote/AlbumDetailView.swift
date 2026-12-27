@@ -17,6 +17,8 @@ struct AlbumDetailView: View {
     /// 下面两样露过一次面就把位置留住：点了“播放”它们一消失，曲目表会往上跳，字调大时跳得更多
     @State private var hadQueueButton = false
     @State private var lastWait: String?
+    /// 手机里的歌：这张下载了没有、正在下载到第几首
+    @ObservedObject private var phone = PhoneLibrary.shared
 
     var body: some View {
         Group {
@@ -31,7 +33,8 @@ struct AlbumDetailView: View {
         // 标题一开始就要有字：空着的话系统先不留标题栏的位置，取到名字后标题栏才冒出来，整页往下掉一截
         .navigationTitle(album?.name ?? store.album(albumId)?.name ?? " ")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album { menu(a) } } }
+        // 手机直连时菜单里只有“从手机移除”；文件夹里的专辑连这一项也没有，就不放菜单
+        .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album, !(store.isPhone && phoneItem(a) == .none) { menu(a) } } }
         .sheet(isPresented: $showEdit) {
             if let a = album { EditAlbumView(album: a) { album = $0 }.environmentObject(store) }
         }
@@ -140,6 +143,7 @@ struct AlbumDetailView: View {
                 .buttonStyle(.borderless)     // 不写的话，列表里整行（连封面）都会变成这个按钮
                 .padding(.top, 2)
             }
+            phoneLine(a).padding(.top, 2)
         }
         let now = waitText(a)
         let wait = Text(now ?? lastWait ?? " ").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
@@ -209,16 +213,72 @@ struct AlbumDetailView: View {
     }
 
     private func menu(_ a: AlbumDetail) -> some View {
-        AlbumMenu(ownCover: a.coverSource == "user") { item in
+        AlbumMenu(ownCover: a.coverSource == "user", local: store.isPhone, phone: phoneItem(a)) { item in
             switch item {
             case .edit: showEdit = true
             case .cover: showPhotos = true
             case .resetCover: Task { await post("/v1/album/cover_reset", L("恢复了原来的封面")) }
             case .candidates: showIdentify = true
             case .identify: Task { await runIdentify() }
+            case .download: download(a)
+            case .removeDownload: removeDownload(a)
             }
         }
         .equatable()
+    }
+
+    // ---------- 手机里的歌 ----------
+
+    /// 这台电脑上这张专辑的下载任务（正在下，或者出过错）
+    private func job(_ a: AlbumDetail) -> PhoneLibrary.Job? {
+        guard !store.isPhone, let l = store.info?.lib else { return nil }
+        return phone.jobs[PhoneLibrary.jobKey(lib: l, remote: a.id)]
+    }
+
+    /// 菜单里关于手机的那一项：下载到手机 / 正在下载 / 从手机移除，或者没有
+    private func phoneItem(_ a: AlbumDetail) -> AlbumMenu.Phone {
+        guard PhoneLibrary.enabled, !store.isDemo else { return .none }
+        if store.isPhone { return phone.album(a.id)?.kind == .downloaded ? .remove : .none }
+        guard store.info?.offline == 1, let l = store.info?.lib else { return .none }     // 电脑上的播放器太旧，不会备歌
+        if let j = job(a), j.error == nil { return .downloading }
+        return phone.has(lib: l, remote: a.id) ? .remove : .download
+    }
+
+    /// 资料下面的一小行：正在下载到第几首、哪里没下成、已经在手机里
+    @ViewBuilder private func phoneLine(_ a: AlbumDetail) -> some View {
+        if let j = job(a) {
+            if let e = j.error {
+                Label(e, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Theme.warn)
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(j.total > 0 ? L("正在下载到手机：\(j.done) / \(j.total)") : L("正在下载到手机…"))
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        } else if phoneItem(a) == .remove, !store.isPhone {
+            Label("在手机里", systemImage: "arrow.down.circle.fill").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func download(_ a: AlbumDetail) {
+        guard let api = store.api, let l = store.info?.lib else { return }
+        store.say(L("开始下载到手机。下完之前请让 MIAOW 留在前台"))
+        Task {
+            await phone.download(remote: a.id, lib: l, title: a.name, api: api)
+            if phone.has(lib: l, remote: a.id) { store.say(L("“\(a.name)”已经在手机里了")) }
+        }
+    }
+
+    /// 只删手机上下载的这一份，电脑上的不动
+    private func removeDownload(_ a: AlbumDetail) {
+        if store.isPhone {
+            phone.remove(album: a.id)
+            if !path.wrappedValue.isEmpty { path.wrappedValue.removeLast() }
+        } else if let p = phone.downloaded(lib: store.info?.lib, remote: a.id) {
+            phone.remove(album: p.id)
+        }
+        store.say(L("已从手机移除"))
     }
 
 
@@ -380,25 +440,38 @@ struct EditAlbumView: View {
 /// 右上角的菜单。播放状态每秒刷新，专辑页跟着重画；菜单正开着时要是也被重建，点菜单项就会落空。
 /// 所以单独成一个视图，只有菜单里的内容真变了才重画
 private struct AlbumMenu: View, Equatable {
-    enum Item { case edit, cover, resetCover, candidates, identify }
+    enum Item { case edit, cover, resetCover, candidates, identify, download, removeDownload }
+    enum Phone { case none, download, downloading, remove }
     let ownCover: Bool
+    /// 手机直连：资料、封面、识别都是电脑上的事，这里只留手机的那一项
+    let local: Bool
+    let phone: Phone
     let pick: (Item) -> Void
 
     /// iOS 26 起按钮自带圆底，再套一个圈就重了
     private var moreIcon: String { if #available(iOS 26.0, *) { return "ellipsis" } else { return "ellipsis.circle" } }
 
-    static func == (a: Self, b: Self) -> Bool { a.ownCover == b.ownCover }
+    static func == (a: Self, b: Self) -> Bool { a.ownCover == b.ownCover && a.local == b.local && a.phone == b.phone }
 
     var body: some View {
         Menu {
-            Button { pick(.edit) } label: { Label("编辑资料", systemImage: "pencil") }
-            Button { pick(.cover) } label: { Label("换封面（从相册选）", systemImage: "photo") }
-            if ownCover {
-                Button { pick(.resetCover) } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+            if !local {
+                Button { pick(.edit) } label: { Label("编辑资料", systemImage: "pencil") }
+                Button { pick(.cover) } label: { Label("换封面（从相册选）", systemImage: "photo") }
+                if ownCover {
+                    Button { pick(.resetCover) } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+                }
+                Divider()
+                Button { pick(.candidates) } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
+                Button { pick(.identify) } label: { Label("重新识别", systemImage: "arrow.clockwise") }
+                if phone != .none { Divider() }
             }
-            Divider()
-            Button { pick(.candidates) } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
-            Button { pick(.identify) } label: { Label("重新识别", systemImage: "arrow.clockwise") }
+            switch phone {
+            case .none: EmptyView()
+            case .download: Button { pick(.download) } label: { Label("下载到手机", systemImage: "arrow.down.circle") }
+            case .downloading: Button {} label: { Label("正在下载到手机…", systemImage: "arrow.down.circle") }.disabled(true)
+            case .remove: Button(role: .destructive) { pick(.removeDownload) } label: { Label("从手机移除", systemImage: "iphone.slash") }
+            }
         } label: { Label("更多", systemImage: moreIcon) }
     }
 }

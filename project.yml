@@ -40,7 +40,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIUserInterfaceStyle: Dark
         # iOS 14 起连局域网里的设备要先问用户。权限说明的三种语言在各 .lproj/InfoPlist.strings，这里是兜底的英文
-        NSLocalNetworkUsageDescription: MIAOW connects to the MIAOW player on a computer on your Wi-Fi, so you can pick music and manage your library.
+        NSLocalNetworkUsageDescription: MIAOW connects to the MIAOW player on a computer on your Wi-Fi, so you can pick music and manage your library. It also uses this to talk to a MIAOW transport plugged into this device by USB.
         # 播放器用 Bonjour 广播自己（_miaow._tcp），iOS 14 起要在这里列出才让听
         NSBonjourServices:
           - _miaow._tcp

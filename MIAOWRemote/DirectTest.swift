@@ -22,6 +22,17 @@ struct DirectTestEntry: View {
     #endif
 }
 
+/// 从“手机里的歌”打开的连接测试。没有直连模块时是空的（那时也没有入口）
+struct DirectTestSheet: View {
+    var body: some View {
+        #if canImport(MiaowDirect)
+        DirectTestView()
+        #else
+        EmptyView()
+        #endif
+    }
+}
+
 #if canImport(MiaowDirect)
 import Combine
 import MiaowDirect

@@ -1,0 +1,491 @@
+// 手机直连：转盘用 USB-C 线直接接在手机上，手机自己当播放器，放“手机里的歌”（PhoneLibrary.swift）。
+// 和演示模式一个办法：API 碰到“手机”这个地址时不上网，直接问这里；回的 JSON 和电脑上的播放器字段一样，
+// 所以专辑墙、专辑页、正在播放这些页面都照用。怎么写卡、怎么和转盘说话在直连模块里（源码不在这个仓库）。
+import Foundation
+import UIKit
+
+/// 不上网、在手机里回话的“播放器”：演示模式和手机直连
+protocol LocalBackend: AnyObject {
+    /// 和 HTTP 一样：给请求，回（内容, 状态码）
+    func handle(_ req: URLRequest) -> (Data, Int)
+}
+
+enum PhoneMode {
+    /// 手机直连的“地址”。.invalid 是保留域名，不会真的有这台机器
+    static let url = URL(string: "http://phone.invalid:47880/")!
+
+    /// 这个包里有没有手机直连（直连模块编进来了才有）
+    static var available: Bool {
+        #if canImport(MiaowDirect)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    static func backend() -> LocalBackend? {
+        #if canImport(MiaowDirect)
+        PhonePlayer.shared.start()
+        return PhonePlayer.shared
+        #else
+        return nil
+        #endif
+    }
+
+    /// 离开手机直连：停下，放开转盘
+    static func leave() {
+        #if canImport(MiaowDirect)
+        PhonePlayer.shared.shutdown()
+        #endif
+    }
+
+    /// 连接测试要自己去连转盘，而转盘一次只接一个连接：先让播放这边放开，测完再接回去
+    static func pauseForTest() {
+        #if canImport(MiaowDirect)
+        PhonePlayer.shared.suspend()
+        #endif
+    }
+
+    static func resumeAfterTest() {
+        #if canImport(MiaowDirect)
+        PhonePlayer.shared.unsuspend()
+        #endif
+    }
+
+    /// 转盘现在是不是接在这台手机上
+    static var plugged: Bool {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.plugged
+        #else
+        return false
+        #endif
+    }
+}
+
+#if canImport(MiaowDirect)
+import MiaowDirect
+
+final class PhonePlayer: LocalBackend, PCMProvider {
+    static let shared = PhonePlayer()
+
+    private struct Entry {
+        let album: Int64
+        let k: Int
+        let track: DirectTrack
+    }
+
+    private let lib = PhoneLibrary.shared
+    private let lock = NSRecursiveLock()
+    private var engine: DirectEngine?
+    private var st = DirectState()
+    private var stAt = Date()
+    private var items: [Entry] = []         // 要放的一串：一张专辑，后面可能接着“接着放这张”的那张
+    private var pos = 0                     // 现在放到 items 里的第几首
+    private var base = 0                    // 给引擎的那一串从 items 的第几首开始（单曲循环时只给它一首）
+    private var single = false
+    private var repeatMode = "off"
+    private var queuedAlbum: Int64?
+    private var idle = true                 // 没有让它放东西（停了，或者放完了）
+    private var lastPlayed = ""
+    private var history: [[Int64]] = []     // [时间, 专辑号, 第几首]
+    private var suspended = false           // 连接测试期间放开了转盘
+
+    /// 截图自检用：-shotDirect 127.0.0.1:7373 连电脑上的假转盘
+    private static var testAddress: (String, UInt16)? {
+        guard let s = UserDefaults.standard.string(forKey: "shotDirect") else { return nil }
+        let p = s.split(separator: ":")
+        guard p.count == 2, let port = UInt16(p[1]) else { return nil }
+        return (String(p[0]), port)
+    }
+
+    static var plugged: Bool { testAddress != nil || DirectProbe.plugged() }
+
+    init() {
+        if let d = UserDefaults.standard.data(forKey: "phoneHistory"), let h = try? JSONDecoder().decode([[Int64]].self, from: d) { history = h }
+    }
+
+    // ---------- 引擎 ----------
+
+    func start() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard engine == nil else { return }
+        let t = PhonePlayer.testAddress
+        let e = DirectEngine(config: .usb(host: t?.0, port: t?.1), provider: self)
+        e.onState = { [weak self] s in self?.got(s) }
+        engine = e
+        e.start()
+    }
+
+    func shutdown() {
+        lock.lock()
+        defer { lock.unlock() }
+        engine?.stop()
+        engine?.shutdown()
+        engine = nil
+        st = DirectState()
+        items = []
+        idle = true
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+
+    func suspend() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard engine != nil else { return }
+        suspended = true
+        shutdown()
+    }
+
+    func unsuspend() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard suspended else { return }
+        suspended = false
+        start()
+    }
+
+    /// 引擎报状态（它自己的线程上）
+    private func got(_ s: DirectState) {
+        lock.lock()
+        defer { lock.unlock() }
+        let before = st.phase
+        st = s
+        stAt = Date()
+        if s.phase == .playing || s.phase == .paused || s.phase == .preparing, s.index >= 0 { pos = min(base + s.index, max(0, items.count - 1)) }
+        if s.phase == .playing, let t = s.track, t.key != lastPlayed {
+            lastPlayed = t.key
+            if let e = items.first(where: { $0.track.key == t.key }) { remember(e) }
+            // 放到“接着放这张”的那张了
+            if let q = queuedAlbum, items.indices.contains(pos), items[pos].album == q { queuedAlbum = nil }
+        }
+        // 这一串放完了：按循环的设定再来，或者就停在这
+        if before == .playing, s.phase == .idle, !idle { ended() }
+        // 放歌、写卡的时候屏幕别灭：手机一锁，App 就被系统停下，卡就写不下去了
+        let busy = s.phase == .playing || s.phase == .preparing
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = busy }
+    }
+
+    private func ended() {
+        guard !items.isEmpty, let e = engine else { idle = true; return }
+        if repeatMode == "track" {
+            lastPlayed = ""
+            give(e, play: pos)
+        } else if repeatMode == "album", !single {
+            // 从现在这张专辑的第一首再来
+            var first = pos
+            while first > 0, items[first - 1].album == items[pos].album { first -= 1 }
+            lastPlayed = ""
+            give(e, play: first)
+        } else {
+            idle = true
+        }
+    }
+
+    /// 把要放的一串交给引擎，从 items[at] 放起。单曲循环时只给它这一首，放完它会停，再让它重放
+    private func give(_ e: DirectEngine, play at: Int) {
+        pos = at
+        idle = false
+        if repeatMode == "track" {
+            base = at
+            e.play([items[at].track], at: 0)
+        } else {
+            base = 0
+            e.play(items.map { $0.track }, at: at)
+        }
+    }
+
+    /// 正放着的时候后面要放的变了（循环方式、接着放哪张）：告诉引擎，不打断现在这首
+    private func regive() {
+        guard let e = engine, !idle, items.indices.contains(pos) else { return }
+        if repeatMode == "track" {
+            base = pos
+            e.setQueue([items[pos].track], index: 0, picked: false)
+        } else {
+            base = 0
+            e.setQueue(items.map { $0.track }, index: pos, picked: false)
+        }
+    }
+
+    private func entries(_ a: PhoneAlbum) -> [Entry] {
+        a.tracks.indices.map { k in
+            Entry(album: a.id, k: k, track: DirectTrack(key: "\(a.tracks[k].id)|\(a.tracks[k].key)", title: a.tracks[k].title, frames: a.tracks[k].frames))
+        }
+    }
+
+    private func remember(_ e: Entry) {
+        history.insert([Int64(Date().timeIntervalSince1970), e.album, Int64(e.k)], at: 0)
+        if history.count > 200 { history.removeLast(history.count - 200) }
+        if let d = try? JSONEncoder().encode(history) { UserDefaults.standard.set(d, forKey: "phoneHistory") }
+    }
+
+    // ---------- 引擎来要声音 ----------
+
+    func read(track: DirectTrack, from frame: Int, count: Int) throws -> [UInt8] {
+        try PhonePCM.shared.read(key: track.key, source: { try self.source(track.key) }, from: frame, count: count)
+    }
+
+    private func source(_ key: String) throws -> PhonePCM.Source {
+        guard let id = Int64(key.prefix { $0 != "|" }), let a = lib.album(id / 1000), a.tracks.indices.contains(Int(id % 1000)) else { throw PhonePCMError.unreadable }
+        let t = a.tracks[Int(id % 1000)]
+        guard let u = lib.fileURL(a, t) else { throw PhonePCMError.unreadable }
+        // 下载的那份是电脑转好的 44.1 kHz / 16 位，track 里记的格式是原文件的
+        return PhonePCM.Source(url: u, frames: t.frames, sha: a.kind == .downloaded ? t.sha : nil, bits: a.kind == .downloaded ? 16 : t.bits)
+    }
+
+    // ---------- 入口 ----------
+
+    func handle(_ req: URLRequest) -> (Data, Int) {
+        guard let url = req.url, let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return fail(400, "bad request") }
+        var q: [String: String] = [:]
+        for i in c.queryItems ?? [] { q[i.name] = i.value ?? "" }
+        // 封面只和歌库有关，缩图又要花点时间：不占着播放这边的锁
+        if c.path == "/v1/cover" {
+            guard let a = lib.album(id(q["album"])), let d = lib.coverData(a, size: Int(q["size"] ?? "") ?? 0) else { return fail(404, L("没有封面")) }
+            return (d, 200)
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        if req.httpMethod == "POST" {
+            let b = req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+            return post(c.path, b)
+        }
+        return get(c.path, q)
+    }
+
+    private func id(_ s: String?) -> Int64 { Int64(s ?? "") ?? 0 }
+    private func json(_ o: Any) -> (Data, Int) { ((try? JSONSerialization.data(withJSONObject: o)) ?? Data("{}".utf8), 200) }
+    private func fail(_ code: Int, _ msg: String) -> (Data, Int) {
+        ((try? JSONSerialization.data(withJSONObject: ["ok": false, "error": msg] as [String: Any])) ?? Data(), code)
+    }
+    private func opt(_ v: Any?) -> Any { v ?? NSNull() }
+
+    // ---------- JSON ----------
+
+    private func coverRev(_ a: PhoneAlbum) -> Any { a.hasCover ? "p\(a.id)-\(a.coverRev)" : NSNull() }
+
+    private func quality(_ a: PhoneAlbum) -> String {
+        if a.kind == .downloaded { return "FLAC 16/44.1" }
+        guard let t = a.tracks.first, let r = t.sampleRate, r > 0 else { return "" }
+        let khz = r % 1000 == 0 ? String(r / 1000) : String(format: "%.1f", Double(r) / 1000)
+        return "\(t.format ?? "") \(t.bits.map { $0 > 0 ? "\($0)/" : "" } ?? "")\(khz)".trimmingCharacters(in: .whitespaces)
+    }
+
+    private func track(_ a: PhoneAlbum, _ k: Int, load: Bool = false) -> [String: Any] {
+        let t = a.tracks[k]
+        var d: [String: Any] = [
+            "id": t.id, "title": t.title, "artist": (t.artist?.isEmpty == false ? t.artist! : a.artist), "album_id": a.id, "album": a.title,
+            "cover": coverRev(a), "track_no": t.trackNo, "disc_no": t.discNo, "duration_s": t.seconds,
+            "format": a.kind == .downloaded ? "flac" : (t.format ?? "").lowercased(),
+            "sample_rate": a.kind == .downloaded ? 44100 : (t.sampleRate ?? 44100), "bits": a.kind == .downloaded ? 16 : (t.bits ?? 16), "lossless": true,
+        ]
+        if load {
+            let now = current.map { $0.album == a.id && $0.k == k } ?? false
+            d["load"] = ["state": now && st.phase == .playing ? "ready" : "none", "pct": 0, "wait_s": 0.0, "need_erase": false] as [String: Any]
+        }
+        return d
+    }
+
+    private func track(_ e: Entry) -> [String: Any]? {
+        guard let a = lib.album(e.album), a.tracks.indices.contains(e.k) else { return nil }
+        return track(a, e.k)
+    }
+
+    private func brief(_ a: PhoneAlbum) -> [String: Any] {
+        ["id": a.id, "title": a.title, "artist": a.artist, "year": a.year, "tracks": a.tracks.count, "duration_s": a.seconds,
+         "cover": coverRev(a), "id_state": "matched", "quality": quality(a), "added": a.added]
+    }
+
+    private func detail(_ a: PhoneAlbum) -> [String: Any] {
+        var d = brief(a)
+        d["rev"] = lib.revision
+        d["genre"] = opt(a.genre)
+        d["label"] = opt(a.label)
+        d["cover_source"] = "folder"
+        d["candidates"] = 0
+        d["queued"] = queuedAlbum == a.id
+        d["playing_track"] = opt(current.flatMap { $0.album == a.id && !idle ? a.tracks[$0.k].id : nil })
+        d["tracks"] = a.tracks.indices.map { track(a, $0, load: true) }
+        return d
+    }
+
+    /// 现在这首（正在放、暂停着、正在准备的）
+    private var current: Entry? { !idle && items.indices.contains(pos) ? items[pos] : nil }
+
+    private var notice: String {
+        if st.phase == .disconnected { return L("转盘没有接上。用 USB-C 线把转盘接到这台手机上。") }
+        switch st.error {
+        case nil: return ""
+        case "board": return L("这种转盘手机还不能直接驱动")
+        case "read": return L("这首歌手机读不出来")
+        case let e?: return L("转盘出错：\(e)")
+        }
+    }
+
+    private func state() -> [String: Any] {
+        let cur = current
+        let preparing = st.phase == .preparing
+        let shown = cur.flatMap { track($0) }
+        var position = 0.0
+        if let t = st.track, st.phase == .playing || st.phase == .paused {
+            position = min(st.position + (st.phase == .playing ? Date().timeIntervalSince(stAt) : 0), t.seconds)
+        }
+        let next = repeatMode != "track" && !single && items.indices.contains(pos + 1) && cur != nil ? track(items[pos + 1]) : nil
+        return [
+            "rev": lib.revision, "output": "cart",
+            "state": st.phase == .playing ? "playing" : st.phase == .paused ? "paused" : "stopped",
+            "preparing": preparing, "position_s": position, "duration_s": cur?.track.seconds ?? 0, "can_seek": st.phase == .playing || st.phase == .paused,
+            "track": opt(preparing ? nil : shown), "pending": opt(preparing ? shown : nil),
+            "next_pick": opt(next), "next_text": opt((next?["title"] as? String).map { L("下一首") + "｜" + $0 }),
+            "queued_album": opt(queuedAlbum.flatMap { lib.album($0) }.map { brief($0) }),
+            "single": single, "repeat": repeatMode, "queue_index": pos, "queue_count": items.count,
+            "busy": false, "firmware_busy": false, "status": notice,
+        ]
+    }
+
+    private func artists() -> [[String: Any]] {
+        Dictionary(grouping: lib.albums) { $0.artist }.map { name, l in
+            ["name": name, "albums": l.count, "tracks": l.reduce(0) { $0 + $1.tracks.count }, "cover_album": l[0].id] as [String: Any]
+        }.sorted { ($0["name"] as? String ?? "").localizedStandardCompare($1["name"] as? String ?? "") == .orderedAscending }
+    }
+
+    private func cards() -> [String: Any] {
+        var writing: String?
+        let slots = st.slots.map { s -> [String: Any] in
+            let pct = s.progress.map { Int($0 * 100) }
+            if let p = pct, writing == nil { writing = L("卡位 \(s.n)：写入 \(p)%") }
+            return ["n": s.n, "group": st.group(ofSlot: s.n) ?? "", "state": s.state,
+                    "routed_to": opt(s.port == "A" || s.port == "B" ? s.port : nil), "title": opt(s.title), "track": NSNull(), "part": -1,
+                    "current": false, "protected": s.port == "A" || s.port == "B", "writing_pct": opt(pct), "erasing_s": NSNull()]
+        }
+        return ["connected": st.phase != .disconnected, "firmware": opt(st.firmware), "writing": opt(writing), "slots": slots, "ready": [Any]()]
+    }
+
+    // ---------- 读 ----------
+
+    private func get(_ path: String, _ q: [String: String]) -> (Data, Int) {
+        switch path {
+        case "/v1/info":
+            return json(["name": "MIAOW", "api": 1, "build": L("手机直连"), "host": L("这台手机"), "urls": [String](), "pairing": false] as [String: Any])
+        case "/v1/state":
+            return json(state())
+        case "/v1/albums":
+            var l = lib.albums
+            switch q["sort"] ?? "title" {
+            case "artist": l.sort { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
+            case "year": l.sort { $0.year > $1.year }
+            case "added": l.sort { $0.added > $1.added }
+            default: l.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            }
+            return json(["rev": lib.revision, "total": l.count, "offset": 0, "albums": l.map { brief($0) }] as [String: Any])
+        case "/v1/album":
+            guard let a = lib.album(id(q["id"])) else { return fail(404, L("没有这张专辑")) }
+            return json(detail(a))
+        case "/v1/search":
+            let s = (q["q"] ?? "").trimmingCharacters(in: .whitespaces)
+            let all = lib.albums
+            let al = all.filter { $0.title.localizedCaseInsensitiveContains(s) || $0.artist.localizedCaseInsensitiveContains(s) }
+            let ar = artists().filter { ($0["name"] as? String ?? "").localizedCaseInsensitiveContains(s) }
+            let tr = all.flatMap { a in a.tracks.indices.filter { a.tracks[$0].title.localizedCaseInsensitiveContains(s) }.map { track(a, $0) } }
+            return json(["q": s, "artists": ar, "albums": al.map { brief($0) }, "tracks": Array(tr.prefix(50))] as [String: Any])
+        case "/v1/artists":
+            return json(["rev": lib.revision, "artists": artists()] as [String: Any])
+        case "/v1/artist":
+            return json(["name": q["name"] ?? "", "albums": lib.albums.filter { $0.artist == q["name"] }.map { brief($0) }] as [String: Any])
+        case "/v1/cards":
+            return json(cards())
+        case "/v1/queue":
+            let next = repeatMode != "track" && !single && items.indices.contains(pos + 1) ? track(items[pos + 1]) : nil
+            return json(["index": pos, "single": single, "count": items.count, "tracks": items.compactMap { track($0) },
+                         "next_pick": opt(next), "queued_album": opt(queuedAlbum.flatMap { lib.album($0) }.map { brief($0) })] as [String: Any])
+        case "/v1/history":
+            return json(history.compactMap { h -> [String: Any]? in
+                guard h.count == 3, let a = lib.album(h[1]), a.tracks.indices.contains(Int(h[2])) else { return nil }
+                return ["played_at": h[0], "track": track(a, Int(h[2]))]
+            })
+        case "/v1/identify":
+            return json(["rev": lib.revision, "matched": lib.albums.count, "candidates": 0, "unknown": 0, "none": 0,
+                         "can_identify": false, "catalog": "", "online": "", "busy": false, "status": ""] as [String: Any])
+        default:
+            return fail(404, L("手机直连时没有这一项"))
+        }
+    }
+
+    // ---------- 改 ----------
+
+    private func post(_ path: String, _ b: [String: Any]) -> (Data, Int) {
+        func num(_ k: String) -> Int64 { (b[k] as? NSNumber)?.int64Value ?? 0 }
+        guard let e = engine else { return fail(503, L("手机直连没有打开")) }
+        switch path {
+        case "/v1/play":
+            var a = num("album"), k = Int(num("index"))
+            let one = b["single"] as? Bool ?? false
+            if b["track"] != nil { a = num("track") / 1000; k = Int(num("track") % 1000) }
+            guard let al = lib.album(a), al.tracks.indices.contains(k) else { return fail(404, L("没有这首歌")) }
+            let all = entries(al)
+            single = one
+            items = one ? [all[k]] : all
+            queuedAlbum = nil
+            lastPlayed = ""
+            give(e, play: one ? 0 : k)
+        case "/v1/toggle":
+            switch st.phase {
+            case .playing, .preparing: e.pause()
+            case .paused: e.resume()
+            default: if !items.isEmpty { lastPlayed = ""; give(e, play: min(pos, items.count - 1)) }
+            }
+        case "/v1/pause": e.pause()
+        case "/v1/resume": e.resume()
+        case "/v1/next":
+            guard !items.isEmpty, !idle else { break }
+            if items.indices.contains(pos + 1) {
+                if repeatMode == "track" { lastPlayed = ""; give(e, play: pos + 1) } else { e.next() }
+            } else if repeatMode == "album", !single {
+                lastPlayed = ""
+                give(e, play: 0)
+            } else {
+                e.stop()
+                idle = true
+            }
+        case "/v1/prev":
+            guard !items.isEmpty, !idle else { break }
+            if repeatMode == "track" {
+                lastPlayed = ""
+                give(e, play: st.position > 3 || pos == 0 ? pos : pos - 1)
+            } else {
+                e.previous()
+            }
+        case "/v1/stop":
+            e.stop()
+            idle = true
+        case "/v1/seek":
+            if let s = (b["position_s"] as? NSNumber)?.doubleValue { e.seek(to: max(0, s)) }
+        case "/v1/repeat":
+            repeatMode = b["mode"] as? String ?? "off"
+            regive()
+        case "/v1/queue_album":
+            let on = b["on"] as? Bool ?? true
+            // 去掉原来排着的那张，再接上新的
+            if let q = queuedAlbum, let cut = items.firstIndex(where: { $0.album == q }), cut > pos { items.removeSubrange(cut...) }
+            queuedAlbum = nil
+            if on, let al = lib.album(num("album")), !items.isEmpty, !idle, !single {
+                items.append(contentsOf: entries(al))
+                queuedAlbum = al.id
+            } else if on, let al = lib.album(num("album")) {
+                // 现在没在放：就直接放这张
+                single = false
+                items = entries(al)
+                lastPlayed = ""
+                give(e, play: 0)
+                return json(["ok": true, "result": "playing", "state": state()] as [String: Any])
+            }
+            regive()
+        case "/v1/open_album":
+            break
+        default:
+            return fail(404, L("手机直连时没有这一项"))
+        }
+        return json(["ok": true, "result": path == "/v1/play" ? "playing" : "ok", "state": state()] as [String: Any])
+    }
+}
+#endif

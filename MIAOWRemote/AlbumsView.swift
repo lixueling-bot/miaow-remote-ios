@@ -39,6 +39,8 @@ struct AlbumsView: View {
 
             if let e = store.albumsError, store.albums.isEmpty {
                 NoteView(icon: "wifi.exclamationmark", text: e) { Task { await store.reloadAlbums() } }
+            } else if store.albums.isEmpty, store.isPhone, store.albumsRev >= 0 {
+                NoteView(icon: "iphone", text: L("手机里还没有歌。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。"))
             } else if store.albums.isEmpty {
                 ProgressView().padding(60)
             } else {
@@ -128,12 +130,20 @@ struct AlbumCell: View {
     @Environment(\.dynamicTypeSize) private var type
     /// 字调得很大时一行放不下几个字，多给一行
     private var lines: Int { type.isAccessibilitySize ? 2 : 1 }
+    /// 连着电脑时，这张专辑要是已经下载到手机里了，名字前面有个小记号
+    @ObservedObject private var phone = PhoneLibrary.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             CoverView(album: album.id, rev: album.cover, size: 400)
             Text(album.name).font(.subheadline.weight(.medium)).lineLimit(lines, reservesSpace: sameHeight)
-            Text([album.artist, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(lines, reservesSpace: sameHeight)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if phone.inPhone(album.id) {
+                    Image(systemName: "arrow.down.circle.fill").font(.caption2).foregroundStyle(Theme.accentText)
+                        .accessibilityLabel("在手机里")
+                }
+                Text([album.artist, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(lines, reservesSpace: sameHeight)
+            }
         }
         .contentShape(Rectangle())
     }

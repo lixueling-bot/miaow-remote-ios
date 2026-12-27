@@ -1,2 +1,2 @@
-"NSLocalNetworkUsageDescription" = "MIAOW connects to the MIAOW player on a computer on your Wi-Fi, so you can pick music and manage your library.";
+"NSLocalNetworkUsageDescription" = "MIAOW connects to the MIAOW player on a computer on your Wi-Fi, so you can pick music and manage your library. It also uses this to talk to a MIAOW transport plugged into this device by USB.";
 "NSCameraUsageDescription" = "The camera scans the QR code shown by the MIAOW player on your computer to connect to it.";
