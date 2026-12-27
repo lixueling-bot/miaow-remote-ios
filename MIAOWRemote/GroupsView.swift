@@ -112,7 +112,7 @@ struct GroupsView: View {
                         let on = k == kind
                         Button { kindRaw = k.rawValue; selected = nil } label: {
                             Text(k.title).font(.subheadline.weight(on ? .semibold : .regular))
-                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .padding(.horizontal, 16).padding(.vertical, 7)
                                 .foregroundStyle(on ? Color.white : Color.primary)
                                 .background(Capsule().fill(on ? Theme.accent : Color(uiColor: .secondarySystemFill)))
                                 .contentShape(Capsule())
@@ -135,7 +135,7 @@ struct GroupsView: View {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
                     if kind == .loved { lovedWall } else { names(wide: wide) }
-                } header: { chips }
+                } header: { if kinds.count > 1 { chips } }
             }
         }
         .refreshable { await load() }
