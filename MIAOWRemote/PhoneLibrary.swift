@@ -6,6 +6,7 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import ImageIO
+import Network
 import UIKit
 #if canImport(MiaowDirect)
 import MiaowDirect
@@ -492,7 +493,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     private func coverPass() async {
         await ownCovers()
         #if canImport(MiaowDirect)
-        guard mayAsk() else { return }
+        // 一张专辑问一次、取一张图片，几百张专辑加起来有几十兆：只在 Wi-Fi 上做，不花手机流量（下次扫描、打开 App 再接着问）
+        guard mayAsk(), await PhoneLibrary.onWiFi() else { return }
         var tried: Set<Int64> = []
         while PhoneLibrary.findsCovers, !askedAgain {
             let now = Int64(Date().timeIntervalSince1970)
@@ -510,7 +512,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             var small: String?
             switch await CoverLookup.find(ask) {
             case let .found(image, release, how, larger):
-                if let img = UIImage(data: image), let jpg = img.scaledJPEG(maxSide: 1200), (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil {
+                // 专辑自己有封面的，只有凭每首歌的长度认出来才换；光凭名字对上的可能是另一个版本，不拿它盖掉自己的
+                if how != "lengths", album(a.id)?.hasCover == true {
+                    DirectLog.add("cover found by \(how) only: the album keeps its own")
+                } else if let img = UIImage(data: image), let jpg = img.scaledJPEG(maxSide: 1200), (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil {
                     got = true
                     if larger { small = release }
                     DirectLog.add("cover found by \(how) (\(release))")
@@ -539,6 +544,28 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         #endif
+    }
+
+    /// 现在是不是连着 Wi-Fi（或者网线），不是手机流量、不是别人的热点。自检的时候问的是电脑上的假服务，不管这个
+    private static func onWiFi() async -> Bool {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "coverServer") != nil { return true }
+        #endif
+        return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            let m = NWPathMonitor()
+            let once = Once()
+            m.pathUpdateHandler = { p in
+                guard once.first() else { return }
+                m.cancel()
+                c.resume(returning: p.status == .satisfied && !p.isExpensive && !p.isConstrained)
+            }
+            m.start(queue: DispatchQueue.global(qos: .utility))
+        }
+    }
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func first() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
     }
 
     /// 还没有封面、专辑目录里有图片的（图片多半还在云上，扫描时没去读）：一张一张取下来用上。
