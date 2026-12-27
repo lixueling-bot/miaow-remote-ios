@@ -46,10 +46,10 @@ final class Store: ObservableObject {
     private var toastTask: Task<Void, Never>?
 
     init() {
-        // 上次停在手机直连：打开 App 时不接着当播放机。认得一台电脑就先回它那边当遥控器（转盘要是插在手机上，
-        // 下一秒自己就切回手机直连）；一台电脑也不认得的手机没有可遥控的，留在手机直连。
-        // 这个包里没有直连模块（比如换回了没带模块的包）也回电脑
-        if let u = API.normalize(server), u.host == PhoneMode.url.host, !PhoneMode.available || computer != nil {
+        // 上次停在手机直连：打开 App 时不接着当播放机。认得一台电脑就回它那边当遥控器（转盘要是插在手机上，
+        // 下一秒自己就切回手机直连）；一台电脑也不认得的回找电脑的首页（转盘插着时首页上有一行可以点进手机直连）。
+        // 手机当播放机只有两种情形：转盘插在手机上，或者自己手动选的
+        if let u = API.normalize(server), u.host == PhoneMode.url.host {
             server = computer ?? ""
             UserDefaults.standard.set(server, forKey: "server")
         }
@@ -201,10 +201,10 @@ final class Store: ObservableObject {
                 }
             } else {
                 unplugged += 1
-                // 没有转盘时手机默认是电脑的遥控器：认得一台电脑、又不是手动选的手机自己出声，就回电脑那边。
+                // 没有转盘时手机默认是遥控器：不是手动选的手机自己出声，就回电脑那边（一台电脑也不认得的回找电脑的首页）。
                 // 刚拔线的等 5 秒（线松了一下不算），本来就没插的等 3 秒
-                if computer != nil, !localByHand, unplugged >= (sawCable ? 5 : 3) {
-                    if sawCable { say(L("转盘拔掉了，回到电脑上的播放器")) }
+                if !localByHand, unplugged >= (sawCable ? 5 : 3) {
+                    if sawCable { say(computer != nil ? L("转盘拔掉了，回到电脑上的播放器") : L("转盘拔掉了，已退出手机直连")) }
                     leavePhone(byHand: false)
                 }
             }

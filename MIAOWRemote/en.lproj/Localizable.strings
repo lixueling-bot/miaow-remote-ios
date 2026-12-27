@@ -323,3 +323,4 @@
 "没有封面的专辑，会到 MIAOW 识别找一张。" = "Albums without a cover get one from MIAOW's lookup service.";
 "用手机自己的声音放" = "Play through this device's own sound";
 "手机自己放：没有接转盘，“手机里的歌”从手机自己出声。" = "Playing by itself: no transport is connected, so Songs on This Device play through the device's own sound.";
+"转盘拔掉了，已退出手机直连" = "The transport was unplugged. Direct play has ended.";
