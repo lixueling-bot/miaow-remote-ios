@@ -285,10 +285,10 @@ enum PhoneSelfTest {
         check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
         check(await wait(15) { store.isPhone && store.state != nil && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
         await store.reloadAlbums()
-        check(store.albums.count == lib.albums.count, "album wall shows the phone's \(lib.albums.count) albums (\(store.albums.count))")
+        check(await wait(6) { store.albums.count == lib.albums.count }, "album wall shows the phone's \(lib.albums.count) albums (\(store.albums.count))")
         // 没封面的排在最后：第一张没封面的之后，不该再有带封面的
         let bare = store.albums.firstIndex { $0.cover == nil } ?? store.albums.count
-        check(store.albums[bare...].allSatisfy { $0.cover == nil }, "albums without a cover come last on the album wall (\(store.albums.count - bare) of \(store.albums.count) have none)")
+        check(!store.albums.isEmpty && store.albums[bare...].allSatisfy { $0.cover == nil }, "albums without a cover come last on the album wall (\(store.albums.count - bare) of \(store.albums.count) have none)")
         check(bare < store.albums.count && bare > 0, "the test library has albums with and without a cover (\(bare) with)")
         await shot("5-phone-albums", page: "albums")
 

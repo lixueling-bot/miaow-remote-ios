@@ -306,18 +306,30 @@ final class Store: ObservableObject {
     }
 
     private var loadingAlbums = false
+    private var reloadAgain = false
+    /// 正在载的时候又有人要载（换了排序方式、下拉刷新、曲库变了）：不丢掉，这次完了接着再载一次，
+    /// 要载的人也等到那一次载完才回去。原来是直接回去，列表可能停在旧的排序上
     func reloadAlbums() async {
-        guard let api = api, !loadingAlbums else { return }
+        guard api != nil else { return }
+        if loadingAlbums {
+            reloadAgain = true
+            while loadingAlbums { try? await Task.sleep(nanoseconds: 50_000_000) }
+            return
+        }
         loadingAlbums = true
         defer { loadingAlbums = false }
-        do {
-            let page: AlbumsPage = try await api.get("/v1/albums", ["sort": sort], timeout: 20)
-            albums = page.albums
-            albumsRev = page.rev ?? 0
-            albumsError = nil
-        } catch {
-            albumsError = error.localizedDescription
-        }
+        repeat {
+            reloadAgain = false
+            guard let api = api else { return }
+            do {
+                let page: AlbumsPage = try await api.get("/v1/albums", ["sort": sort], timeout: 20)
+                albums = page.albums
+                albumsRev = page.rev ?? 0
+                albumsError = nil
+            } catch {
+                albumsError = error.localizedDescription
+            }
+        } while reloadAgain
     }
 
     func album(_ id: Int64) -> AlbumBrief? { albums.first { $0.id == id } }
