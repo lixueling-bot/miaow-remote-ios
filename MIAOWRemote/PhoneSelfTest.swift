@@ -96,13 +96,22 @@ enum PhoneSelfTest {
         if let deep = lib.albums.first(where: { $0.folder == firstId && $0.path == "Deep Album" }),
            let ref = lib.albums.first(where: { $0.folder == firstId && ($0.path ?? "").isEmpty })?.tracks.first {
             check(deep.tracks.count >= 3, "the album of 24-bit files is listed (\(deep.tracks.count) tracks)")
+            // 这几首是把 16 位的原曲原样装进更宽的文件里的：出来应当一位不差（不抖动）
+            let untouched = ["deep 24", "deep float", "deep aiff", "deep alac"]
             for t in deep.tracks {
-                let m = await alike(t, ref)
+                // 单声道的文件，转出来左右各加各的抖动（和电脑版一样），所以不能靠“左右相等”认，看歌名
+                let m = await alike(t, ref, mono: t.title.contains("mono"))
                 let kind = "\(t.format ?? "?") \(t.bits ?? 0) bit \(t.sampleRate ?? 0) Hz"
                 check(m.r > 0.99, "\(t.title) (\(kind)) decodes to the same sound as the 16-bit original (match \(String(format: "%.4f", m.r))\(m.note))")
-                if t.sampleRate == 44100, !t.title.contains("mono") {
-                    check(m.diff <= 1, "\(t.title): every sample within one 16-bit step of the original (largest difference \(m.diff))")
+                if untouched.contains(t.title) {
+                    check(m.diff == 0, "\(t.title): 16-bit content inside a wider file comes out untouched (largest difference \(m.diff))")
+                } else if t.title == "deep low bits" {
+                    // 真 24 位的（原曲下面加了不到半个刻度的低位）：抖动、取整以后离原曲不超过一个刻度
+                    check(m.diff == 1, "\(t.title): real 24-bit samples are dithered and stay within one 16-bit step of the original (largest difference \(m.diff))")
                 }
+            }
+            for name in untouched + ["deep low bits", "deep mono", "deep 96"] {
+                check(deep.tracks.contains { $0.title == name }, "the test album has the track \"\(name)\"")
             }
         } else {
             log("  no \"Deep Album\" inside the test folder: the 24-bit checks are skipped")
@@ -151,8 +160,8 @@ enum PhoneSelfTest {
     }
 
     /// 这首解出来的声音和 ref 那首（同一段音乐的 16 位 / 44.1 kHz 原曲）有多像：取第 5 到第 8 秒，
-    /// r = 左声道的相关系数（前后错开 64 个采样以内取最像的；单声道的和原曲左右相加的比），diff = 不错开时两个声道逐个采样的最大差
-    private static func alike(_ t: PhoneTrack, _ ref: PhoneTrack) async -> (r: Double, diff: Int, note: String) {
+    /// r = 左声道的相关系数（前后错开 64 个采样以内取最像的；mono：这首是单声道的，和原曲左右相加的比），diff = 不错开时两个声道逐个采样的最大差
+    private static func alike(_ t: PhoneTrack, _ ref: PhoneTrack, mono: Bool) async -> (r: Double, diff: Int, note: String) {
         await Task.detached { () -> (Double, Int, String) in
             let from = 220500, n = 132300
             func samples(_ x: PhoneTrack) -> [Int16]? {
@@ -160,7 +169,6 @@ enum PhoneSelfTest {
                 return d.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
             }
             guard let a = samples(ref), let b = samples(t) else { return (0, Int.max, ", could not be decoded") }
-            let mono = (0..<n).allSatisfy { b[2 * $0] == b[2 * $0 + 1] }
             var diff = 0
             for i in 0..<(2 * n) { diff = max(diff, abs(Int(a[i]) - Int(b[i]))) }
             let x = (0..<n).map { mono ? Double(a[2 * $0]) + Double(a[2 * $0 + 1]) : Double(a[2 * $0]) }
@@ -173,7 +181,7 @@ enum PhoneSelfTest {
                 let r = xx > 0 && yy > 0 ? xy / (xx * yy).squareRoot() : 0
                 if r > best { best = r; bestLag = lag }
             }
-            return (best, diff, (mono ? ", both channels equal" : "") + (bestLag != 0 ? ", \(bestLag) samples apart" : ""))
+            return (best, diff, (mono ? ", against left + right" : "") + (bestLag != 0 ? ", \(bestLag) samples apart" : ""))
         }.value
     }
 
