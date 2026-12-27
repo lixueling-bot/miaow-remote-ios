@@ -368,6 +368,9 @@ struct MoreView: View {
         Section {
             Link(destination: Links.help) { Label("使用帮助", systemImage: "questionmark.circle") }
             Link(destination: Links.privacy) { Label("隐私政策", systemImage: "hand.raised") }
+            #if canImport(MiaowDirect)
+            NavigationLink { LicensesView() } label: { Label("开源许可", systemImage: "doc.plaintext") }
+            #endif
         }
     }
 

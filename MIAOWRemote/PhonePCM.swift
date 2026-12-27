@@ -180,44 +180,11 @@ final class PhonePCM {
             written += part.count / 4
         }
 
-        let probe = try AVAudioFile(forReading: s.url)
-        let rate = probe.fileFormat.sampleRate
-        let fileBits = integerBits(probe)
-        let bits = fileBits > 0 ? fileBits : (s.bits ?? 0)
-        if rate == 44100 && bits == 16 {
-            // 原样：系统直接给 16 位整数，一位都不改
-            let f = try AVAudioFile(forReading: s.url, commonFormat: .pcmFormatInt16, interleaved: true)
-            let ch = Int(f.processingFormat.channelCount)
-            guard ch >= 1, let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 65536) else { throw PhonePCMError.unreadable }
-            while f.framePosition < f.length {
-                try f.read(into: buf)
-                let n = Int(buf.frameLength)
-                guard n > 0, let p = buf.int16ChannelData?[0] else { break }
-                if ch == 2 {
-                    try put(Data(bytes: p, count: n * 4))
-                } else {
-                    // 单声道两边放一样的；多声道只取前两个
-                    var stereo = [Int16](repeating: 0, count: n * 2)
-                    for i in 0..<n {
-                        stereo[2 * i] = p[i * ch]
-                        stereo[2 * i + 1] = p[i * ch + (ch == 1 ? 0 : 1)]
-                    }
-                    try put(stereo.withUnsafeBufferPointer { Data(buffer: $0) })
-                }
-            }
-        } else {
-            // 别的位数、采样率（还有有损压缩的）：系统只把文件读成浮点数（真手机上核对过，读出来的数是对的），
-            // 换采样率、抖动、取整、限幅全用我们自己的转换，和电脑版写卡的算法一样、结果逐个采样相同。
-            // 2026-12-27：原来交给系统的转换器出 16 位，在真手机上它把浮点数原样塞进了 16 位的缓冲区，
-            // 24 位的歌整首成了满音量的噪音（Mac 上、模拟器里同样的代码是对的）。
-            // 转完还要和原来的声音对一遍（响度、波形的轮廓），对不上就不放
-            #if canImport(MiaowDirect)
-            let inFmt = probe.processingFormat
-            let ch = Int(inFmt.channelCount)
-            guard inFmt.commonFormat == .pcmFormatFloat32, !inFmt.isInterleaved, ch >= 1,
-                  rate >= 8000, rate <= 768_000, rate == rate.rounded(),
-                  let inBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: 32768) else { throw PhonePCMError.unreadable }
-            let conv = Convert441(rate: Int(rate), sixteen: bits == 16)
+        #if canImport(MiaowDirect)
+        /// 别的位数、采样率的声音：一块一块的浮点数送进来（give），换采样率、抖动、取整、限幅全用我们自己的转换，
+        /// 和电脑版写卡的算法一样、结果逐个采样相同。转完还要和原来的声音对一遍（响度、波形的轮廓），对不上就不放
+        func convert(rate: Double, bits: Int, sixteen: Bool, _ pull: ((UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void) throws -> Void) throws {
+            let conv = Convert441(rate: Int(rate), sixteen: sixteen)
             var before = Outline(rate: rate), after = Outline(rate: 44100)
             func take(_ pcm: [Int16]) throws {
                 let n = min(pcm.count / 2, s.frames - written)
@@ -227,21 +194,9 @@ final class PhonePCM {
                     try put(Data(buffer: UnsafeBufferPointer(rebasing: p[0..<(n * 2)])))
                 }
             }
-            let length = Int(probe.length)
-            var pos = 0
-            while pos < length {
-                do { try probe.read(into: inBuf) } catch {
-                    // 有的文件结尾坏了一点点，系统读到那里报错：缺的不到十分之一秒就当它到头了（后面补静音），缺得多的照样算读不出来
-                    guard Double(length - pos) <= rate / 10 else { throw error }
-                    DirectLog.add("the end of the file cannot be read (\(length - pos) frames): filled with silence")
-                    break
-                }
-                let n = Int(inBuf.frameLength)
-                guard n > 0, let p = inBuf.floatChannelData else { break }
-                let l = p[0], r = p[ch == 1 ? 0 : 1]            // 单声道两边放一样的；多声道只取前两个
+            try pull { l, r, n in
                 before.add(l, r, n)
                 try take(conv.feed(left: l, right: r, count: n))
-                pos += n
             }
             try take(conv.finish())
             let m = Outline.compare(before, after)
@@ -250,9 +205,84 @@ final class PhonePCM {
             guard m.ok else { throw PhonePCMError.garbled }
             // 记下的长度可能和转出来的差一点（旧版本记的、结尾读不出来的）：不到十分之一秒的补静音
             if written < s.frames, s.frames - written <= 4410 { try put(Data(count: (s.frames - written) * 4)) }
-            #else
-            throw PhonePCMError.unreadable
-            #endif
+        }
+        #endif
+
+        #if canImport(MiaowDirect)
+        let own = PhoneLibrary.ownTypes.contains(s.url.pathExtension.lowercased())
+        if own {
+            // 系统读不了、我们自己读的无损格式（APE、WavPack、TTA、DSD）：读出来的数和文件里的一位不差。
+            // 44.1 kHz / 16 位的照样一位不改地出去（转换那一步对它什么都不做），别的走同一套转换
+            let r = try Lossless.open(s.url)
+            guard r.sampleRate >= 8000, r.channels >= 1 else { throw PhonePCMError.unreadable }
+            try convert(rate: Double(r.sampleRate), bits: r.bits, sixteen: r.sixteen) { give in
+                while true {
+                    let (left, right) = try r.nextStereo()
+                    if left.isEmpty { break }
+                    try left.withUnsafeBufferPointer { a in try right.withUnsafeBufferPointer { b in try give(a.baseAddress!, b.baseAddress!, left.count) } }
+                }
+            }
+        }
+        #else
+        let own = false
+        #endif
+        if !own {
+            let probe = try AVAudioFile(forReading: s.url)
+            let rate = probe.fileFormat.sampleRate
+            let fileBits = integerBits(probe)
+            let bits = fileBits > 0 ? fileBits : (s.bits ?? 0)
+            if rate == 44100 && bits == 16 {
+                // 原样：系统直接给 16 位整数，一位都不改
+                let f = try AVAudioFile(forReading: s.url, commonFormat: .pcmFormatInt16, interleaved: true)
+                let ch = Int(f.processingFormat.channelCount)
+                guard ch >= 1, let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 65536) else { throw PhonePCMError.unreadable }
+                while f.framePosition < f.length {
+                    try f.read(into: buf)
+                    let n = Int(buf.frameLength)
+                    guard n > 0, let p = buf.int16ChannelData?[0] else { break }
+                    if ch == 2 {
+                        try put(Data(bytes: p, count: n * 4))
+                    } else {
+                        // 单声道两边放一样的；多声道只取前两个
+                        var stereo = [Int16](repeating: 0, count: n * 2)
+                        for i in 0..<n {
+                            stereo[2 * i] = p[i * ch]
+                            stereo[2 * i + 1] = p[i * ch + (ch == 1 ? 0 : 1)]
+                        }
+                        try put(stereo.withUnsafeBufferPointer { Data(buffer: $0) })
+                    }
+                }
+            } else {
+                // 别的位数、采样率（还有有损压缩的）：系统只把文件读成浮点数（真手机上核对过，读出来的数是对的），
+                // 转换用我们自己的（见上面的 convert）。
+                // 2026-12-27：原来交给系统的转换器出 16 位，在真手机上它把浮点数原样塞进了 16 位的缓冲区，
+                // 24 位的歌整首成了满音量的噪音（Mac 上、模拟器里同样的代码是对的）
+                #if canImport(MiaowDirect)
+                let inFmt = probe.processingFormat
+                let ch = Int(inFmt.channelCount)
+                guard inFmt.commonFormat == .pcmFormatFloat32, !inFmt.isInterleaved, ch >= 1,
+                      rate >= 8000, rate <= 768_000, rate == rate.rounded(),
+                      let inBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: 32768) else { throw PhonePCMError.unreadable }
+                try convert(rate: rate, bits: bits, sixteen: bits == 16) { give in
+                    let length = Int(probe.length)
+                    var pos = 0
+                    while pos < length {
+                        do { try probe.read(into: inBuf) } catch {
+                            // 有的文件结尾坏了一点点，系统读到那里报错：缺的不到十分之一秒就当它到头了（后面补静音），缺得多的照样算读不出来
+                            guard Double(length - pos) <= rate / 10 else { throw error }
+                            DirectLog.add("the end of the file cannot be read (\(length - pos) frames): filled with silence")
+                            break
+                        }
+                        let n = Int(inBuf.frameLength)
+                        guard n > 0, let p = inBuf.floatChannelData else { break }
+                        try give(p[0], p[ch == 1 ? 0 : 1], n)           // 单声道两边放一样的；多声道只取前两个
+                        pos += n
+                    }
+                }
+                #else
+                throw PhonePCMError.unreadable
+                #endif
+            }
         }
         guard written == s.frames else { throw PhonePCMError.length }
         if let want = s.sha {

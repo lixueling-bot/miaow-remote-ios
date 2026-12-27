@@ -24,8 +24,10 @@ enum PhoneSelfTest {
         let cloud = UserDefaults.standard.bool(forKey: "selfTestCloud")
         let local = UserDefaults.standard.bool(forKey: "selfTestLocal")
         let handover = UserDefaults.standard.bool(forKey: "selfTestHandover")
+        let formats = UserDefaults.standard.bool(forKey: "selfTestFormats")
         Task {
-            if handover { await runHandover(store, desktop: desktop) }
+            if formats { await runFormats() }
+            else if handover { await runHandover(store, desktop: desktop) }
             else if local { await runLocal(store, desktop: desktop) }
             else if cloud { await runCloud(store, desktop: desktop) }
             else if cable { await runCable(store, desktop: desktop) } else { await run(store, desktop: desktop) }
@@ -434,6 +436,58 @@ enum PhoneSelfTest {
         check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
         store.leavePhone()
         check(await wait(8) { !store.isPhone }, "leaving phone mode returns to the computer")
+    }
+
+    /// 第七种跑法（-selfTestFormats 1，-selfTestFolder 指向放着各种无损格式小文件的文件夹，里面有 expected.json）：
+    /// 系统读不了、MIAOW 自己读的格式（APE、WavPack、TTA、DSD）。要扫得出来，长度和标签要对，
+    /// 每个文件送到卡里的声音（44.1 kHz / 16 位）要和事先算好的逐字节相同（16 位 / 44.1 kHz 的就是文件里原来的数）
+    private static func runFormats() async {
+        struct Want: Decodable { let file: String; let frames: Int; let crc32: UInt32; let title: String? }
+        let lib = PhoneLibrary.shared
+        log("start (lossless formats MIAOW reads itself)")
+        guard let path = UserDefaults.standard.string(forKey: "selfTestFolder") else { check(false, "a folder for this test was given"); return }
+        #if canImport(MiaowDirect)
+        guard let list = try? JSONDecoder().decode([Want].self, from: Data(contentsOf: URL(fileURLWithPath: path).appendingPathComponent("expected.json"))), !list.isEmpty else {
+            check(false, "the list of expected results is in the folder"); return
+        }
+        await lib.addFolder(path: path)
+        let fid = lib.folders.first { $0.plainPath == path }?.id ?? -1
+        let r = lib.scanReport(fid)
+        log("  scan: " + line(r))
+        check(r != nil && r?.unreadable == 0 && r?.otherCount == 0, "every song in the folder is in a format the phone reads")
+        let albums = lib.albums.filter { $0.folder == fid }
+        let all = albums.flatMap { a in a.tracks.map { (album: a, track: $0) } }
+        check(all.count == list.count, "every file is listed as a song (\(all.count) of \(list.count))")
+        check(albums.contains { $0.hasCover }, "the cover inside a file is used")
+        for w in list {
+            guard let t = all.first(where: { ($0.track.file as NSString).lastPathComponent == w.file })?.track else { check(false, "\(w.file) is listed"); continue }
+            var notes: [String] = []
+            if t.frames != w.frames { notes.append("\(t.frames) frames, expected \(w.frames)") }
+            if let title = w.title, t.title != title { notes.append("title \(t.title), expected \(title)") }
+            // 整首读出来（第一次读会把它解好、转好）
+            let frames = t.frames
+            let got = await Task.detached { () -> (crc: UInt32, error: String?) in
+                var bytes = [UInt8]()
+                var from = 0
+                while from < frames {
+                    let n = min(65536, frames - from)
+                    do { bytes += try PhoneLibrary.shared.pcm(key: PhoneLibrary.pcmKey(t), from: from, count: n) } catch { return (0, error.localizedDescription) }
+                    from += n
+                }
+                return (CRC32.checksum(bytes), nil)
+            }.value
+            if let e = got.error { notes.append("cannot be decoded: \(e)") }
+            else if got.crc != w.crc32 { notes.append(String(format: "the sound differs (crc %08x, expected %08x)", got.crc, w.crc32)) }
+            let kind = Track.dsd(bits: t.bits, rate: t.sampleRate) ?? "\(t.bits ?? 0) bit \(t.sampleRate ?? 0) Hz"
+            check(notes.isEmpty, "\(w.file) (\(t.format ?? "?") \(kind)): length, title and the sound for the cards are the expected ones" + (notes.isEmpty ? "" : ": " + notes.joined(separator: "; ")))
+        }
+        // 一位的 DSD 说成 DSD64 / DSD128
+        let dsd = all.filter { ["DSF", "DFF"].contains($0.track.format ?? "") }.map { Track.dsd(bits: $0.track.bits, rate: $0.track.sampleRate) ?? "-" }
+        check(!dsd.isEmpty && dsd.allSatisfy { $0 == "DSD64" || $0 == "DSD128" }, "DSD files are shown as DSD64 / DSD128 (\(Set(dsd).sorted().joined(separator: ", ")))")
+        await shot("21-formats-folder", page: "folder \(fid)")
+        #else
+        log("this build has no direct module: the lossless formats are not read, skipped")
+        #endif
     }
 
     /// 第五种跑法（-selfTestLocal 1 -selfTestNoTransport 1：线上没有转盘）：手机用自己的声音输出放，和电脑上没接卡带库时走声卡一样。

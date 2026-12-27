@@ -649,6 +649,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func quality(_ a: PhoneAlbum) -> String {
         if a.kind == .downloaded { return "FLAC 16/44.1" }
         guard let t = a.tracks.first(where: { ($0.sampleRate ?? 0) > 0 }), let r = t.sampleRate else { return "" }
+        if let d = Track.dsd(bits: t.bits, rate: r) { return "\(t.format ?? "") \(d)".trimmingCharacters(in: .whitespaces) }
         let khz = r % 1000 == 0 ? String(r / 1000) : String(format: "%.1f", Double(r) / 1000)
         return "\(t.format ?? "") \(t.bits.map { $0 > 0 ? "\($0)/" : "" } ?? "")\(khz)".trimmingCharacters(in: .whitespaces)
     }

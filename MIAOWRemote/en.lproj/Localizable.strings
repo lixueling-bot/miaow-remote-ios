@@ -305,6 +305,8 @@
 "正在从云上取这首歌" = "Downloading this track from the cloud";
 "转盘里的固件和它的板子对不上，手机放不了，已回到电脑" = "The transport's firmware doesn't match its board, so this device can't play through it. Back to the computer.";
 "这里的歌是 MIAOW 现在还读不了的格式（%@）。现在能读 FLAC、WAV、AIFF、M4A、MP3。" = "The music here is in formats MIAOW cannot read yet (%@). It reads FLAC, WAV, AIFF, M4A and MP3.";
+"这里的歌是 MIAOW 现在还读不了的格式（%@）。现在能读 FLAC、WAV、AIFF、M4A、MP3、APE、WavPack、TTA、DSD。" = "The music here is in formats MIAOW cannot read yet (%@). It reads FLAC, WAV, AIFF, M4A, MP3, APE, WavPack, TTA and DSD.";
+"TAK 手机上读不了，请用电脑上的 MIAOW 放。" = "The phone cannot read TAK. Please play it with MIAOW on the computer.";
 "看到了 %lld 个文件，但里面没有歌（%@）。" = "Files seen: %lld, but none of them is music (%@).";
 "找到了 %lld 首歌，但一首也读不出来。请把扫描记录发给我们。" = "Tracks found: %lld, but none could be read. Please send us the scan record.";
 "看到 %lld 个文件，读出 %lld 张专辑、%lld 首歌。" = "Files seen: %lld. Albums: %lld, tracks: %lld.";
@@ -315,3 +317,5 @@
 "正在扫描，读出来的专辑会陆续出现" = "Scanning. Albums appear as they are read.";
 "这里有 %lld 个歌的文件，但里面不是音乐：每个都不到 4 KB，多半是下载失败时留下的。请从原来的地方重新下载。" = "There are %lld music files here, but they hold no music: each is under 4 KB, most likely left behind by a failed download. Download them again from where they came from.";
 "有 %lld 个歌的文件里面不是音乐（每个都不到 4 KB，多半是下载失败时留下的）。" = "Music files that hold no music: %lld (each under 4 KB, most likely left behind by a failed download).";
+"开源许可" = "Open-source licences";
+"MIAOW 读下面这几种格式时用了这些开源代码。按它们的许可，原文附在这里。" = "MIAOW uses this open-source code to read the formats below. Their licences are reproduced here as they require.";

@@ -763,9 +763,15 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         return u
     }
 
+    /// 系统解不了、MIAOW 自己读的无损格式（APE、WavPack、TTA、DSD 的 dsf / dff）。没有直连那部分代码的版本里是空的
+    #if canImport(MiaowDirect)
+    static let ownTypes: Set<String> = Lossless.types
+    #else
+    static let ownTypes: Set<String> = []
+    #endif
     /// 是歌，但系统解不了、MIAOW 现在也读不了的格式：扫描时只数个数，好告诉人为什么没有扫出来
-    static let otherAudio: Set<String> = ["dsf", "dff", "ape", "wv", "ogg", "oga", "opus", "wma", "tta", "tak", "dts", "mka", "mpc", "iso"]
-    private static let audioTypes: Set<String> = ["flac", "wav", "aif", "aiff", "m4a", "mp3", "aac", "caf", "alac"]
+    static let otherAudio: Set<String> = Set(["dsf", "dff", "ape", "wv", "ogg", "oga", "opus", "wma", "tta", "tak", "dts", "mka", "mpc", "iso"]).subtracting(ownTypes)
+    private static let audioTypes: Set<String> = Set(["flac", "wav", "aif", "aiff", "m4a", "mp3", "aac", "caf", "alac"]).union(ownTypes)
     private static let imageNames = ["cover", "folder", "front", "album"]
 
     /// 和电脑上一样：有封面的在前、没封面的在后，两边各自保持原来的顺序。
@@ -1138,8 +1144,33 @@ struct AudioTags {
 
     static func read(_ url: URL, picture: Bool = true) async -> AudioTags? {
         if url.pathExtension.lowercased() == "flac", let t = flac(url, picture: picture) { return t }
+        #if canImport(MiaowDirect)
+        if PhoneLibrary.ownTypes.contains(url.pathExtension.lowercased()) { return own(url, picture: picture) }
+        #endif
         return await system(url, picture: picture)
     }
+
+    #if canImport(MiaowDirect)
+    /// 我们自己读的无损格式：长度、格式、标签、封面都从我们的读法里来。
+    /// DSD 记成 1 位，采样率记解出来的那个（一位流的八分之一，DSD64 是 352.8 kHz），长度按它算
+    private static func own(_ url: URL, picture: Bool) -> AudioTags? {
+        guard let i = try? Lossless.info(url, picture: picture), i.frames > 0, i.sampleRate > 0 else { return nil }
+        var t = AudioTags()
+        t.sampleRate = i.sampleRate
+        t.bits = i.bits
+        t.samples = Int64(i.frames)
+        t.title = i.tags.title
+        t.artist = i.tags.artist
+        t.album = i.tags.album
+        t.albumArtist = i.tags.albumArtist
+        t.year = i.tags.year
+        t.genre = i.tags.genre
+        t.trackNo = i.tags.trackNo
+        t.discNo = i.tags.discNo
+        t.picture = i.tags.picture
+        return t
+    }
+    #endif
 
     /// 系统报的错，带上是哪一类、第几号（记录里用）
     static func text(_ error: Error) -> String {
@@ -1271,6 +1302,16 @@ struct AudioTags {
         } else {
             out += ", cannot open"
         }
+        #if canImport(MiaowDirect)
+        if PhoneLibrary.ownTypes.contains(url.pathExtension.lowercased()) {
+            // 我们自己读的格式：说出我们的读法卡在哪（比如 DST 压缩的 DSD、多声道）
+            do {
+                let i = try Lossless.info(url, picture: false)
+                out += ", opens: \(i.frames) frames at \(i.sampleRate) Hz"
+            } catch { out += ", \(error)" }
+            return out
+        }
+        #endif
         do {
             let f = try AVAudioFile(forReading: url)
             out += f.length > 0 ? ", opens: no usable length or sample rate" : ", opens: length 0"
