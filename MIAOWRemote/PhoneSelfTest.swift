@@ -468,9 +468,10 @@ enum PhoneSelfTest {
         // 歌要问电脑（专辑、艺人手机手上有清单，歌没有）
         let song = listed.first?.title ?? "-"
         let songs: SearchPage? = try? await papi.get("/v1/search", ["q": song])
-        let far = songs?.tracks.filter { $0.id < 0 } ?? []
+        let hits: [Track] = songs?.tracks ?? []
+        let far: [Track] = hits.filter { $0.id < 0 }
         check(far.contains(where: { $0.albumId == -one.id }) && far.contains(where: { $0.albumId == -two.id }),
-              "searching for a song finds it in both of the computer's albums (\(far.count) of \(songs?.tracks.count ?? -1) hits are the computer's)")
+              "searching for a song finds it in both of the computer's albums (\(far.count) of \(hits.count) hits are the computer's)")
         check(lib.downloaded(lib: libId, remote: one.id) == nil, "looking fetches nothing")
         await shot("20-wall", page: "albums")
         await shot("21-wall-album", page: "album \(-one.id)")
