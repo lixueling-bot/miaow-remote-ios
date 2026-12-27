@@ -21,6 +21,7 @@ struct PhoneSongsView: View {
     @Environment(\.navPath) private var path
     @State private var picking = false
     @State private var plugged = PhoneMode.plugged
+    @State private var localOnly = PhoneMode.localOnly
     @State private var showTest = false
     @State private var logCopied = false
 
@@ -49,6 +50,8 @@ struct PhoneSongsView: View {
             while !Task.isCancelled {
                 let p = PhoneMode.plugged
                 if p != plugged { plugged = p }
+                let l = PhoneMode.localOnly
+                if l != localOnly { localOnly = l }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         }
@@ -60,6 +63,10 @@ struct PhoneSongsView: View {
         Section {
             LabeledContent("转盘", value: plugged ? L("接在这台手机上") : L("没有接在手机上"))
             if store.isPhone {
+                // 默认：转盘接着就从转盘出声，没接就从手机自己出声。接着转盘也想听手机自己的声音（比如测试时），打开这个
+                if plugged {
+                    Toggle("这次用手机自己的声音放", isOn: Binding(get: { localOnly }, set: { localOnly = $0; PhoneMode.localOnly = $0 }))
+                }
                 Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
             } else {
                 Button("用手机直接放") { store.startPhone() }
@@ -72,7 +79,7 @@ struct PhoneSongsView: View {
         } header: {
             Text("手机直连")
         } footer: {
-            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。")
+            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。没接转盘时，声音从手机自己出（扬声器、耳机、蓝牙）。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。")
         }
     }
 

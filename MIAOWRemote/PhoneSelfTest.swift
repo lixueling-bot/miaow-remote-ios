@@ -22,8 +22,12 @@ enum PhoneSelfTest {
         store.followsCable = false
         let cable = UserDefaults.standard.bool(forKey: "selfTestCable")
         let cloud = UserDefaults.standard.bool(forKey: "selfTestCloud")
+        let local = UserDefaults.standard.bool(forKey: "selfTestLocal")
+        let handover = UserDefaults.standard.bool(forKey: "selfTestHandover")
         Task {
-            if cloud { await runCloud(store, desktop: desktop) }
+            if handover { await runHandover(store, desktop: desktop) }
+            else if local { await runLocal(store, desktop: desktop) }
+            else if cloud { await runCloud(store, desktop: desktop) }
             else if cable { await runCable(store, desktop: desktop) } else { await run(store, desktop: desktop) }
             log(failures.isEmpty ? "RESULT PASS" : "RESULT FAIL \(failures.count): " + failures.joined(separator: " | "))
         }
@@ -217,7 +221,7 @@ enum PhoneSelfTest {
             await sleep(3)
             check(!store.isPhone, "and it stays on the computer while the cable is in")
         } else {
-            check(await wait(15) { store.isPhone && store.state != nil && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+            check(await wait(15) { store.isPhone && store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
             await sleep(6)
             check(store.isPhone, "and it stays in phone mode")
             store.leavePhone()
@@ -264,7 +268,7 @@ enum PhoneSelfTest {
         guard PhoneMode.available else { log("this build has no direct module: the playing part is skipped"); return }
         store.startPhone()
         check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
-        check(await wait(15) { store.isPhone && store.state != nil && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+        check(await wait(15) { store.isPhone && store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
         await store.reloadAlbums()
         await shot("13-cloud-album", page: "album \(a.id)")
         check(await wait(10) { lib.album(a.id)?.hasCover == true }, "opening the album fetches its cover picture")
@@ -338,6 +342,162 @@ enum PhoneSelfTest {
         check(await wait(8) { !store.isPhone }, "leaving phone mode returns to the computer")
     }
 
+    /// 自检里“手机自己放”用的那张专辑：文件夹自己的那两首
+    private static func ownAlbum(_ lib: PhoneLibrary) async -> PhoneAlbum? {
+        guard let path = UserDefaults.standard.string(forKey: "selfTestFolder") else { check(false, "a folder for this test was given"); return nil }
+        await lib.addFolder(path: path)
+        let fid = lib.folders.first { $0.plainPath == path }?.id ?? -1
+        guard let a = lib.albums.first(where: { $0.folder == fid && ($0.path ?? "").isEmpty }), a.tracks.count >= 2, a.tracks.allSatisfy({ $0.known }) else {
+            check(false, "the folder's own album has two songs"); return nil
+        }
+        return a
+    }
+
+    /// 第六种跑法（-selfTestHandover 1，-shotDirect 指着一台还没开的假转盘；外面的脚本看到 BOARD up / BOARD down 这两行就开、关它）：
+    /// 线插着、转盘还没连上时点播放：等 10 秒，先用手机自己的声音放；转盘连上了：这首不打断，下一首起走转盘；
+    /// 转盘放着的时候断了：停下，说一句；两分钟内又接上：从那首的开头接着放；插着转盘也可以这一次用手机自己的声音
+    private static func runHandover(_ store: Store, desktop: String) async {
+        let lib = PhoneLibrary.shared
+        log("start (hand-over between the phone's own output and the transport), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+        guard let a = await ownAlbum(lib) else { return }
+        do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
+        guard PhoneMode.available else { log("this build has no direct module: the playing part is skipped"); return }
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
+        guard let papi = store.api else { check(false, "phone mode answers"); return }
+        func connected() async -> Bool {
+            let c: CardsPage? = try? await papi.get("/v1/cards")
+            return c?.connected == true
+        }
+        func status() -> String { store.state?.status ?? "-" }
+        let ids = a.tracks.map { $0.id }
+        check(PhoneMode.plugged, "the cable counts as plugged in")
+        check(await connected() == false, "the transport is not connected yet")
+
+        // ---- 1. 转盘还没连上：点播放先等，10 秒后用手机自己的声音放 ----
+        var asked = Date()
+        await store.playAlbum(a.id)
+        check(await wait(5) { store.state?.preparing == true && store.state?.status == L("正在连接转盘") }, "play while the transport is not connected yet: it waits and says so (\(status()))")
+        check(await wait(25) { store.state?.playing == true && store.state?.output == "local" && store.state?.track?.id == ids[0] }, "then it plays through the phone's own output")
+        let waited = Date().timeIntervalSince(asked)
+        check(waited >= 9 && waited < 17, "it waited about 10 s for the transport (\(f1(waited)) s)")
+        check(store.state?.status == L("转盘还没连上，先用手机自己的声音放"), "and says why the sound is the phone's own (\(status()))")
+
+        // ---- 2. 转盘连上了：这首不打断，下一首起走转盘 ----
+        log("BOARD up")
+        var up = false, tries = 0
+        while !up, tries < 40 {
+            up = await connected()
+            tries += 1
+            if !up { await sleep(0.25) }
+        }
+        check(up, "the transport connects while the phone's own output plays")
+        check(store.state?.playing == true && store.state?.output == "local" && store.state?.track?.id == ids[0], "the song is not interrupted (\(store.state?.state ?? "-") / \(store.state?.output ?? "-"))")
+        await shot("19-handover-local", page: "now")
+        check(await wait(50) { store.state?.track?.id == ids[1] || store.state?.pending?.id == ids[1] }, "the first song ends and the second is asked for")
+        asked = Date()
+        check(await wait(40) { store.state?.playing == true && store.state?.output == "cart" && store.state?.track?.id == ids[1] }, "the second song plays through the transport")
+        log("hand-over: \(f1(Date().timeIntervalSince(asked))) s between the end of the first song and sound from the transport")
+        await sleep(4)
+
+        // ---- 3. 转盘放着的时候断了：停下，说一句，不自己改从手机出声 ----
+        log("BOARD down")
+        check(await wait(15) { store.state?.state == "stopped" && store.state?.preparing != true && store.state?.output == "local" }, "the transport goes away while it plays: playback stops (\(store.state?.state ?? "-") / \(store.state?.output ?? "-"))")
+        check(store.state?.status == L("转盘断开了，已经停下。再点播放，就用手机自己的声音放"), "and says so (\(status()))")
+        await shot("20-handover-lost", page: "now")
+        await sleep(3)
+        check(store.state?.state == "stopped", "nothing starts by itself through the phone's own output")
+
+        // ---- 4. 两分钟内又接上：从那首的开头接着放 ----
+        log("BOARD up")
+        asked = Date()
+        check(await wait(60) { store.state?.playing == true && store.state?.output == "cart" && store.state?.track?.id == ids[1] }, "the transport is back within two minutes: the same song plays again through it")
+        let p = store.position(at: Date())
+        check(p < 6, "from the start of that song (\(f1(p)) s in)")
+        log("back: sound \(f1(Date().timeIntervalSince(asked))) s after the transport returned")
+        await store.stopPlay()
+        check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+
+        // ---- 5. 插着转盘，这一次也用手机自己的声音 ----
+        check(await wait(5) { store.state?.output == "cart" }, "at rest with the transport there, the output is the transport")
+        PhoneMode.localOnly = true
+        check(await wait(5) { store.state?.output == "local" }, "asked for the phone's own output this once: the output changes at rest")
+        await store.playAlbum(a.id)
+        check(await wait(30) { store.state?.playing == true && store.state?.output == "local" && store.state?.track?.id == ids[0] }, "play: the phone's own output although the transport is connected")
+        check(await connected(), "the transport is still connected")
+        PhoneMode.localOnly = false
+        await sleep(1.5)
+        check(store.state?.playing == true && store.state?.output == "local", "back to the default while a song plays: the song is not interrupted")
+        await store.next()
+        check(await wait(40) { store.state?.playing == true && store.state?.output == "cart" && store.state?.track?.id == ids[1] }, "next: the following song plays through the transport")
+        await store.stopPlay()
+        check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone }, "leaving phone mode returns to the computer")
+    }
+
+    /// 第五种跑法（-selfTestLocal 1 -selfTestNoTransport 1：线上没有转盘）：手机用自己的声音输出放，和电脑上没接卡带库时走声卡一样。
+    /// -selfTestMute 1：不出声（模拟器的声音会从电脑的喇叭出来）
+    private static func runLocal(_ store: Store, desktop: String) async {
+        let lib = PhoneLibrary.shared
+        log("start (the phone's own output), desktop \(desktop)")
+        guard let a = await ownAlbum(lib) else { return }
+        do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
+        guard PhoneMode.available else { log("this build has no direct module: the playing part is skipped"); return }
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
+        check(!PhoneMode.plugged, "nothing counts as plugged in")
+        check(await wait(10) { store.state?.output == "local" && (store.state?.status ?? "x").isEmpty },
+              "no transport on the cable: the phone's own output, and nothing complains (\(store.state?.output ?? "-") / \(store.state?.status ?? "-"))")
+        let ids = a.tracks.map { $0.id }
+        let seconds = a.tracks.map { $0.seconds }
+        var asked = Date()
+        await store.playAlbum(a.id)
+        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "the first song plays through the phone's own output")
+        log("first sound \(f1(Date().timeIntervalSince(asked))) s after play")
+        check(store.state?.output == "local", "the state says the sound is the phone's own (\(store.state?.output ?? "-"))")
+        await shot("18-local-playing", page: "now")
+        await sleep(3)
+        let p1 = store.position(at: Date())
+        check(p1 >= 2 && p1 <= 6, "the position moves (\(f1(p1)) s about 3 s in)")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "pause")
+        let p2 = store.position(at: Date())
+        await sleep(2)
+        let p3 = store.position(at: Date())
+        check(abs(p3 - p2) < 0.3 && p2 >= p1 - 0.5, "paused: the position stays (\(f1(p2)) then \(f1(p3)))")
+        await store.toggle()
+        check(await wait(5) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "resume")
+        await sleep(1.5)
+        let p4 = store.position(at: Date())
+        check(p4 > p3 + 0.8 && p4 < p3 + 4, "it goes on from where it was (\(f1(p4)))")
+        // 拖到离结尾 4 秒：下一首自己接上
+        await store.seek(seconds[0] - 4)
+        check(await wait(5) { store.position(at: Date()) >= seconds[0] - 4.5 }, "seek near the end (\(f1(store.position(at: Date()))) of \(f1(seconds[0])))")
+        asked = Date()
+        check(await wait(15) { store.state?.playing == true && store.state?.track?.id == ids[1] }, "the second song follows by itself")
+        log("second song \(f1(Date().timeIntervalSince(asked))) s after the seek")
+        check(await wait(seconds[1] + 20) { store.state?.state == "stopped" && store.state?.preparing != true }, "the queue ends after the last song")
+        #if DEBUG
+        let sent = PhoneMode.localFrames(a.tracks[1])
+        check(sent == a.tracks[1].frames, "every frame of the second song went to the output once (\(sent) of \(a.tracks[1].frames))")
+        #endif
+        // 下一首、上一首、停
+        await store.playAlbum(a.id)
+        check(await wait(30) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "play again")
+        await store.next()
+        check(await wait(10) { store.state?.playing == true && store.state?.track?.id == ids[1] }, "next")
+        await sleep(4)
+        await store.prev()
+        check(await wait(10) { store.state?.playing == true && store.state?.track?.id == ids[1] && store.position(at: Date()) < 3 }, "previous after 4 s starts the song again")
+        await store.prev()
+        check(await wait(10) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "previous again goes to the song before")
+        await store.stopPlay()
+        check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone }, "leaving phone mode returns to the computer")
+    }
+
     private static func run(_ store: Store, desktop: String) async {
         let lib = PhoneLibrary.shared
         log("start, desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
@@ -395,7 +555,7 @@ enum PhoneSelfTest {
         guard PhoneMode.available else { log("this build has no direct module: the playing part is skipped"); return }
         store.startPhone()
         check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
-        check(await wait(15) { store.isPhone && store.state != nil && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+        check(await wait(15) { store.isPhone && store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
         await store.reloadAlbums()
         check(await wait(6) { store.albums.count == lib.albums.count }, "album wall shows the phone's \(lib.albums.count) albums (\(store.albums.count))")
         // 没封面的排在最后：第一张没封面的之后，不该再有带封面的

@@ -193,7 +193,8 @@ final class Store: ObservableObject {
                 }
             } else if sawCable {
                 unplugged += 1
-                if unplugged >= 5, computer != nil {
+                // 跟着线切过来的，线拔了就回电脑。自己点进手机直连的留在这里：没有转盘，声音就从手机自己出
+                if unplugged >= 5, computer != nil, cameByCable {
                     say(L("转盘拔掉了，回到电脑上的播放器"))
                     leavePhone(byHand: false)
                 }

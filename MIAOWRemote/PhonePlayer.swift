@@ -70,6 +70,33 @@ enum PhoneMode {
         #endif
     }
 
+    /// 插着转盘，这一次也用手机自己的声音放（线拔掉、重新进手机直连就回到默认）
+    static var localOnly: Bool {
+        get {
+            #if canImport(MiaowDirect)
+            return PhonePlayer.shared.localOnly
+            #else
+            return false
+            #endif
+        }
+        set {
+            #if canImport(MiaowDirect)
+            PhonePlayer.shared.localOnly = newValue
+            #endif
+        }
+    }
+
+    #if DEBUG
+    /// 自检用：这首歌往手机自己的声音输出排进去过多少帧
+    static func localFrames(_ t: PhoneTrack) -> Int {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.shared.speakerFrames(PhoneLibrary.pcmKey(t))
+        #else
+        return 0
+        #endif
+    }
+    #endif
+
     /// 驱动不了的原因是固件和板子对不上
     static var mismatched: Bool {
         #if canImport(MiaowDirect)
@@ -106,8 +133,29 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private let lib = PhoneLibrary.shared
     private let lock = NSRecursiveLock()
     private var engine: DirectEngine?
-    private var st = DirectState()
+    // 声音走哪边：转盘接在线上就走转盘，没接就走手机自己的输出（PhoneSpeaker.swift）。和电脑上的播放器一个规矩
+    private lazy var speaker: PhoneSpeaker = {
+        let s = PhoneSpeaker(provider: self)
+        s.muted = UserDefaults.standard.bool(forKey: "selfTestMute")
+        s.onState = { [weak self] st in self?.gotLocal(st) }
+        return s
+    }()
+    private var local = true                // 现在走的是手机自己的输出
+    private var localOnlyFlag = false       // 插着转盘也用手机自己的输出（只管这一次）
+    private var waitingCart = false         // 线插着、转盘还没连上：点了播放，在等它（fetching 里记着要放哪首）
+    private var lost: (at: Int, when: Date)?    // 转盘放着歌的时候断开了：放到哪首、什么时候断的。两分钟内接回来、其间没点过别的，就从那首的开头接着放
+    private var cart = DirectState()        // 转盘那边最新的状态（接没接上、卡位），不管声音现在走哪边
+    private var st = DirectState()          // 正在出声的那一边的状态
     private var stAt = Date()
+    /// 现在出声的那一边
+    private var out: PhoneOutput? {
+        guard let e = engine else { return nil }
+        if local { return speaker }
+        return e
+    }
+    /// 转盘接着，手机也驱动得了
+    private var cartUsable: Bool { cart.phase != .disconnected && cart.error != "board" }
+    private static var atRest: DirectState { var s = DirectState(); s.phase = .idle; return s }
     private var items: [Entry] = []         // 要放的一串：一张专辑，后面可能接着“接着放这张”的那张
     private var pos = 0                     // 现在放到 items 里的第几首
     private var base = 0                    // 给引擎的那一串从 items 的第几首开始（单曲循环时只给它一首）
@@ -127,13 +175,17 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
 
     /// 截图自检用：-shotDirect 127.0.0.1:7373 连电脑上的假转盘
     private static var testAddress: (String, UInt16)? {
+        if noTransport { return ("127.0.0.1", 9) }
         guard let s = UserDefaults.standard.string(forKey: "shotDirect") else { return nil }
         let p = s.split(separator: ":")
         guard p.count == 2, let port = UInt16(p[1]) else { return nil }
         return (String(p[0]), port)
     }
 
-    static var plugged: Bool { testAddress != nil || DirectProbe.plugged() }
+    /// 自检用（-selfTestNoTransport 1）：当作线上什么都没有。跑自检的那台电脑上要是真插着一台转盘，也不会去碰它
+    private static var noTransport: Bool { UserDefaults.standard.bool(forKey: "selfTestNoTransport") }
+
+    static var plugged: Bool { !noTransport && (testAddress != nil || DirectProbe.plugged()) }
 
     init() {
         if let d = UserDefaults.standard.data(forKey: "phoneHistory"), let h = try? JSONDecoder().decode([[Int64]].self, from: d) { history = h }
@@ -150,6 +202,11 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         e.onState = { [weak self] s in self?.got(s) }
         e.onLog = { DirectLog.add($0) }
         engine = e
+        cart = DirectState()
+        local = true
+        localOnlyFlag = false
+        lost = nil
+        st = PhonePlayer.atRest
         DirectLog.add("phone mode on: " + appAndDeviceLine())
         e.start()
     }
@@ -157,10 +214,14 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     func shutdown() {
         lock.lock()
         defer { lock.unlock() }
+        if engine != nil { speaker.stop() }
         engine?.stop()
         engine?.shutdown()
         if engine != nil { DirectLog.add(suspended ? "phone mode paused for the connection test" : "phone mode off") }
         engine = nil
+        cart = DirectState()
+        local = true
+        lost = nil
         st = DirectState()
         items = []
         idle = true
@@ -185,22 +246,89 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         start()
     }
 
-    var refused: Bool { lock.lock(); defer { lock.unlock() }; return st.error == "board" }
+    var refused: Bool { lock.lock(); defer { lock.unlock() }; return cart.error == "board" }
     /// 驱动不了是因为固件和板子对不上（固件自己停在安全模式里）
-    var mismatched: Bool { lock.lock(); defer { lock.unlock() }; return st.error == "board" && st.info["safe"] != nil }
+    var mismatched: Bool { lock.lock(); defer { lock.unlock() }; return cart.error == "board" && cart.info["safe"] != nil }
 
-    /// 引擎报状态（它自己的线程上）
+    /// 直连引擎报转盘的状态（它自己的线程上）
     private func got(_ s: DirectState) {
         lock.lock()
         defer { lock.unlock() }
-        let before = st.phase
-        if s.phase != st.phase || s.error != st.error || s.index != st.index {
-            DirectLog.add("state \(s.phase.rawValue) index=\(s.index) error=\(s.error ?? "-")")
-        }
-        let moved = s.index != st.index
-        if s.info != st.info, !s.info.isEmpty {
+        let was = cartUsable
+        if s.info != cart.info, !s.info.isEmpty {
             DirectLog.add("transport: " + s.info.keys.sorted().filter { $0 != "uid" }.map { "\($0)=\(s.info[$0]!)" }.joined(separator: " "))
         }
+        if local, s.phase != cart.phase || s.error != cart.error {
+            DirectLog.add("transport \(s.phase.rawValue) error=\(s.error ?? "-")")
+        }
+        cart = s
+        if s.phase == .disconnected, localOnlyFlag, !PhonePlayer.plugged { localOnlyFlag = false }
+        if local {
+            // 声音走着手机自己的输出。转盘刚接上：没在放就马上换过去；正放着就不打断，这首放完，下一首起走转盘
+            guard cartUsable, !was else { return }
+            // 点了播放、正等着它连上的：现在放
+            if waitingCart, let at = fetching, items.indices.contains(at), let o = out {
+                lastPlayed = ""
+                give(o, play: at)
+                return
+            }
+            guard !localOnlyFlag else { return }
+            // 转盘放着歌的时候断开的，两分钟内又接上了，其间没点过别的：从那首的开头接着放
+            if let l = lost, idle, fetching == nil, Date().timeIntervalSince(l.when) < 120, items.indices.contains(l.at), let o = out {
+                lost = nil
+                DirectLog.add("the transport is back: playing that track again from its start")
+                lastPlayed = ""
+                give(o, play: l.at)
+                return
+            }
+            lost = nil
+            if idle, fetching == nil {
+                DirectLog.add("output: the transport")
+                local = false
+                apply(s)
+            } else {
+                DirectLog.add("the transport is there: it takes over after this track")
+                regive()
+            }
+            return
+        }
+        if !cartUsable {
+            // 声音走着转盘，转盘没了（线拔了）：停下。不自动改从手机出声，免得喇叭突然响起来
+            DirectLog.add("output: the phone's own (the transport is gone)")
+            let playing = !idle
+            let at = pos
+            local = true
+            localOnlyFlag = false
+            dropFetch()
+            idle = true
+            st = PhonePlayer.atRest
+            stAt = Date()
+            engine?.stop()                  // 引擎自己记着“想放的那首”，接回来会自己接着放：让它忘掉，接回来放不放由这边定
+            if playing {
+                fetchNote = L("转盘断开了，已经停下。再点播放，就用手机自己的声音放")
+                if items.indices.contains(at) { lost = (at, Date()) }
+            }
+            DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+            return
+        }
+        apply(s)
+    }
+
+    /// 手机自己的声音输出报状态（它自己的队列上）
+    private func gotLocal(_ s: DirectState) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard local, engine != nil else { return }
+        apply(s)
+    }
+
+    /// 正在出声的那一边的新状态
+    private func apply(_ s: DirectState) {
+        let before = st.phase
+        if s.phase != st.phase || s.error != st.error || s.index != st.index {
+            DirectLog.add("state \(s.phase.rawValue) index=\(s.index) error=\(s.error ?? "-")" + (local ? " (phone's own output)" : ""))
+        }
+        let moved = s.index != st.index
         st = s
         stAt = Date()
         // （正在等云上的歌时，引擎那边还在路上的旧状态不算数）
@@ -220,7 +348,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     }
 
     private func ended() {
-        guard !items.isEmpty, let e = engine else { idle = true; return }
+        guard !items.isEmpty, let e = out else { idle = true; settle(); return }
         if repeatMode == "track" {
             lastPlayed = ""
             give(e, play: pos)
@@ -236,11 +364,48 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             give(e, play: first)
         } else {
             idle = true
+            settle()
         }
     }
 
+    /// 没在放的时候，声音该走哪边就先换到哪边（状态、卡位跟着对）：转盘接着走转盘，没接走手机自己的输出
+    private func settle() {
+        guard idle, fetching == nil, engine != nil else { return }
+        let wantLocal = !cartUsable || localOnlyFlag
+        guard wantLocal != local else { return }
+        local = wantLocal
+        st = local ? PhonePlayer.atRest : cart
+        stAt = Date()
+        DirectLog.add(local ? "output: the phone's own" : "output: the transport")
+    }
+
     /// 把要放的一串交给引擎，从 items[at] 放起。单曲循环时只给它这一首，放完它会停，再让它重放
-    private func give(_ e: DirectEngine, play at: Int) {
+    private func give(_ old: PhoneOutput, play at: Int, noWait: Bool = false) {
+        // 线刚插上、转盘还在连的那几秒里点了播放：等它连上再放。等了 10 秒还没连上，就先用手机自己的声音放，并说一句
+        if !noWait, !localOnly, !cartUsable, cart.error != "board", PhonePlayer.plugged {
+            old.stop()
+            pos = at
+            idle = false
+            fetchRound += 1
+            fetching = at
+            waitingCart = true
+            fetchNote = nil
+            let round = fetchRound
+            DirectLog.add("the transport is on the cable but not connected yet: waiting for it")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [weak self] in self?.cartWaited(round, at) }
+            return
+        }
+        // 声音走哪边，每次点播放、换到下一首时定：转盘在线上就走转盘，不在就走手机自己的输出
+        let wantLocal = !cartUsable || localOnly
+        waitingCart = false
+        if wantLocal != local {
+            old.stop()
+            local = wantLocal
+            st = local ? PhonePlayer.atRest : cart
+            stAt = Date()
+            DirectLog.add(local ? "output: the phone's own" : "output: the transport")
+        }
+        guard let e = out else { return }
         pos = at
         idle = false
         fetchRound += 1
@@ -260,9 +425,43 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         prefetch()
     }
 
+    #if DEBUG
+    func speakerFrames(_ key: String) -> Int {
+        lock.lock()
+        let s = speaker
+        lock.unlock()
+        return s.debugScheduled(key)
+    }
+    #endif
+
+    /// 等转盘连上等了 10 秒
+    private func cartWaited(_ round: Int, _ at: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard round == fetchRound, waitingCart, fetching == at, items.indices.contains(at), let o = out else { return }
+        DirectLog.add("the transport did not connect in 10 s: playing through the phone's own output")
+        lastPlayed = ""
+        give(o, play: at, noWait: true)
+        fetchNote = L("转盘还没连上，先用手机自己的声音放")
+    }
+
+    /// 插着转盘，这一次也用手机自己的声音放（测试时用）。线拔掉、重新进手机直连，就又回到默认：有转盘走转盘
+    var localOnly: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return localOnlyFlag }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            guard newValue != localOnlyFlag else { return }
+            localOnlyFlag = newValue
+            DirectLog.add(newValue ? "asked: the phone's own output although the transport is there" : "asked: back to the default output")
+            // 没在放：马上换到该走的那一边。正放着的不打断，下一次点播放、下一首起生效
+            if idle { settle() } else { regive() }
+        }
+    }
+
     /// 正放着的时候后面要放的变了（循环方式、接着放哪张、后面的歌从云上取到了）：告诉引擎，不打断现在这首
     private func regive() {
-        guard let e = engine, !idle, fetching == nil, items.indices.contains(pos), ready(items[pos]) else { return }
+        guard let e = out, !idle, fetching == nil, items.indices.contains(pos), ready(items[pos]) else { return }
         if repeatMode == "track" {
             base = pos
             given = 1
@@ -271,6 +470,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             // 这一段只往后长：前面的不动，引擎那边数的第几首就不会变（它还在路上的旧状态也就不会数错）
             var (lo, list) = stretch(around: pos)
             if base <= pos, lo < base { list.removeFirst(base - lo); lo = base }
+            // 手机自己的输出正放着，转盘接上了：只留现在这首，放完由这边接下一首，那时候就走转盘
+            if local != (!cartUsable || localOnly) { lo = pos; list = [items[pos].track] }
             base = lo
             given = list.count
             e.setQueue(list, index: pos - lo, picked: false)
@@ -318,7 +519,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let round = fetchRound
         let it = items[at]
         fetching = at
-        engine?.stop()                      // 别让上一首接着响
+        out?.stop()                         // 别让上一首接着响
         DirectLog.add("fetching from the cloud: \(it.track.title)")
         let album = it.album, k = it.k
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -336,7 +537,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if let t = t { update(t) }
-        guard round == fetchRound, fetching == at, let e = engine else { return }       // 等的时候人已经点了别的
+        guard round == fetchRound, fetching == at, let e = out else { return }          // 等的时候人已经点了别的
         fetching = nil
         if let t = t, items.indices.contains(at), ready(items[at]) {
             DirectLog.add("fetched: \(t.title), \(t.frames) frames")
@@ -346,6 +547,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             DirectLog.add("! could not fetch from the cloud: \(error.map { AudioTags.text($0) } ?? "?")")
             fetchNote = L("这首歌还在云上，现在取不下来。请看看手机的网络")
             idle = true
+            settle()
         }
     }
 
@@ -382,6 +584,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         fetchRound += 1
         fetching = nil
         fetchNote = nil
+        waitingCart = false
     }
 
     private func remember(_ e: Entry) {
@@ -489,12 +692,13 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var current: Entry? { !idle && items.indices.contains(pos) ? items[pos] : nil }
 
     private var notice: String {
-        if st.phase == .disconnected { return L("转盘没有接上。用 USB-C 线把转盘接到这台手机上。") }
-        if fetching != nil { return L("正在从云上取这首歌") }
+        if fetching != nil { return waitingCart ? L("正在连接转盘") : L("正在从云上取这首歌") }
         if let n = fetchNote { return n }
-        switch st.error {
+        // 接着一块手机驱动不了的转盘：声音走手机自己的输出，但要说清楚为什么没走转盘
+        let board = cart.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
+        switch st.error ?? (cart.error == "board" ? "board" : nil) {
         case nil: return st.phase == .preparing && PhoneLibrary.fetching > 0 ? L("正在从云上取这首歌") : ""
-        case "board": return st.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
+        case "board": return board
         case "read": return readNote.value ?? L("这首歌手机读不出来")
         case "noarm": return L("转盘的播放部分没有反应。请看看转盘的电源")
         case let e?: return L("转盘出错：\(e)")
@@ -511,7 +715,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }
         let next = repeatMode != "track" && !single && items.indices.contains(pos + 1) && cur != nil ? track(items[pos + 1]) : nil
         return [
-            "rev": lib.revision, "output": "cart",
+            "rev": lib.revision, "output": local ? "local" : "cart",
             "state": st.phase == .playing ? "playing" : st.phase == .paused ? "paused" : "stopped",
             "preparing": preparing, "position_s": position, "duration_s": cur?.track.seconds ?? 0, "can_seek": st.phase == .playing || st.phase == .paused,
             "track": opt(preparing ? nil : shown), "pending": opt(preparing ? shown : nil),
@@ -531,14 +735,14 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
 
     private func cards() -> [String: Any] {
         var writing: String?
-        let slots = st.slots.map { s -> [String: Any] in
+        let slots = cart.slots.map { s -> [String: Any] in
             let pct = s.progress.map { Int($0 * 100) }
             if let p = pct, writing == nil { writing = L("卡位 \(s.n)：写入 \(p)%") }
-            return ["n": s.n, "group": st.group(ofSlot: s.n) ?? "", "state": s.state,
+            return ["n": s.n, "group": cart.group(ofSlot: s.n) ?? "", "state": s.state,
                     "routed_to": opt(s.port == "A" || s.port == "B" ? s.port : nil), "title": opt(s.title), "track": NSNull(), "part": -1,
                     "current": false, "protected": s.port == "A" || s.port == "B", "writing_pct": opt(pct), "erasing_s": NSNull()]
         }
-        return ["connected": st.phase != .disconnected, "firmware": opt(st.firmware), "writing": opt(writing), "slots": slots, "ready": [Any]()]
+        return ["connected": cart.phase != .disconnected, "firmware": opt(cart.firmware), "writing": opt(writing), "slots": slots, "ready": [Any]()]
     }
 
     // ---------- 读 ----------
@@ -596,7 +800,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
 
     private func post(_ path: String, _ b: [String: Any]) -> (Data, Int) {
         func num(_ k: String) -> Int64 { (b[k] as? NSNumber)?.int64Value ?? 0 }
-        guard let e = engine else { return fail(503, L("手机直连没有打开")) }
+        guard engine != nil, let e = out else { return fail(503, L("手机直连没有打开")) }
+        if path != "/v1/open_album", path != "/v1/repeat" { lost = nil }      // 人点了别的：转盘接回来也不自己接着放了
+        defer { settle() }
         switch path {
         case "/v1/play":
             var a = num("album"), k = Int(num("index"))
