@@ -6,7 +6,14 @@ struct AlbumDetailView: View {
     @EnvironmentObject var store: Store
     @Environment(\.windowHeight) private var windowHeight
     @Environment(\.navPath) private var path
+    @Environment(\.dismiss) private var dismiss
+    /// 开这一页时的专辑号。电脑那边和手机直连各有各的专辑号：这页开着的时候换了边（插上、拔掉转盘），
+    /// 同一张专辑那边也有的，换成那边的号（moved）；那边没有这张，这页就退回去
     let albumId: Int64
+    @State private var moved: Int64?
+    @State private var side: String?        // 现在这个号是哪边的："phone"，或者电脑曲库的编号
+    @State private var gone = false         // 换了边，那边没有这张
+    private var nowId: Int64 { moved ?? albumId }
     @State private var album: AlbumDetail?
     @State private var error: String?
     @State private var showEdit = false
@@ -22,7 +29,9 @@ struct AlbumDetailView: View {
 
     var body: some View {
         Group {
-            if let a = album {
+            if gone {
+                NoteView(icon: "square.stack", text: L("这张专辑不在现在连着的这一边，请返回"))
+            } else if let a = album {
                 content(a)
             } else if let e = error {
                 NoteView(icon: "exclamationmark.triangle", text: e) { Task { await load() } }
@@ -31,7 +40,7 @@ struct AlbumDetailView: View {
             }
         }
         // 标题一开始就要有字：空着的话系统先不留标题栏的位置，取到名字后标题栏才冒出来，整页往下掉一截
-        .navigationTitle(album?.name ?? store.album(albumId)?.name ?? " ")
+        .navigationTitle(album?.name ?? store.album(nowId)?.name ?? " ")
         .navigationBarTitleDisplayMode(.inline)
         // 手机直连时菜单里只有“从手机移除”；文件夹里的专辑连这一项也没有，就不放菜单
         .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album, !(store.isPhone && phoneItem(a) == .none) { menu(a) } } }
@@ -47,8 +56,17 @@ struct AlbumDetailView: View {
             guard let item = item else { return }
             Task { await upload(item) }
         }
+        // 换了边：这页上的号是那一边的，先收起来（留着的话点“播放”会放到另一边同号的专辑），马上按新的一边再取
+        .onChange(of: store.server) { _ in
+            album = nil
+            Task { await load() }
+        }
+        // 回到电脑那边时，它是哪个曲库要问一下才知道：问到了马上再取，不等下一个 3 秒
+        .onChange(of: store.info == nil) { none in
+            if !none, album == nil { Task { await load() } }
+        }
         .task {
-            await store.openedAlbum(albumId)
+            await store.openedAlbum(nowId)
             // 正在放哪首、点了要等多久会变：在这页时每 3 秒刷新一次
             while !Task.isCancelled {
                 await load()
@@ -283,10 +301,52 @@ struct AlbumDetailView: View {
     }
 
 
+    /// 这张专辑在另一边的号；那边没有就是 nil
+    private func across(from was: String, to now: String) -> Int64? {
+        let n = nowId
+        if now == "phone" {
+            // 电脑 → 手机直连：电脑的专辑在手机的专辑墙上是负号（PhonePlayer.answer）；手机里有这张的话，它回的就是手机里的那张。
+            // 电脑上的播放器太旧、报不出曲库编号的，手机那边看不到它的专辑
+            return was != "pc" && n > 0 ? -n : nil
+        }
+        guard was == "phone" else { return nil }        // 换了一台电脑
+        if n < 0 { return -n }                          // 墙上那张电脑的专辑：回到电脑那边就是它本来的号
+        // 手机里从这台电脑下载的（边放边取的也是）：电脑上的那一张。手机上文件夹里的，电脑上没有
+        if let a = phone.album(n), a.kind == .downloaded, let r = a.remoteId, a.lib != nil, a.lib == store.info?.lib { return r }
+        return nil
+    }
+
     private func load() async {
         guard let api = store.api else { return }
+        // 刚换到电脑那边时，它是哪个曲库还没问回来：等问到了再说
+        guard store.isPhone || store.info != nil else { return }
+        let now = store.isPhone ? "phone" : (store.info?.lib ?? "pc")
+        if let was = side, was != now {
+            guard let n = across(from: was, to: now) else {
+                // 那边没有这张：退回上一页。（这页上面还盖着别的页时退不掉，就留一句话；换回原来那边，这页又能用）
+                if !gone {
+                    DirectLog.add("album page \(nowId): not on this side (\(now == "phone" ? "phone" : "computer")), closed")
+                    album = nil
+                    gone = true
+                    dismiss()
+                }
+                return
+            }
+            DirectLog.add("album page \(nowId): on this side (\(now == "phone" ? "phone" : "computer")) it is \(n)")
+            moved = n
+            side = now
+            gone = false
+            album = nil
+            error = nil
+            await store.openedAlbum(n)
+        } else {
+            if side == nil { side = now }
+            if gone { gone = false }
+        }
+        let asked = store.server
         do {
-            let a: AlbumDetail = try await api.get("/v1/album", ["id": String(albumId)])
+            let a: AlbumDetail = try await api.get("/v1/album", ["id": String(nowId)])
+            guard asked == store.server else { return }      // 问的时候还在那一边，答回来已经换了边：不算数
             if a != album { album = a }     // 每 3 秒来一次，没变就别重画
             if let w = waitText(a), w != lastWait { lastWait = w }
             if error != nil { error = nil }
@@ -297,7 +357,7 @@ struct AlbumDetailView: View {
     private func post(_ path: String, _ done: String) async {
         guard let api = store.api else { return }
         do {
-            let r: AlbumResult = try await api.post(path, ["id": albumId])
+            let r: AlbumResult = try await api.post(path, ["id": nowId])
             if let a = r.album { album = a }
             store.say(done)
         } catch { store.say(error.localizedDescription) }
@@ -306,7 +366,7 @@ struct AlbumDetailView: View {
     private func runIdentify() async {
         guard let api = store.api else { return }
         do {
-            let _: OkResult = try await api.post("/v1/identify/run", ["id": albumId])
+            let _: OkResult = try await api.post("/v1/identify/run", ["id": nowId])
             store.say(L("正在重新识别，好了专辑墙会自己更新"))
         } catch { store.say(error.localizedDescription) }
     }
@@ -321,7 +381,7 @@ struct AlbumDetailView: View {
                 store.say(L("读不出这张图")); return
             }
             guard let jpg = img.scaledJPEG(maxSide: 2400) else { store.say(L("这张图转不成 JPEG")); return }
-            let r = try await api.uploadCover(album: albumId, jpeg: jpg)
+            let r = try await api.uploadCover(album: nowId, jpeg: jpg)
             if let a = r.album { album = a }
             store.say(L("封面换好了"))
         } catch { store.say(error.localizedDescription) }

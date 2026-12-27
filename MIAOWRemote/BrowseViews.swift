@@ -123,10 +123,12 @@ struct ArtistAlbumsGrid: View {
             if let e = error, albums.isEmpty { NoteView(icon: "exclamationmark.triangle", text: e) }
             AlbumWall(albums: albums).padding()
         }
-        .task {
+        // 换了边（电脑、手机直连）专辑号就不一样了：按现在这一边重新取，旧的不留
+        .task(id: store.server) {
             guard let api = store.api else { return }
-            do { let p: ArtistAlbums = try await api.get("/v1/artist", ["name": name]); albums = p.albums }
-            catch { self.error = error.localizedDescription }
+            if !albums.isEmpty { albums = [] }
+            do { let p: ArtistAlbums = try await api.get("/v1/artist", ["name": name]); albums = p.albums; error = nil }
+            catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
 }
@@ -135,6 +137,7 @@ struct SearchView: View {
     @EnvironmentObject var store: Store
     @State private var q = ""
     @State private var page: SearchPage?
+    @State private var searched = ""        // page 是在哪边搜到的（store.server）
     @State private var error: String?
 
     var body: some View {
@@ -186,13 +189,15 @@ struct SearchView: View {
         }
         .navigationTitle("搜索")
         .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .always), prompt: "艺人、专辑、曲目")
-        .task(id: q) {
+        // 换了边（电脑、手机直连）也重新搜：搜到的专辑号、曲目号是那一边的
+        .task(id: [q, store.server]) {
             let s = q.trimmingCharacters(in: .whitespaces)
             if s.isEmpty { page = nil; error = nil; return }
+            if page != nil, searched != store.server { page = nil }       // 另一边搜到的：先收起来
             try? await Task.sleep(nanoseconds: 300_000_000)    // 打字停一下再搜
             if Task.isCancelled { return }
             guard let api = store.api else { return }
-            do { page = try await api.get("/v1/search", ["q": s]); error = nil }
+            do { page = try await api.get("/v1/search", ["q": s]); error = nil; searched = store.server }
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
@@ -411,7 +416,7 @@ struct HistoryView: View {
             }
         }
         .navigationTitle("最近播放")
-        .task { await load() }
+        .task(id: store.server) { await load() }      // 换了边（电脑、手机直连）重新取
         .refreshable { await load() }
     }
 

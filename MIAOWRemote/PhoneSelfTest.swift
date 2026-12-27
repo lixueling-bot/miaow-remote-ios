@@ -465,6 +465,12 @@ enum PhoneSelfTest {
         check(pic.flatMap { UIImage(data: $0) } != nil, "its cover comes from the computer")
         let found: SearchPage? = try? await papi.get("/v1/search", ["q": String(two.name.prefix(2))])
         check(found?.albums.contains(where: { $0.id == -two.id }) == true, "searching finds the computer's album")
+        // 歌要问电脑（专辑、艺人手机手上有清单，歌没有）
+        let song = listed.first?.title ?? "-"
+        let songs: SearchPage? = try? await papi.get("/v1/search", ["q": song])
+        let far = songs?.tracks.filter { $0.id < 0 } ?? []
+        check(far.contains(where: { $0.albumId == -one.id }) && far.contains(where: { $0.albumId == -two.id }),
+              "searching for a song finds it in both of the computer's albums (\(far.count) of \(songs?.tracks.count ?? -1) hits are the computer's)")
         check(lib.downloaded(lib: libId, remote: one.id) == nil, "looking fetches nothing")
         await shot("20-wall", page: "albums")
         await shot("21-wall-album", page: "album \(-one.id)")
@@ -553,8 +559,13 @@ enum PhoneSelfTest {
 
         // ---- 7. 回到电脑那边：边放边取的不算下载的；“下载到手机”把它下全，还是那一张 ----
         await store.stopPlay()
+        // 那张专辑的页还开着（上面截图时开的，号是手机里的）：回到电脑这边要换成电脑上那张的号，不能拿手机的号去问电脑
+        let follows = "album page \(other.id): on this side (computer) it is \(two.id)"
+        func followed() -> Int { DirectLog.text().components(separatedBy: follows).count - 1 }
+        let before = followed()
         store.leavePhone()
         check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "back to the computer")
+        check(await wait(8) { followed() > before }, "the album page that was open follows to the computer's number for the same album (\(other.id) is \(two.id) there)")
         check(!lib.has(lib: libId, remote: two.id), "as the computer's remote, the album fetched while playing is not marked as downloaded")
         guard let capi = store.api else { check(false, "the computer answers"); return }
         await lib.download(remote: two.id, lib: libId, title: two.name, api: capi)

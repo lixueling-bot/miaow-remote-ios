@@ -133,8 +133,12 @@ struct MainView: View {
         switch p.first.map(String.init) ?? "" {
         case "album":
             tab = AppSection.albums.rawValue
-            var np = NavigationPath(); if p.count > 1, let id = Int64(p[1]) { np.append(AlbumRoute(id: id)) }
-            paths[tab] = np
+            // 先退到头再点进去：同一个号的页要是已经开着，系统会留着原来那页（连同它记着的东西），那就不是“新点开的一页”了
+            paths[tab] = NavigationPath()
+            if p.count > 1, let id = Int64(p[1]) {
+                let at = tab
+                DispatchQueue.main.async { paths[at].append(AlbumRoute(id: id)) }
+            }
         case "songs", "folder":
             tab = AppSection.more.rawValue
             var np = NavigationPath(); np.append(PhoneSongsRoute())

@@ -332,3 +332,4 @@
 "转盘接在手机上时放过的电脑里的歌会留在手机上，下次不用再取；超过 3 GB 时自动清掉最久没放的。往左划可以现在就清掉。" = "Songs from the computer that were played here stay on this device, so they need not be fetched again. Above 3 GB, the ones not played for the longest are cleared automatically. Swipe left to clear them now.";
 "电脑没能把这首歌备好：%@" = "The computer could not prepare this track: %@";
 "跳过了“%@”。%@" = "Skipped “%@”. %@";
+"这张专辑不在现在连着的这一边，请返回" = "This album is not available where the app is connected now. Please go back.";
