@@ -18,6 +18,7 @@ final class PhonePCM {
         var frames: Int         // 应该有多少帧
         var sha: String?        // 有就核对
         var bits: Int?          // 原文件每个采样多少位（知道的话）
+        var prepare: (() throws -> Void)? = nil     // 真要解的时候先做的事（文件还在云上的话先取下来）
     }
 
     private let lock = NSLock()
@@ -38,6 +39,12 @@ final class PhonePCM {
         SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() + ".pcm"
     }
 
+    /// 这首解好的那份在不在（在的话，原文件就算被系统收回云上了也照样能放）
+    func has(_ key: String, frames: Int) -> Bool {
+        let file = dir.appendingPathComponent(name(key))
+        return Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1) == Int64(frames) * 4
+    }
+
     /// 从第 frame 帧起的 count 帧（每帧 4 字节：左右各 16 位，低字节在前）
     func read(key: String, source: () throws -> Source, from frame: Int, count: Int) throws -> [UInt8] {
         lock.lock()
@@ -56,6 +63,7 @@ final class PhonePCM {
         let have = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1)
         if have != Int64(s.frames) * 4 {
             trim(keeping: Int64(s.frames) * 4)
+            try s.prepare?()
             try PhonePCM.decode(s, to: file)
         }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
@@ -67,6 +75,17 @@ final class PhonePCM {
         handles[key] = h
         return h
     }
+
+    #if DEBUG
+    /// 自检用：把这首解好的那份丢掉，下次读就得重新解（文件要是被收回云上了，就得先取回来）
+    func forget(_ key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        try? handles[key]?.close()
+        handles[key] = nil
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(name(key)))
+    }
+    #endif
 
     /// 腾地方：缓存加上新的这首超过上限时，从最久没用的删起
     private func trim(keeping need: Int64) {
@@ -248,7 +267,7 @@ final class PhonePCM {
 }
 
 enum PhonePCMError: LocalizedError {
-    case unreadable, length, changed, garbled
+    case unreadable, length, changed, garbled, cloud
 
     var errorDescription: String? {
         switch self {
@@ -256,6 +275,7 @@ enum PhonePCMError: LocalizedError {
         case .length: return L("这首歌的长度和记下的不一样，请重新扫描文件夹或重新下载")
         case .changed: return L("这首歌解出来和电脑上的不一样，请重新下载")
         case .garbled: return L("这首歌转出来的声音和原来的对不上，没有放。请把直连记录发给我们")
+        case .cloud: return L("这首歌还在云上，现在取不下来。请看看手机的网络")
         }
     }
 }

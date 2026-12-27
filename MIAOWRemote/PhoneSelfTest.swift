@@ -21,8 +21,10 @@ enum PhoneSelfTest {
         try? FileManager.default.removeItem(at: logURL)
         store.followsCable = false
         let cable = UserDefaults.standard.bool(forKey: "selfTestCable")
+        let cloud = UserDefaults.standard.bool(forKey: "selfTestCloud")
         Task {
-            if cable { await runCable(store, desktop: desktop) } else { await run(store, desktop: desktop) }
+            if cloud { await runCloud(store, desktop: desktop) }
+            else if cable { await runCable(store, desktop: desktop) } else { await run(store, desktop: desktop) }
             log(failures.isEmpty ? "RESULT PASS" : "RESULT FAIL \(failures.count): " + failures.joined(separator: " | "))
         }
     }
@@ -224,6 +226,116 @@ enum PhoneSelfTest {
             check(!store.isPhone, "left by hand with the cable in: stays on the computer")
         }
         store.followsCable = false
+    }
+
+    /// 第三种跑法（-selfTestCloud 1，-selfTestFolder 指向一个文件夹）：里面的歌和封面“还在云上”（假装的，PhoneLibrary.pretend）。
+    /// 应当照样列出来；放到哪首取哪首，后面的提前取；来不及就等；取不下来要说清楚；读过以后又被收回云上的，长度不丢、还能放
+    private static func runCloud(_ store: Store, desktop: String) async {
+        let lib = PhoneLibrary.shared
+        guard let path = UserDefaults.standard.string(forKey: "selfTestFolder") else { check(false, "a folder for the cloud test was given"); return }
+        log("start (cloud), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+        let all = (FileManager.default.enumerator(atPath: path)?.allObjects as? [String] ?? []).sorted()
+        let songs = all.filter { ["wav", "flac"].contains(($0 as NSString).pathExtension) }
+        // “02 late” 下载得特别慢：上一首放完了它还没到
+        for f in all where songs.contains(f) || f.hasSuffix(".jpg") {
+            PhoneLibrary.pretend(cloud: path + "/" + f, seconds: f.contains("late") ? 30 : 1.5)
+        }
+        log("  pretending these are still in the cloud: \(songs.joined(separator: ", "))")
+
+        // ---- 1. 扫描：一首都没下载，也都列出来 ----
+        await lib.addFolder(path: path)
+        let fid = lib.folders.first { $0.plainPath == path }?.id ?? -1
+        let r = lib.scanReport(fid)
+        log("  scan: " + line(r))
+        check(r?.cloud == songs.count && r?.audio == 0 && r?.unread == songs.count && r?.unreadable == 0, "the scan sees \(songs.count) songs, all in the cloud, and reads none of them")
+        func album(_ dir: String) -> PhoneAlbum? { lib.albums.first { $0.folder == fid && $0.path == dir } }
+        guard let a = album("Cloud Album"), let slow = album("Slow Album"), let away = album("Away Album") else {
+            check(false, "albums whose songs are all in the cloud are listed (\(lib.albums.filter { $0.folder == fid }.map { $0.path ?? "" }))"); return
+        }
+        check(a.tracks.count == 3 && a.tracks.allSatisfy { !$0.known && $0.cloud == true }, "the album is listed with its 3 songs, none read yet")
+        check(a.title == "Cloud Album" && a.tracks.map { $0.title } == ["one", "two", "three"] && a.tracks.map { $0.trackNo } == [1, 2, 3],
+              "names and numbers come from the file names (\(a.title): \(a.tracks.map { "\($0.trackNo) \($0.title)" }))")
+        check(!a.hasCover, "no cover yet: the picture is in the cloud as well")
+        let ids = a.tracks.map { $0.id }
+
+        // ---- 2. 手机直连 ----
+        do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
+        await shot("12-cloud-folder", page: "folder \(fid)")
+        guard PhoneMode.available else { log("this build has no direct module: the playing part is skipped"); return }
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
+        check(await wait(15) { store.isPhone && store.state != nil && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+        await store.reloadAlbums()
+        await shot("13-cloud-album", page: "album \(a.id)")
+        check(await wait(10) { lib.album(a.id)?.hasCover == true }, "opening the album fetches its cover picture")
+
+        // 整张从头放：第一首先取再放，后面的提前取，一首接一首
+        var asked = Date()
+        await store.playAlbum(a.id)
+        check(store.state?.preparing == true && store.state?.pending?.id == ids[0] && store.state?.status == L("正在从云上取这首歌"),
+              "says that it is getting the song from the cloud (\(store.state?.status ?? "-"))")
+        check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "the first song is fetched, then plays")
+        log("first sound \(f1(Date().timeIntervalSince(asked))) s after play")
+        let one = lib.album(a.id)?.tracks[0]
+        check(one?.known == true && one?.frames == 529200 && one?.cloud == nil, "its length is known now (\(one?.frames ?? -1) frames)")
+        check(await wait(20) { lib.album(a.id)?.tracks[1].known == true }, "the next song is fetched ahead while the first plays")
+        await shot("14-cloud-album-playing", page: "album \(a.id)")
+        check(await wait(60) { store.state?.playing == true && store.state?.track?.id == ids[1] }, "the second song follows by itself")
+        check(await wait(60) { store.state?.playing == true && store.state?.track?.id == ids[2] }, "and the third")
+        check(await wait(60) { store.state?.state == "stopped" && store.state?.preparing != true }, "the queue ends after the last song")
+        let done = lib.album(a.id)
+        check(done?.tracks.allSatisfy { $0.known && $0.cloud == nil } == true, "all three have been read")
+        check(done?.title == "自检专辑" && done?.artist == "自检乐队", "album name and artist come from the tags of the one song that has them (\(done?.title ?? "-") / \(done?.artist ?? "-"))")     // 不翻译
+        check(done?.tracks.map { $0.id } == ids && done?.tracks.map { $0.trackNo } == [1, 2, 3], "numbers stay as they were")
+
+        // 下一首来不及取：上一首放完，等它，取到了接着放
+        let sid = slow.tracks.map { $0.id }
+        asked = Date()
+        await store.playAlbum(slow.id)
+        check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == sid[0] }, "slow album: the first song plays")
+        check(await wait(40) { store.state?.preparing == true && store.state?.pending?.id == sid[1] }, "its next song is not there in time: the player waits for it")
+        log("  waiting, notice: \(store.state?.status ?? "-")")
+        check(await wait(120) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == sid[1] }, "and plays it when it has arrived")
+        log("slow album took \(f1(Date().timeIntervalSince(asked))) s to reach its second song")
+        await store.stopPlay()
+        check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+
+        // 没有网：取不下来，说清楚，不卡在“正在准备”
+        PhoneLibrary.pretendOffline = true
+        await store.playAlbum(away.id)
+        check(await wait(15) { store.state?.preparing != true && store.state?.state == "stopped" && store.state?.status == L("这首歌还在云上，现在取不下来。请看看手机的网络") },
+              "without a network it says that the song cannot be fetched (\(store.state?.status ?? "-"))")
+        await shot("15-cloud-offline", page: "album \(away.id)")
+        PhoneLibrary.pretendOffline = false
+        await store.toggle()
+        check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == away.tracks[0].id }, "with the network back, play fetches and plays it")
+        await store.stopPlay()
+        check(await wait(5) { store.state?.state == "stopped" }, "stop")
+
+        // 读过的歌被系统收回云上：重新扫描，长度和名字都还在，只多一个“在云上”的记号；再放，取回来照样放
+        if let t = lib.album(a.id)?.tracks[0], let al = lib.album(a.id), let u = lib.fileURL(al, t) {
+            PhoneLibrary.pretend(cloud: u.path, seconds: 1.5)
+            await lib.rescan(fid)
+            let back = lib.album(a.id)?.tracks[0]
+            check(back?.id == t.id && back?.known == true && back?.frames == t.frames && back?.cloud == true && back?.title == t.title,
+                  "a song the system took back to the cloud keeps its length and name, and is marked as in the cloud")
+            check(lib.scanReport(fid)?.cloud == 1 && lib.scanReport(fid)?.unread == 0, "the scan counts it as in the cloud, already read")
+            check(lib.album(a.id)?.title == "自检专辑" && lib.album(a.id)?.hasCover == true, "the album keeps its name and cover")     // 不翻译
+            PhonePCM.shared.forget(PhoneLibrary.pcmKey(t))
+            await shot("16-cloud-evicted", page: "album \(a.id)")
+            asked = Date()
+            await store.playTrack(t.id, single: true)
+            check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == t.id }, "playing it fetches it again and plays")
+            log("evicted song took \(f1(Date().timeIntervalSince(asked))) s")
+            await sleep(3)
+            await store.stopPlay()
+            check(await wait(5) { store.state?.state == "stopped" }, "stop")
+        } else {
+            check(false, "the first song's file is known")
+        }
+        await shot("17-cloud-folder-after", page: "folder \(fid)")
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone }, "leaving phone mode returns to the computer")
     }
 
     private static func run(_ store: Store, desktop: String) async {

@@ -230,7 +230,6 @@ struct PhoneFolderView: View {
             if !r.granted || r.error != nil { return L("系统没有让 MIAOW 读这个文件夹。请回到上一页把它左滑“不再引用”，再重新添加一次。") }
             return L("这个文件夹是空的。")
         }
-        if r.audio == 0, r.cloud > 0 { return L("这里的 \(r.cloud) 首歌还在云上，没有下载到手机。请在“文件”里按住这个文件夹选“立即下载”，下载完再点“重新扫描”。") }
         if r.audio == 0, r.otherCount > 0 { return L("这里的歌是 MIAOW 现在还读不了的格式（\(r.otherList)）。现在能读 FLAC、WAV、AIFF、M4A、MP3。") }
         if r.audio == 0 { return L("看到了 \(r.files) 个文件，但里面没有歌（\(r.typeList)）。") }
         // 名字是歌、里面只有几十个字节：下载失败时留下的
@@ -243,7 +242,7 @@ struct PhoneFolderView: View {
         var out: [String] = []
         if r.albums > 0 {
             out.append(L("看到 \(r.files) 个文件，读出 \(r.albums) 张专辑、\(r.tracks) 首歌。"))
-            if r.cloud > 0 { out.append(L("另有 \(r.cloud) 首还在云上，没有下载到手机，这次没有算进来。")) }
+            if r.cloud > 0 { out.append(L("其中 \(r.cloud) 首还在云上，放到的时候才下载。")) }
             if r.otherCount > 0 { out.append(L("有 \(r.otherCount) 个文件是现在还读不了的格式（\(r.otherList)）。")) }
             if r.broken > 0 { out.append(L("有 \(r.broken) 个歌的文件里面不是音乐（每个都不到 4 KB，多半是下载失败时留下的）。")) }
             if r.unreadable > r.broken { out.append(L("有 \(r.unreadable - r.broken) 个文件读不出来。")) }

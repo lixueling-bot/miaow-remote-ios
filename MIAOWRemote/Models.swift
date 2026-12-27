@@ -24,6 +24,7 @@ struct Track: Codable, Identifiable, Hashable {
     var bits: Int?
     var lossless: Bool?
     var load: LoadInfo?
+    var cloud: Bool?            // 手机里的歌：内容还在云上，放到的时候才下载
 
     var name: String { title?.isEmpty == false ? title! : L("（无标题）") }
     var formatText: String {

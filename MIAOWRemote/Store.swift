@@ -188,7 +188,7 @@ final class Store: ObservableObject {
                 // 自动切过来才发现这块转盘手机驱动不了：别把人晾在一个放不了歌的页面上，回电脑那边去
                 if cameByCable, computer != nil, PhoneMode.refused {
                     DirectLog.add("the transport cannot be driven, back to the computer")
-                    say(L("这块转盘手机还驱动不了，已回到电脑"))
+                    say(PhoneMode.mismatched ? L("转盘里的固件和它的板子对不上，手机放不了，已回到电脑") : L("这块转盘手机还驱动不了，已回到电脑"))
                     leavePhone()
                 }
             } else if sawCable {
@@ -346,7 +346,7 @@ final class Store: ObservableObject {
         toast = text
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(nanoseconds: text.count > 18 ? 4_500_000_000 : 2_600_000_000)     // 长的一句多留一会儿
             if !Task.isCancelled { self?.toast = nil }
         }
     }

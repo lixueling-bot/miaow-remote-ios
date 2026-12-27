@@ -24,8 +24,13 @@ struct PhoneTrack: Codable, Hashable {
     var format: String?
     var sampleRate: Int?
     var bits: Int?
+    /// 上次扫描时，这首歌的内容还在云上（iCloud 之类），手机上只有名字。
+    /// 从没下载过的，长度和标签都还不知道：frames 是 0，标题是从文件名来的，放到的时候再取、再读
+    var cloud: Bool?
 
     var seconds: Double { Double(frames) / 44100 }
+    /// 读过了：长度知道了，可以交给转盘
+    var known: Bool { frames > 0 }
 }
 
 struct PhoneAlbum: Codable, Identifiable, Hashable {
@@ -106,7 +111,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var error: String?              // 系统报的错
         var files = 0
         var dirs = 0
-        var cloud = 0                   // 还在云上、没有下载到手机的歌
+        var cloud = 0                   // 还在云上、没有下载到手机的歌（照样列出来，放到的时候再取）
+        var unread = 0                  // 其中从没读过的：长度、标签还不知道
         var types: [String: Int] = [:]  // 各种扩展名各有几个
         var audio = 0                   // 格式认得、也在手机上的歌
         var albums = 0
@@ -130,7 +136,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                          + (bookmark.map { ", bookmark for next launch: \($0)" } ?? ""))
             lines.append("seen: \(files) files, \(dirs) folders")
             lines.append("types: \(typeList.isEmpty ? "-" : typeList)")
-            lines.append("songs on the phone: \(audio), still in the cloud: \(cloud)")
+            lines.append("songs on the phone: \(audio), still in the cloud: \(cloud)" + (cloud > 0 ? " (listed, fetched when played; \(unread) of them never read)" : ""))
             lines.append("read: \(albums) albums, \(tracks) tracks, \(unreadable) unreadable" + (failed.isEmpty ? "" : " (\(FolderScan.list(failed)))")
                          + (broken > 0 ? ", \(broken) of them under 4 kB" : ""))
             lines += examples.map { "  " + $0 }
@@ -149,6 +155,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     private struct Access { var resolved: Bool; var stale: Bool; var granted: Bool; var bookmark: String? }
     private var access: [Int64: Access] = [:]
     private var busy: Set<Int64> = []                           // 正在扫的文件夹
+    private var coverTried: Set<Int64> = []                     // 这次运行里已经试着取过封面的专辑
     private var index = Index()
     private var changes = 1
     private var have = Set<String>()                            // 下载好的：“曲库|专辑号”
@@ -253,9 +260,177 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             guard let id = Int64(key.prefix { $0 != "|" }), let a = self.album(id / 1000), a.tracks.indices.contains(Int(id % 1000)) else { throw PhonePCMError.unreadable }
             let t = a.tracks[Int(id % 1000)]
             guard let u = self.fileURL(a, t) else { throw PhonePCMError.unreadable }
+            guard t.known else { throw PhonePCMError.cloud }
             // 下载的那份是电脑转好的 44.1 kHz / 16 位，track 里记的格式是原文件的
-            return PhonePCM.Source(url: u, frames: t.frames, sha: a.kind == .downloaded ? t.sha : nil, bits: a.kind == .downloaded ? 16 : t.bits)
+            // prepare：真要解这首的时候（缓存里没有现成的），内容要是被系统收回云上了，先取回来
+            return PhonePCM.Source(url: u, frames: t.frames, sha: a.kind == .downloaded ? t.sha : nil, bits: a.kind == .downloaded ? 16 : t.bits,
+                                   prepare: a.kind == .folder ? {
+                                       PhoneLibrary.counting(1)
+                                       defer { PhoneLibrary.counting(-1) }
+                                       try PhoneLibrary.fetch(u)
+                                   } : nil)
         }, from: frame, count: count)
+    }
+
+    // ---------- 还在云上的歌：放到的时候再取 ----------
+
+    #if DEBUG
+    /// 自检用：假装这些文件的内容还在云上（完整路径 → 假装下载它要几秒）。fetch 等够了把它从这里拿掉，就算“下载好了”
+    private static var pretendCloud: [String: Double] = [:]
+    static var pretendOffline = false           // 假装没有网：取不下来
+    private static let pretendLock = NSLock()
+    /// seconds：nil = 不再假装（文件“在手机上”了）
+    static func pretend(cloud path: String, seconds: Double?) {
+        pretendLock.lock()
+        pretendCloud[path] = seconds
+        pretendLock.unlock()
+    }
+    private static func pretended(_ u: URL) -> Double? {
+        pretendLock.lock()
+        defer { pretendLock.unlock() }
+        return pretendCloud[u.path]
+    }
+    #endif
+
+    /// 这个文件的内容要是还在云上，现在把它取下来，一直等到取完。取不下来（没有网、等了很久没动静）就报错。
+    /// 会等很久，别在主线程、也别在 async 函数里直接叫（用 fetched）
+    static func fetch(_ u: URL) throws {
+        #if DEBUG
+        if let seconds = pretended(u) {
+            // 两处同时要同一个文件：先来的“下载”完了，后来的也就有了
+            let end = Date().addingTimeInterval(seconds)
+            while pretended(u) != nil, Date() < end { Thread.sleep(forTimeInterval: 0.1) }
+            if pretendOffline { throw PhonePCMError.cloud }
+            pretend(cloud: u.path, seconds: nil)
+            return
+        }
+        #endif
+        func here() -> Bool { FileManager.default.fileExists(atPath: u.path) && !notDownloaded(URL(fileURLWithPath: u.path), cloud: true) }
+        if here() { return }
+        // iCloud：直接请它下载。别家的云盘：按规矩“协调着读”一下，系统会让那家把文件送来
+        try? FileManager.default.startDownloadingUbiquitousItem(at: u)
+        let asked = Asked()
+        DispatchQueue.global(qos: .userInitiated).async {
+            var e: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: u, options: [], error: &e) { _ in }
+            asked.finish(failed: e != nil)
+        }
+        let started = Date()
+        var idle = Date()               // 上一次看到它还在动是什么时候
+        while true {
+            if here() { return }
+            Thread.sleep(forTimeInterval: 0.5)
+            let v = try? URL(fileURLWithPath: u.path).resourceValues(forKeys: [.ubiquitousItemIsDownloadingKey, .ubiquitousItemDownloadingErrorKey])
+            if v?.ubiquitousItemDownloadingError != nil { throw PhonePCMError.cloud }
+            let (done, failed) = asked.state
+            if done, failed, !here() { throw PhonePCMError.cloud }
+            // iCloud 自己说“正在下载”；别家的云盘没有这个说法，那边还没答复就算它还在送
+            if v?.ubiquitousItemIsDownloading == true || (v?.ubiquitousItemIsDownloading == nil && !done) { idle = Date() }
+            // 一分半钟没见它在动，或者一共等了半小时：算取不下来
+            if Date().timeIntervalSince(idle) > 90 || Date().timeIntervalSince(started) > 1800 { throw PhonePCMError.cloud }
+        }
+    }
+
+    /// “协调着读”那一下答复了没有、成没成
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false, failed = false
+        func finish(failed f: Bool) { lock.lock(); done = true; failed = f; lock.unlock() }
+        var state: (Bool, Bool) { lock.lock(); defer { lock.unlock() }; return (done, failed) }
+    }
+
+    /// 转盘正等着的那首歌，这会儿是不是正在从云上取回来（界面上好说一句“正在从云上取这首歌”）
+    static var fetching: Int { countLock.lock(); defer { countLock.unlock() }; return count }
+    private static let countLock = NSLock()
+    private static var count = 0
+    private static func counting(_ d: Int) { countLock.lock(); count += d; countLock.unlock() }
+
+    /// fetch 的 async 版：等的时候不占着 Swift 自己那几条线程
+    static func fetched(_ u: URL) async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { try fetch(u); c.resume() } catch { c.resume(throwing: error) }
+            }
+        }
+    }
+
+    /// 专辑的第 k 首内容还在云上：取下来；没读过的读出长度和标签，记进歌库，返回读好的。
+    /// 在手机上的原样返回。位置不动：编号是按位置来的，放着的时候不能变
+    func resolve(album id: Int64, track k: Int) async throws -> PhoneTrack {
+        guard let a = album(id), a.tracks.indices.contains(k) else { throw PhonePCMError.unreadable }
+        let t = a.tracks[k]
+        if t.known, t.cloud != true { return t }
+        guard let f = a.folder, let u = fileURL(a, t) else { throw PhonePCMError.unreadable }
+        try await PhoneLibrary.fetched(u)
+        let values = try? URL(fileURLWithPath: u.path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let key = "f\(f)/\(t.file)|\(Int64(values?.fileSize ?? 0))|\(Int(values?.contentModificationDate?.timeIntervalSince1970 ?? 0))"
+        // 读过的歌被系统收回云上、现在取回来了，文件也没变：只把“在云上”的记号去掉
+        if t.known, t.key == key {
+            var back = t
+            change { i in
+                guard let ai = i.albums.firstIndex(where: { $0.id == id }), i.albums[ai].tracks.indices.contains(k), i.albums[ai].tracks[k].file == t.file else { return }
+                i.albums[ai].tracks[k].cloud = nil
+                back = i.albums[ai].tracks[k]
+            }
+            return back
+        }
+        guard let m = await AudioTags.read(u, picture: !a.hasCover) else { throw PhonePCMError.unreadable }
+        let frames = m.sampleRate == 44100 ? Int(m.samples) : Int((Double(m.samples) * 44100 / Double(max(1, m.sampleRate))).rounded(.toNearestOrEven))
+        guard frames > 0 else { throw PhonePCMError.unreadable }
+        var cover = false
+        if !a.hasCover, let d = m.picture, let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200) {
+            cover = (try? jpg.write(to: coverURL(id, .folder), options: .atomic)) != nil
+        }
+        var out = t
+        let folderName = folders.first { $0.id == f }?.name ?? ""
+        change { i in
+            guard let ai = i.albums.firstIndex(where: { $0.id == id }), i.albums[ai].tracks.indices.contains(k), i.albums[ai].tracks[k].file == t.file else { return }
+            // 专辑名还是目录名（前面读过的歌都没带专辑名）：这首的标签里有就换上
+            let unnamed = i.albums[ai].title == PhoneLibrary.dirTitle(i.albums[ai].path ?? "", folder: folderName)
+            var n = i.albums[ai].tracks[k]
+            n.frames = frames
+            n.key = key
+            n.sampleRate = m.sampleRate
+            n.bits = m.bits
+            n.cloud = nil
+            if let s = m.title, !s.isEmpty { n.title = s }
+            if let s = m.artist, !s.isEmpty { n.artist = s }
+            i.albums[ai].tracks[k] = n
+            if unnamed, let s = m.album, !s.isEmpty { i.albums[ai].title = s }
+            if let s = m.albumArtist ?? m.artist, !s.isEmpty, i.albums[ai].artist.isEmpty { i.albums[ai].artist = s }
+            if let s = m.year, !s.isEmpty, i.albums[ai].year.isEmpty { i.albums[ai].year = s }
+            if let s = m.genre, i.albums[ai].genre == nil { i.albums[ai].genre = s }
+            if cover, !i.albums[ai].hasCover {
+                i.albums[ai].hasCover = true
+                i.albums[ai].coverRev += 1
+            }
+            out = n
+        }
+        guard out.known else { throw PhonePCMError.unreadable }
+        return out
+    }
+
+    /// 打开一张还没有封面的专辑时：目录里要是有封面图片（多半也还在云上），把这一张小图取下来。每张专辑每次运行只试一回
+    func wantCover(_ id: Int64) {
+        guard let a = album(id), a.kind == .folder, !a.hasCover, let f = a.folder else { return }
+        lock.lock()
+        let fresh = coverTried.insert(id).inserted
+        lock.unlock()
+        guard fresh, let base = open(folder: f) else { return }
+        let dir = (a.path ?? "").isEmpty ? base : base.appendingPathComponent(a.path ?? "")
+        Task.detached(priority: .utility) {
+            guard let list = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+            let images = list.filter { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
+            guard let best = images.first(where: { PhoneLibrary.imageNames.contains($0.deletingPathExtension().lastPathComponent.lowercased()) }) ?? images.first else { return }
+            guard (try? await PhoneLibrary.fetched(best)) != nil, let d = try? Data(contentsOf: best),
+                  let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200),
+                  (try? jpg.write(to: self.coverURL(id, .folder), options: .atomic)) != nil else { return }
+            self.change { i in
+                guard let ai = i.albums.firstIndex(where: { $0.id == id }) else { return }
+                i.albums[ai].hasCover = true
+                i.albums[ai].coverRev += 1
+            }
+        }
     }
 
     /// 下载的歌一共占了多少
@@ -415,6 +590,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             let begin: ImportBegin = try await api.post("/v1/import/begin", ["album": a.title, "artist": a.artist, "files": list])
             for (n, u) in files.enumerated() {
                 setJob(key, Job(title: a.title, done: n, total: files.count))
+                try await PhoneLibrary.fetched(u)       // 内容还在云上的先取下来再传
                 var req = URLRequest(url: api.url("/v1/import/file", ["token": begin.token, "name": u.lastPathComponent]))
                 req.httpMethod = "POST"
                 req.timeoutInterval = 600
@@ -620,7 +796,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         report.listing = Date().timeIntervalSince(started)
         report.error = seen.error
         report.files = seen.files; report.dirs = seen.dirs; report.cloud = seen.cloud; report.types = seen.types
-        report.audio = seen.byDir.values.reduce(0) { $0 + $1.count }
+        report.audio = seen.byDir.values.reduce(0) { $0 + $1.count } - seen.away.count
         let before = albums.filter { $0.folder == f.id }
         // 这次什么都没看到（多半是没拿到访问权）：以前扫出来的先留着，别清空
         if seen.files == 0, seen.dirs == 0, !before.isEmpty { keep(report, for: f, since: started); return }
@@ -630,7 +806,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         for (rel, files) in seen.byDir.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
             let old = before.first { ($0.path ?? "") == rel }
             let id = old?.id ?? newId()
-            if let a = await readAlbum(id: id, folder: f, base: base, rel: rel, files: files, old: old, report: &report) { now.append(a) }
+            if let a = await readAlbum(id: id, folder: f, base: base, rel: rel, files: files, away: seen.away, old: old, report: &report) { now.append(a) }
             visited.insert(rel)
             show(f.id, now.count)
             if Date().timeIntervalSince(shown) > 1.5 {
@@ -716,7 +892,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
         for (f, a, t) in all.sorted(by: { $0.2.frames < $1.2.frames }) {
             let kind = "\(t.format ?? "?") \(t.sampleRate ?? 0) Hz \(t.bits ?? 0) bit"
-            guard t.frames > 441000, tried[kind, default: 0] < each, let u = fileURL(a, t) else { continue }
+            guard t.frames > 441000, t.cloud != true, tried[kind, default: 0] < each, let u = fileURL(a, t) else { continue }
             tried[kind, default: 0] += 1
             let started = Date()
             let place = f.name + "/" + t.file
@@ -759,6 +935,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
 
     private struct Seen {
         var byDir: [String: [String]] = [:]     // 目录（相对文件夹）→ 里面的歌（相对文件夹的路径）
+        var away: Set<String> = []              // 其中内容还在云上的
         var files = 0, dirs = 0, cloud = 0
         var types: [String: Int] = [:]
         var error: String?
@@ -790,7 +967,13 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                     let ext = (real as NSString).pathExtension.lowercased()
                     seen.files += 1
                     seen.types[ext, default: 0] += 1
-                    if audioTypes.contains(ext) { seen.cloud += 1 }
+                    if audioTypes.contains(ext) {
+                        let dirRel = (rel as NSString).deletingLastPathComponent
+                        let realRel = dirRel.isEmpty ? real : dirRel + "/" + real
+                        seen.cloud += 1
+                        seen.away.insert(realRel)
+                        seen.byDir[dirRel, default: []].append(realRel)
+                    }
                 }
                 if isDir { e.skipDescendants() }
                 continue
@@ -800,14 +983,18 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             seen.files += 1
             seen.types[ext, default: 0] += 1
             guard audioTypes.contains(ext) else { continue }
-            // 只有名字在手机上、内容还在云上的：一读就会把整首下载下来，几百首就是几十 G。不读，只记个数
-            if notDownloaded(dir.appendingPathComponent(rel), cloud: cloud) { seen.cloud += 1; continue }
+            // 只有名字在手机上、内容还在云上的：一读就会把整首下载下来，几百首就是几十 G。
+            // 扫描时不读它，只按名字列出来；放到的时候才取（resolve、fetch）
+            if notDownloaded(dir.appendingPathComponent(rel), cloud: cloud) { seen.cloud += 1; seen.away.insert(rel) }
             seen.byDir[(rel as NSString).deletingLastPathComponent, default: []].append(rel)
         }
     }
 
     /// 这个文件只有名字在手机上、内容还在云上
     private static func notDownloaded(_ u: URL, cloud: Bool) -> Bool {
+        #if DEBUG
+        if pretended(u) != nil { return true }
+        #endif
         var st = stat()
         if lstat(u.path, &st) == 0, st.st_flags & 0x4000_0000 != 0 { return true }      // SF_DATALESS
         guard cloud else { return false }
@@ -816,7 +1003,15 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         return false
     }
 
-    private func readAlbum(id: Int64, folder: PhoneFolder, base: URL, rel: String, files: [String], old: PhoneAlbum?, report: inout FolderScan) async -> PhoneAlbum? {
+    /// 标签里没有专辑名时，专辑叫什么：它那个目录的名字。目录只是“CD1”“Disc 2”这种的，前面带上上一层的名字
+    static func dirTitle(_ rel: String, folder: String) -> String {
+        let bare = rel.isEmpty ? folder : (rel as NSString).lastPathComponent
+        let above = ((rel as NSString).deletingLastPathComponent as NSString).lastPathComponent
+        let disc = bare.range(of: "^(cd|disc|disk|碟)[ _-]?[0-9]+$", options: [.regularExpression, .caseInsensitive]) != nil     // 不翻译
+        return disc && !above.isEmpty ? above + " " + bare : bare
+    }
+
+    private func readAlbum(id: Int64, folder: PhoneFolder, base: URL, rel: String, files: [String], away: Set<String>, old: PhoneAlbum?, report: inout FolderScan) async -> PhoneAlbum? {
         struct Item {
             var track: PhoneTrack
             var album: String?
@@ -834,9 +1029,23 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             let size = Int64(values?.fileSize ?? 0)
             bytes += size
             let key = "f\(folder.id)/\(relFile)|\(size)|\(Int(values?.contentModificationDate?.timeIntervalSince1970 ?? 0))"
-            // 文件没变过：用上次读好的，不再打开
-            if let o = old?.tracks.first(where: { $0.key == key }) {
+            let inCloud = away.contains(relFile)
+            // 文件没变过：用上次读好的，不再打开。读过以后又被系统收回云上的也在这里：长度、标签都还留着
+            // （老式占位文件没有大小和日期，指纹对不上：按文件名认）
+            if var o = old?.tracks.first(where: { $0.key == key }) ?? (inCloud && size == 0 ? old?.tracks.first(where: { $0.file == relFile }) : nil), o.known || inCloud {
+                o.cloud = inCloud ? true : nil
+                if inCloud, !o.known { report.unread += 1 }
                 items.append(Item(track: o, name: u.lastPathComponent))
+                continue
+            }
+            // 内容还在云上、从没读过：先按文件名记下来（开头的数字当曲号），放到的时候再下载、再读长度和标签
+            if inCloud {
+                let stem = u.deletingPathExtension().lastPathComponent
+                let (disc, no) = AudioTags.numbersFromName(stem)
+                let t = PhoneTrack(id: 0, title: AudioTags.titleFromName(stem), artist: nil, trackNo: no, discNo: disc,
+                                   frames: 0, file: relFile, key: key, sha: nil, format: u.pathExtension.uppercased(), sampleRate: nil, bits: nil, cloud: true)
+                report.unread += 1
+                items.append(Item(track: t, name: u.lastPathComponent))
                 continue
             }
             // 内嵌的封面一张专辑只要一张：后面的歌不再读（大的有好几 MB，几千首读下来很慢）
@@ -862,9 +1071,13 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             items.append(Item(track: t, album: m.album, albumArtist: m.albumArtist, year: m.year, genre: m.genre, picture: m.picture, name: u.lastPathComponent))
         }
         guard !items.isEmpty else { return nil }
+        // 一张专辑里可能有的歌读过标签、有的只有文件名（还在云上）：碟号只有两边都有时才比。
+        // 有哪首连曲号都没有，整张就按文件名排，免得排出来前后矛盾
+        let numbered = items.allSatisfy { $0.track.trackNo > 0 }
+        let discs = items.allSatisfy { $0.track.discNo > 0 }
         items.sort {
-            if $0.track.discNo != $1.track.discNo { return $0.track.discNo < $1.track.discNo }
-            if $0.track.trackNo != $1.track.trackNo, $0.track.trackNo > 0, $1.track.trackNo > 0 { return $0.track.trackNo < $1.track.trackNo }
+            if discs, $0.track.discNo != $1.track.discNo { return $0.track.discNo < $1.track.discNo }
+            if numbered, $0.track.trackNo != $1.track.trackNo { return $0.track.trackNo < $1.track.trackNo }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
         var tracks = items.map { $0.track }
@@ -872,10 +1085,11 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             tracks[i].id = id * 1000 + Int64(i)
             if tracks[i].trackNo == 0 { tracks[i].trackNo = i + 1 }
         }
-        // 专辑名、艺人：标签里有就用标签的，没有就用目录名
-        let dirName = rel.isEmpty ? folder.name : (rel as NSString).lastPathComponent
+        // 专辑名、艺人：标签里有就用标签的，没有就用目录名。目录只是“CD1”“Disc 2”这种的，前面带上上一层的名字
+        let bare = rel.isEmpty ? folder.name : (rel as NSString).lastPathComponent
+        let dirName = PhoneLibrary.dirTitle(rel, folder: folder.name)
         let fresh = items.first { $0.album != nil || $0.albumArtist != nil || $0.picture != nil }
-        let title = items.compactMap { $0.album }.first ?? old?.title ?? dirName
+        let title = items.compactMap { $0.album }.first ?? old.map { $0.title == bare ? dirName : $0.title } ?? dirName
         let artists = items.compactMap { $0.track.artist }.filter { !$0.isEmpty }
         let artist = items.compactMap { $0.albumArtist }.first ?? (Set(artists).count == 1 ? artists[0] : old?.artist ?? "")
         // 封面：目录里的图片文件优先，没有就用歌里带的
@@ -939,9 +1153,24 @@ struct AudioTags {
         let digits = s.prefix { $0.isNumber }
         if !digits.isEmpty, digits.count <= 3, digits.count < s.count {
             s = s.dropFirst(digits.count)
+            // “2-07 歌名”：碟号后面还有曲号
+            if numbersFromName(name).disc > 0 { s = s.dropFirst(); s = s.drop { $0.isNumber } }
             s = s.drop { $0 == " " || $0 == "." || $0 == "-" || $0 == "_" }
         }
         return s.isEmpty ? name : String(s)
+    }
+
+    /// 文件名开头的曲号：“07 歌名”“07. 歌名”是 7；没有、或者不像曲号的是 0
+    /// 文件名开头的数字：“07 歌名”是第 7 首，“2-07 歌名”是第 2 张碟的第 7 首。没有就是 0
+    static func numbersFromName(_ name: String) -> (disc: Int, track: Int) {
+        let first = name.prefix { $0.isNumber }
+        guard !first.isEmpty, first.count <= 3, first.count < name.count, let a = Int(first) else { return (0, 0) }
+        let rest = name.dropFirst(first.count)
+        if first.count <= 2, let sep = rest.first, sep == "-" || sep == "." {
+            let second = rest.dropFirst().prefix { $0.isNumber }
+            if second.count == 2 || second.count == 3, second.count < rest.count - 1, let b = Int(second) { return (a, b) }
+        }
+        return (0, a)
     }
 
     private static func number(_ s: String?) -> Int? {

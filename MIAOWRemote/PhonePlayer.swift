@@ -69,6 +69,15 @@ enum PhoneMode {
         return false
         #endif
     }
+
+    /// 驱动不了的原因是固件和板子对不上
+    static var mismatched: Bool {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.shared.mismatched
+        #else
+        return false
+        #endif
+    }
 }
 
 #if canImport(MiaowDirect)
@@ -84,13 +93,14 @@ private final class Note: @unchecked Sendable {
     }
 }
 
-final class PhonePlayer: LocalBackend, PCMProvider {
+final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     static let shared = PhonePlayer()
 
     private struct Entry {
         let album: Int64
         let k: Int
         let track: DirectTrack
+        var away = false        // 上次扫描时，这首的内容在云上（读过的也可能被系统收回去）
     }
 
     private let lib = PhoneLibrary.shared
@@ -108,6 +118,12 @@ final class PhonePlayer: LocalBackend, PCMProvider {
     private var lastPlayed = ""
     private var history: [[Int64]] = []     // [时间, 专辑号, 第几首]
     private var suspended = false           // 连接测试期间放开了转盘
+    // 还在云上、没读过的歌不知道长度，不能交给引擎：引擎手里只有 items 里连着的、读过的一段（从 base 起 given 首）
+    private var given = 0
+    private var fetching: Int?              // 正在从云上取 items 里的第几首，取到了就放它
+    private var fetchRound = 0              // 每次重新安排要放什么就加一：过时的“取到了”不算数
+    private var fetchNote: String?          // 取不下来时给人看的话
+    private var ahead: Set<String> = []     // 正在提前取的后面几首
 
     /// 截图自检用：-shotDirect 127.0.0.1:7373 连电脑上的假转盘
     private static var testAddress: (String, UInt16)? {
@@ -148,6 +164,8 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         st = DirectState()
         items = []
         idle = true
+        dropFetch()
+        given = 0
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
     }
 
@@ -168,6 +186,8 @@ final class PhonePlayer: LocalBackend, PCMProvider {
     }
 
     var refused: Bool { lock.lock(); defer { lock.unlock() }; return st.error == "board" }
+    /// 驱动不了是因为固件和板子对不上（固件自己停在安全模式里）
+    var mismatched: Bool { lock.lock(); defer { lock.unlock() }; return st.error == "board" && st.info["safe"] != nil }
 
     /// 引擎报状态（它自己的线程上）
     private func got(_ s: DirectState) {
@@ -177,20 +197,23 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         if s.phase != st.phase || s.error != st.error || s.index != st.index {
             DirectLog.add("state \(s.phase.rawValue) index=\(s.index) error=\(s.error ?? "-")")
         }
+        let moved = s.index != st.index
         if s.info != st.info, !s.info.isEmpty {
             DirectLog.add("transport: " + s.info.keys.sorted().filter { $0 != "uid" }.map { "\($0)=\(s.info[$0]!)" }.joined(separator: " "))
         }
         st = s
         stAt = Date()
-        if s.phase == .playing || s.phase == .paused || s.phase == .preparing, s.index >= 0 { pos = min(base + s.index, max(0, items.count - 1)) }
-        if s.phase == .playing, let t = s.track, t.key != lastPlayed {
+        // （正在等云上的歌时，引擎那边还在路上的旧状态不算数）
+        if fetching == nil, s.phase == .playing || s.phase == .paused || s.phase == .preparing, s.index >= 0 { pos = min(base + s.index, max(0, items.count - 1)) }
+        if fetching == nil, s.phase == .playing, let t = s.track, t.key != lastPlayed {
             lastPlayed = t.key
             if let e = items.first(where: { $0.track.key == t.key }) { remember(e) }
             // 放到“接着放这张”的那张了
             if let q = queuedAlbum, items.indices.contains(pos), items[pos].album == q { queuedAlbum = nil }
         }
-        // 这一串放完了：按循环的设定再来，或者就停在这
-        if before == .playing, s.phase == .idle, !idle { ended() }
+        // 这一串放完了：按循环的设定再来，或者就停在这（正在等云上的歌时引擎也是停着的，那不算放完）
+        if before == .playing, s.phase == .idle, !idle, fetching == nil { ended() }
+        if moved, s.phase == .playing, fetching == nil { prefetch() }
         // 放歌、写卡的时候屏幕别灭：手机一锁，App 就被系统停下，卡就写不下去了
         let busy = s.phase == .playing || s.phase == .preparing
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = busy }
@@ -201,6 +224,10 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         if repeatMode == "track" {
             lastPlayed = ""
             give(e, play: pos)
+        } else if !single, items.indices.contains(pos + 1), pos + 1 >= base + given {
+            // 引擎手里那一段放完了，后面还有（还在云上、没来得及取的）：接着放下一首，要等就等
+            lastPlayed = ""
+            give(e, play: pos + 1)
         } else if repeatMode == "album", !single {
             // 从现在这张专辑的第一首再来
             var first = pos
@@ -216,31 +243,139 @@ final class PhonePlayer: LocalBackend, PCMProvider {
     private func give(_ e: DirectEngine, play at: Int) {
         pos = at
         idle = false
+        fetchRound += 1
+        fetching = nil
+        fetchNote = nil
+        guard ready(items[at]) else { fetchThenPlay(at); return }
         if repeatMode == "track" {
             base = at
+            given = 1
             e.play([items[at].track], at: 0)
         } else {
-            base = 0
-            e.play(items.map { $0.track }, at: at)
+            let (lo, list) = stretch(around: at)
+            base = lo
+            given = list.count
+            e.play(list, at: at - lo)
         }
+        prefetch()
     }
 
-    /// 正放着的时候后面要放的变了（循环方式、接着放哪张）：告诉引擎，不打断现在这首
+    /// 正放着的时候后面要放的变了（循环方式、接着放哪张、后面的歌从云上取到了）：告诉引擎，不打断现在这首
     private func regive() {
-        guard let e = engine, !idle, items.indices.contains(pos) else { return }
+        guard let e = engine, !idle, fetching == nil, items.indices.contains(pos), ready(items[pos]) else { return }
         if repeatMode == "track" {
             base = pos
+            given = 1
             e.setQueue([items[pos].track], index: 0, picked: false)
         } else {
-            base = 0
-            e.setQueue(items.map { $0.track }, index: pos, picked: false)
+            // 这一段只往后长：前面的不动，引擎那边数的第几首就不会变（它还在路上的旧状态也就不会数错）
+            var (lo, list) = stretch(around: pos)
+            if base <= pos, lo < base { list.removeFirst(base - lo); lo = base }
+            base = lo
+            given = list.count
+            e.setQueue(list, index: pos - lo, picked: false)
         }
+        prefetch()
     }
 
     private func entries(_ a: PhoneAlbum) -> [Entry] {
         a.tracks.indices.map { k in
-            Entry(album: a.id, k: k, track: DirectTrack(key: PhoneLibrary.pcmKey(a.tracks[k]), title: a.tracks[k].title, frames: a.tracks[k].frames))
+            Entry(album: a.id, k: k, track: DirectTrack(key: PhoneLibrary.pcmKey(a.tracks[k]), title: a.tracks[k].title, frames: a.tracks[k].frames),
+                  away: a.kind == .folder && a.tracks[k].cloud == true)
         }
+    }
+
+    // ---------- 还在云上的歌 ----------
+
+    /// 可以交给引擎：长度知道了，内容也在手机上（文件在，或者以前解好的那份还在）。
+    /// 引擎要声音的时候才去云上取也行，但一取就是几十秒，会把同时在放的那首后面的卡耽误了，所以先在这边取好
+    private func ready(_ e: Entry) -> Bool {
+        e.track.frames > 0 && (!e.away || PhonePCM.shared.has(e.track.key, frames: e.track.frames))
+    }
+
+    /// 能交给引擎的一段：at 前后连着的、读过的歌
+    private func stretch(around at: Int) -> (Int, [DirectTrack]) {
+        var lo = at, hi = at
+        while lo > 0, ready(items[lo - 1]) { lo -= 1 }
+        while hi + 1 < items.count, ready(items[hi + 1]) { hi += 1 }
+        return (lo, items[lo...hi].map { $0.track })
+    }
+
+    /// 一首歌读出来了：要放的那一串里它的那一项换成带长度的
+    @discardableResult
+    private func update(_ t: PhoneTrack) -> Bool {
+        var changed = false
+        for i in items.indices where items[i].album == t.id / 1000 && items[i].k == Int(t.id % 1000) && (items[i].away || items[i].track.frames == 0) {
+            items[i] = Entry(album: items[i].album, k: items[i].k, track: DirectTrack(key: PhoneLibrary.pcmKey(t), title: t.title, frames: t.frames),
+                             away: t.cloud == true)
+            changed = true
+        }
+        return changed
+    }
+
+    /// 要放的这首还在云上、没读过：先取下来，知道了长度再交给引擎。等的时候界面上是“正在准备”
+    private func fetchThenPlay(_ at: Int) {
+        let round = fetchRound
+        let it = items[at]
+        fetching = at
+        engine?.stop()                      // 别让上一首接着响
+        DirectLog.add("fetching from the cloud: \(it.track.title)")
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            do {
+                let t = try await self.lib.resolve(album: it.album, track: it.k)
+                self.fetched(round, at, t, nil)
+            } catch {
+                self.fetched(round, at, nil, error)
+            }
+        }
+    }
+
+    private func fetched(_ round: Int, _ at: Int, _ t: PhoneTrack?, _ error: Error?) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let t = t { update(t) }
+        guard round == fetchRound, fetching == at, let e = engine else { return }       // 等的时候人已经点了别的
+        fetching = nil
+        if let t = t, items.indices.contains(at), ready(items[at]) {
+            DirectLog.add("fetched: \(t.title), \(t.frames) frames")
+            lastPlayed = ""
+            give(e, play: at)
+        } else {
+            DirectLog.add("! could not fetch from the cloud: \(error.map { AudioTags.text($0) } ?? "?")")
+            fetchNote = L("这首歌还在云上，现在取不下来。请看看手机的网络")
+            idle = true
+        }
+    }
+
+    /// 接下来的两首要是还没读过，趁现在这首在放先取下来；取到了就接到引擎那一段的后面，不打断。一次只取一首
+    private func prefetch() {
+        guard !single, repeatMode != "track", !idle, fetching == nil, pos + 1 < items.count else { return }
+        for at in (pos + 1)..<min(items.count, pos + 3) where !ready(items[at]) {
+            let it = items[at]
+            let name = "\(it.album)/\(it.k)"
+            guard ahead.isEmpty else { return }
+            ahead.insert(name)
+            DirectLog.add("fetching ahead: \(it.track.title)")
+            Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                let t = try? await self.lib.resolve(album: it.album, track: it.k)
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                self.ahead.remove(name)
+                guard let t = t else { DirectLog.add("! could not fetch ahead: \(it.track.title)"); return }
+                DirectLog.add("fetched ahead: \(t.title), \(t.frames) frames")
+                if self.update(t) { self.regive() }
+            }
+            return
+        }
+    }
+
+    /// 人点了停、暂停、别的歌：不等云上那首了
+    private func dropFetch() {
+        fetchRound += 1
+        fetching = nil
+        fetchNote = nil
     }
 
     private func remember(_ e: Entry) {
@@ -257,8 +392,9 @@ final class PhonePlayer: LocalBackend, PCMProvider {
             if readNote.value != nil { readNote.value = nil }
             return d
         } catch {
-            // 读不出来的原因里，有的要原话告诉人（转出来的声音不对、没有放）
-            readNote.value = (error as? PhonePCMError) == .garbled ? error.localizedDescription : nil
+            // 读不出来的原因里，有的要原话告诉人：转出来的声音不对、没有放；读过的歌被系统收回云上，这会儿又取不下来
+            let told: [PhonePCMError] = [.garbled, .cloud]
+            readNote.value = (error as? PhonePCMError).map { told.contains($0) } == true ? error.localizedDescription : nil
             DirectLog.add("! \(track.title): \(AudioTags.text(error))")
             throw error
         }
@@ -298,7 +434,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
 
     private func quality(_ a: PhoneAlbum) -> String {
         if a.kind == .downloaded { return "FLAC 16/44.1" }
-        guard let t = a.tracks.first, let r = t.sampleRate, r > 0 else { return "" }
+        guard let t = a.tracks.first(where: { ($0.sampleRate ?? 0) > 0 }), let r = t.sampleRate else { return "" }
         let khz = r % 1000 == 0 ? String(r / 1000) : String(format: "%.1f", Double(r) / 1000)
         return "\(t.format ?? "") \(t.bits.map { $0 > 0 ? "\($0)/" : "" } ?? "")\(khz)".trimmingCharacters(in: .whitespaces)
     }
@@ -307,9 +443,10 @@ final class PhonePlayer: LocalBackend, PCMProvider {
         let t = a.tracks[k]
         var d: [String: Any] = [
             "id": t.id, "title": t.title, "artist": (t.artist?.isEmpty == false ? t.artist! : a.artist), "album_id": a.id, "album": a.title,
-            "cover": coverRev(a), "track_no": t.trackNo, "disc_no": t.discNo, "duration_s": t.seconds,
+            "cover": coverRev(a), "track_no": t.trackNo, "disc_no": t.discNo, "duration_s": opt(t.known ? t.seconds : nil), "cloud": t.cloud == true,
             "format": a.kind == .downloaded ? "flac" : (t.format ?? "").lowercased(),
-            "sample_rate": a.kind == .downloaded ? 44100 : (t.sampleRate ?? 44100), "bits": a.kind == .downloaded ? 16 : (t.bits ?? 16), "lossless": true,
+            "sample_rate": a.kind == .downloaded ? 44100 : opt(t.known ? (t.sampleRate ?? 44100) : nil),
+            "bits": a.kind == .downloaded ? 16 : opt(t.known ? (t.bits ?? 16) : nil), "lossless": true,
         ]
         if load {
             let now = current.map { $0.album == a.id && $0.k == k } ?? false
@@ -324,11 +461,12 @@ final class PhonePlayer: LocalBackend, PCMProvider {
     }
 
     private func brief(_ a: PhoneAlbum) -> [String: Any] {
-        ["id": a.id, "title": a.title, "artist": a.artist, "year": a.year, "tracks": a.tracks.count, "duration_s": a.seconds,
+        ["id": a.id, "title": a.title, "artist": a.artist, "year": a.year, "tracks": a.tracks.count, "duration_s": opt(a.tracks.allSatisfy { $0.known } ? a.seconds : nil),
          "cover": coverRev(a), "id_state": "matched", "quality": quality(a), "added": a.added]
     }
 
     private func detail(_ a: PhoneAlbum) -> [String: Any] {
+        lib.wantCover(a.id)                 // 还没有封面的（歌都在云上）：趁打开这张专辑，把目录里那张封面图取下来
         var d = brief(a)
         d["rev"] = lib.revision
         d["genre"] = opt(a.genre)
@@ -346,8 +484,10 @@ final class PhonePlayer: LocalBackend, PCMProvider {
 
     private var notice: String {
         if st.phase == .disconnected { return L("转盘没有接上。用 USB-C 线把转盘接到这台手机上。") }
+        if fetching != nil { return L("正在从云上取这首歌") }
+        if let n = fetchNote { return n }
         switch st.error {
-        case nil: return ""
+        case nil: return st.phase == .preparing && PhoneLibrary.fetching > 0 ? L("正在从云上取这首歌") : ""
         case "board": return st.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
         case "read": return readNote.value ?? L("这首歌手机读不出来")
         case "noarm": return L("转盘的播放部分没有反应。请看看转盘的电源")
@@ -357,7 +497,7 @@ final class PhonePlayer: LocalBackend, PCMProvider {
 
     private func state() -> [String: Any] {
         let cur = current
-        let preparing = st.phase == .preparing
+        let preparing = st.phase == .preparing || fetching != nil
         let shown = cur.flatMap { track($0) }
         var position = 0.0
         if let t = st.track, st.phase == .playing || st.phase == .paused {
@@ -464,21 +604,26 @@ final class PhonePlayer: LocalBackend, PCMProvider {
             lastPlayed = ""
             give(e, play: one ? 0 : k)
         case "/v1/toggle":
+            if fetching != nil { dropFetch(); idle = true; break }
             switch st.phase {
             case .playing, .preparing: e.pause()
             case .paused: e.resume()
             default: if !items.isEmpty { lastPlayed = ""; give(e, play: min(pos, items.count - 1)) }
             }
-        case "/v1/pause": e.pause()
-        case "/v1/resume": e.resume()
+        case "/v1/pause":
+            if fetching != nil { dropFetch(); idle = true } else { e.pause() }
+        case "/v1/resume":
+            if fetching == nil { e.resume() }
         case "/v1/next":
             guard !items.isEmpty, !idle else { break }
             if items.indices.contains(pos + 1) {
-                if repeatMode == "track" { lastPlayed = ""; give(e, play: pos + 1) } else { e.next() }
+                // 下一首不在引擎手里（还在云上没读过，或者正等着云上的这首）：由这边安排
+                if repeatMode == "track" || fetching != nil || pos + 1 >= base + given { lastPlayed = ""; give(e, play: pos + 1) } else { e.next() }
             } else if repeatMode == "album", !single {
                 lastPlayed = ""
                 give(e, play: 0)
             } else {
+                dropFetch()
                 e.stop()
                 idle = true
             }
@@ -487,14 +632,22 @@ final class PhonePlayer: LocalBackend, PCMProvider {
             if repeatMode == "track" {
                 lastPlayed = ""
                 give(e, play: st.position > 3 || pos == 0 ? pos : pos - 1)
+            } else if fetching != nil {
+                lastPlayed = ""
+                give(e, play: max(0, pos - 1))
+            } else if pos > 0, pos == base, st.position <= 3 {
+                // 上一首不在引擎手里（还在云上没读过）
+                lastPlayed = ""
+                give(e, play: pos - 1)
             } else {
                 e.previous()
             }
         case "/v1/stop":
+            dropFetch()
             e.stop()
             idle = true
         case "/v1/seek":
-            if let s = (b["position_s"] as? NSNumber)?.doubleValue { e.seek(to: max(0, s)) }
+            if fetching == nil, let s = (b["position_s"] as? NSNumber)?.doubleValue { e.seek(to: max(0, s)) }
         case "/v1/repeat":
             repeatMode = b["mode"] as? String ?? "off"
             regive()

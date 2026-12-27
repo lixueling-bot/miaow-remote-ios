@@ -35,7 +35,9 @@ final class DirectLog: @unchecked Sendable {
     private func add(_ s: String) {
         let now = Date()
         queue.async {
-            guard let d = (self.stamp.string(from: now) + " " + s + "\n").data(using: .utf8) else { return }
+            // 转盘的编号只留最后 4 位：记录是要拷出去发给别人的
+            let line = s.replacingOccurrences(of: "uid=[0-9A-Fa-f]+([0-9A-Fa-f]{4})\\b", with: "uid=…$1", options: .regularExpression)
+            guard let d = (self.stamp.string(from: now) + " " + line + "\n").data(using: .utf8) else { return }
             if self.handle == nil { self.open() }
             if self.size + d.count > self.limit { self.roll() }
             guard let h = self.handle else { return }

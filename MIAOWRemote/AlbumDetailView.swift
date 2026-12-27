@@ -103,7 +103,8 @@ struct AlbumDetailView: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(L("\(a.tracks.count) 首 · \(timeText(a.durationS))") + (a.quality.map { " · " + $0 } ?? ""))
+                    // 有的歌还在云上、没读过长度：总时长先不写
+                    Text((a.durationS == nil ? L("\(a.tracks.count) 首") : L("\(a.tracks.count) 首 · \(timeText(a.durationS))")) + (a.quality.map { " · " + $0 } ?? ""))
                     if let n = a.notes, !n.isEmpty { Text(n) }
                 }
             }
@@ -345,7 +346,7 @@ struct TrackLine: View {
                 Text(track.name).lineLimit(2).foregroundStyle(playing ? Theme.accentText : .primary)
             }
             Spacer(minLength: 4)
-            Text(timeText(track.durationS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            TrackTime(track: track)
         }
         .padding(.vertical, 2)
     }
@@ -354,6 +355,22 @@ struct TrackLine: View {
         let n = track.trackNo ?? (index + 1)
         if multiDisc, let d = track.discNo, d > 0 { return "\(d)-\(n)" }
         return "\(n)"
+    }
+}
+
+/// 一行歌最右边：时长。内容还在云上的（手机里的文件夹）前面带一朵小云；长度还不知道的只有云
+struct TrackTime: View {
+    let track: Track
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if track.cloud == true {
+                Image(systemName: "icloud").font(.caption2).foregroundStyle(.tertiary).accessibilityLabel(Text(L("还在云上")))
+            }
+            if track.cloud != true || track.durationS != nil {
+                Text(timeText(track.durationS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

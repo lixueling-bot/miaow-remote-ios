@@ -283,7 +283,7 @@ struct TrackRow: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 4)
-            Text(timeText(track.durationS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            TrackTime(track: track)
         }
     }
 }
