@@ -155,12 +155,14 @@ enum PhoneSelfTest {
 
         // 暂停、继续
         await store.toggle()
+        asked = Date()
         check(await wait(5) { store.state?.state == "paused" }, "pause")
+        log("pause shown after \(f1(Date().timeIntervalSince(asked))) s, position \(f1(store.position(at: Date())))")
         await sleep(2)
         asked = Date()
         await store.toggle()
         check(await wait(120) { store.state?.playing == true && store.state?.preparing != true }, "resume")
-        log("resume took \(f1(Date().timeIntervalSince(asked))) s")
+        log("resume took \(f1(Date().timeIntervalSince(asked))) s, position \(f1(store.position(at: Date()))) (a board without segments starts the card again)")
         await sleep(4)
 
         // 拖到第 10 秒

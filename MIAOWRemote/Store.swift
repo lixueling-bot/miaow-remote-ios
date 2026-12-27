@@ -191,8 +191,8 @@ final class Store: ObservableObject {
         }
     }
 
-    func refreshState() async {
-        followCable()
+    func refreshState(cable: Bool = true) async {
+        if cable { followCable() }
         guard let api = api else { return }
         do {
             if info == nil {
@@ -329,6 +329,15 @@ final class Store: ObservableObject {
             let r: ControlResult = try await api.post(path, body)
             if let s = r.state { apply(s) }
             if r.result == "queued_next" { say(L("正放着别的歌：已排成下一首，放完接上")) }
+            // 手机直连：转盘那头是另一条线在干活，回话的这一刻它多半还没动。隔一下再看两眼，暂停、继续的按钮才跟得上手
+            if isPhone {
+                Task { [weak self] in
+                    for ns: UInt64 in [150_000_000, 450_000_000] {
+                        try? await Task.sleep(nanoseconds: ns)
+                        await self?.refreshState(cable: false)
+                    }
+                }
+            }
         } catch {
             say(error.localizedDescription)
         }

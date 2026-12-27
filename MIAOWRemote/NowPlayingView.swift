@@ -17,8 +17,10 @@ struct MiniPlayer: View {
             CoverView(album: t?.albumId, rev: t?.cover, size: 120, corner: 5).frame(width: 34, height: 34)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t?.name ?? L("没有在放")).font(.subheadline.weight(.medium)).lineLimit(1)
-                Text(store.linkError ?? subtitle(s)).font(.caption)
-                    .foregroundStyle(store.linkError == nil ? Color.secondary : Theme.warn).lineLimit(1)
+                let sub = store.linkError ?? subtitle(s)
+                if !sub.isEmpty {      // 没有第二行时不留空行，第一行才在正中
+                    Text(sub).font(.caption).foregroundStyle(store.linkError == nil ? Color.secondary : Theme.warn).lineLimit(1)
+                }
             }
             Spacer(minLength: 4)
             if s?.preparing == true { ProgressView() }

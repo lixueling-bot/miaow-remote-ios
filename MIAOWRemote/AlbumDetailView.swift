@@ -248,16 +248,16 @@ struct AlbumDetailView: View {
     @ViewBuilder private func phoneLine(_ a: AlbumDetail) -> some View {
         if let j = job(a) {
             if let e = j.error {
-                Label(e, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Theme.warn)
+                HStack(spacing: 4) { Image(systemName: "exclamationmark.triangle"); Text(e) }.font(.caption).foregroundStyle(Theme.warn)
             } else {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
+                HStack(spacing: 4) {
+                    ProgressView().controlSize(.mini)
                     Text(j.total > 0 ? L("正在下载到手机：\(j.done) / \(j.total)") : L("正在下载到手机…"))
                 }
                 .font(.caption).foregroundStyle(.secondary)
             }
         } else if phoneItem(a) == .remove, !store.isPhone {
-            Label("在手机里", systemImage: "arrow.down.circle.fill").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) { Image(systemName: "arrow.down.circle.fill"); Text("在手机里") }.font(.caption).foregroundStyle(.secondary)
         }
     }
 
