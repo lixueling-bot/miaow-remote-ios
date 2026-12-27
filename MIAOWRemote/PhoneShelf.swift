@@ -12,6 +12,7 @@ final class PhoneShelf: @unchecked Sendable {
     private var libId: String?                  // 它的曲库号（专辑号只在同一个曲库里有意义）
     private var list: [[String: Any]] = []      // 它的专辑清单，/v1/albums 里的原样
     private var listRev: Int?                   // 清单是它的曲库第几版时取的
+    private var listAt = Date.distantPast       // 清单上次是什么时候取的
     private var online = false
     private var fails = 0
     private var changes = 0
@@ -36,6 +37,7 @@ final class PhoneShelf: @unchecked Sendable {
         libId = nil
         self.list = []
         listRev = nil
+        listAt = .distantPast
         fails = 0
         trackAlbum = [:]
         if online { online = false; changes += 1 }
@@ -143,7 +145,7 @@ final class PhoneShelf: @unchecked Sendable {
         return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
     }
 
-    private func known() -> (lib: String?, rev: Int?) { lock.lock(); defer { lock.unlock() }; return (libId, listRev) }
+    private func known() -> (lib: String?, rev: Int?, at: Date) { lock.lock(); defer { lock.unlock() }; return (libId, listRev, listAt) }
 
     /// 这一眼看完了：记下来。mine 不是现在这一轮（换了电脑、停了）就不记
     private func seen(_ mine: Int, ok: Bool, lib: String?, rev: Int?, fresh: [[String: Any]]?) {
@@ -156,6 +158,7 @@ final class PhoneShelf: @unchecked Sendable {
             if let f = fresh {
                 list = f
                 listRev = rev
+                listAt = Date()
                 changes += 1
             }
             if !online { online = true; changes += 1 }
@@ -183,7 +186,8 @@ final class PhoneShelf: @unchecked Sendable {
             }
             guard let s = await ask(a, "/v1/state", timeout: 4) else { break check }
             rev = (s["rev"] as? NSNumber)?.intValue ?? 0
-            if rev != had {
+            // 电脑在扫描、识别的时候，曲库几秒就变一次；专辑多的话清单不小，所以最多 30 秒重取一次
+            if rev != had, had == nil || Date().timeIntervalSince(before.at) >= 30 {
                 guard let p = await ask(a, "/v1/albums", ["sort": "title"], timeout: 20), let l = p["albums"] as? [[String: Any]] else { break check }
                 fresh = l
             }

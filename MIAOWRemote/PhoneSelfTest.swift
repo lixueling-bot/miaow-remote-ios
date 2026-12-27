@@ -464,6 +464,7 @@ enum PhoneSelfTest {
         await shot("21-wall-album", page: "album \(-one.id)")
 
         // ---- 2. 点这张专辑：边取边放 ----
+        check(await wait(15) { store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(status())")
         var asked = Date()
         await store.playAlbum(-one.id)
         guard let mine = lib.downloaded(lib: libId, remote: one.id) else { check(false, "playing it notes the album on the phone"); return }

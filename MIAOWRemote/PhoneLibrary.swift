@@ -920,16 +920,16 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             try await fetch(api.url("/v1/offline/track", ["id": String(rid)]), to: dest, session: api.session, patience: 120, idle: 60)
             // 帧数、SHA 要电脑转完才有：取完再问一次清单
             let m: OfflineAlbum = try await api.get("/v1/offline/album", ["id": String(remote)])
-            guard let r = m.tracks.first(where: { $0.id == rid }), let n = r.frames, n > 0 else { throw APIError(message: "the computer gave no length for this track") }
+            guard let r = m.tracks.first(where: { $0.id == rid }), let n = r.frames, n > 0 else { throw APIError(message: L("电脑没有给出这首歌的长度")) }
             if let b = r.bytes, b != Self.size(dest) {
                 try? FileManager.default.removeItem(at: dest)
-                throw APIError(message: "the file fetched has the wrong size")
+                throw APIError(message: L("下载到的文件大小不对，请再下一次"))
             }
             (frames, key, sha) = (n, r.key ?? "", r.sha)
         } catch {
             DirectLog.add("! \(t.title): not fetched from the computer: \((error as? APIError)?.message ?? error.localizedDescription)")
             // 电脑没连上、半路断了：是“取不过来”；电脑答了话但给不出这首（源文件不在了、读不出来）：是这首歌的事
-            if let e = error as? APIError, !e.unreachable { throw PhonePCMError.source }
+            if let e = error as? APIError, !e.unreachable { throw PhonePCMError.source(e.message) }
             throw PhonePCMError.computer
         }
         var out = t

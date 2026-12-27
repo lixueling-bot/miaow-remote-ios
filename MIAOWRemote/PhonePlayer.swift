@@ -574,8 +574,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         } else {
             DirectLog.add("! could not fetch: \(error.map { AudioTags.text($0) } ?? "?")")
             // 电脑里的歌取不过来，说的是电脑那头的事；别的是云上的歌
-            let far: [PhonePCMError] = [.computer, .source]
-            fetchNote = (error as? PhonePCMError).flatMap { far.contains($0) ? $0.localizedDescription : nil } ?? L("这首歌还在云上，现在取不下来。请看看手机的网络")
+            fetchNote = (error as? PhonePCMError).flatMap { $0.far ? $0.localizedDescription : nil } ?? L("这首歌还在云上，现在取不下来。请看看手机的网络")
             idle = true
             settle()
         }
@@ -632,8 +631,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             return d
         } catch {
             // 读不出来的原因里，有的要原话告诉人：转出来的声音不对、没有放；读过的歌被系统收回云上，这会儿又取不下来
-            let told: [PhonePCMError] = [.garbled, .cloud, .computer, .source]
-            readNote.value = (error as? PhonePCMError).map { told.contains($0) } == true ? error.localizedDescription : nil
+            readNote.value = (error as? PhonePCMError)?.told == true ? error.localizedDescription : nil
             DirectLog.add("! \(track.title): \(AudioTags.text(error))")
             throw error
         }
@@ -668,7 +666,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 // （电脑这会儿不在也一样：从墙上点进来的那一页还在用电脑上的号）
                 if let l = shelf.lib, let a = lib.downloaded(lib: l, remote: -n) { return local("/v1/album", ["id": String(a.id)]) }
                 guard let m = await shelf.manifest(-n) else { return fail(404, L("电脑上的这张专辑现在取不到")) }
-                return json(remoteDetail(-n, m))
+                return json(remoteDetail(n, m))
             case "/v1/search":
                 // 专辑、艺人在 handle 里就搜了（电脑的专辑清单手上有）；歌要问电脑
                 let (d, code) = handle(req)
