@@ -109,6 +109,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var tracks = 0
         var unreadable = 0
         var failed: [String: Int] = [:] // 读不出来的，各种扩展名各有几个
+        var broken = 0                  // 读不出来的里面，小得不可能是歌的（不到 4 KB：下载失败留下的报错之类）
         var examples: [String] = []     // 读不出来的头几个：文件名和原因
 
         /// 扩展名按个数从多到少：“flac 300, jpg 40”
@@ -126,7 +127,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             lines.append("seen: \(files) files, \(dirs) folders")
             lines.append("types: \(typeList.isEmpty ? "-" : typeList)")
             lines.append("songs on the phone: \(audio), still in the cloud: \(cloud)")
-            lines.append("read: \(albums) albums, \(tracks) tracks, \(unreadable) unreadable" + (failed.isEmpty ? "" : " (\(FolderScan.list(failed)))"))
+            lines.append("read: \(albums) albums, \(tracks) tracks, \(unreadable) unreadable" + (failed.isEmpty ? "" : " (\(FolderScan.list(failed)))")
+                         + (broken > 0 ? ", \(broken) of them under 4 kB" : ""))
             lines += examples.map { "  " + $0 }
             if let e = error { lines.append("error: \(e)") }
             return lines.joined(separator: "\n")
@@ -811,6 +813,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             let wantPicture = !items.contains(where: { $0.picture != nil })
             guard let m = await AudioTags.read(u, picture: wantPicture) else {
                 report.unreadable += 1
+                if size < 4096 { report.broken += 1 }
                 report.failed[u.pathExtension.lowercased(), default: 0] += 1
                 if report.examples.count < 5 { report.examples.append("\(u.lastPathComponent): \(AudioTags.why(u))") }
                 continue

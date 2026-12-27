@@ -302,3 +302,5 @@
 "下次打开 MIAOW 时系统可能不让读这个文件夹，到时请重新添加一次。" = "The system may not let MIAOW read this folder the next time it opens. If so, add it again.";
 "正在扫描，已读出 %lld 张" = "Scanning, albums so far: %lld";
 "正在扫描，读出来的专辑会陆续出现" = "Scanning. Albums appear as they are read.";
+"这里有 %lld 个歌的文件，但里面不是音乐：每个都不到 4 KB，多半是下载失败时留下的。请从原来的地方重新下载。" = "There are %lld music files here, but they hold no music: each is under 4 KB, most likely left behind by a failed download. Download them again from where they came from.";
+"有 %lld 个歌的文件里面不是音乐（每个都不到 4 KB，多半是下载失败时留下的）。" = "Music files that hold no music: %lld (each under 4 KB, most likely left behind by a failed download).";

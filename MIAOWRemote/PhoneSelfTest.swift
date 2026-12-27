@@ -63,7 +63,7 @@ enum PhoneSelfTest {
         guard let r = r else { return "no scan report" }
         return "seen \(r.files) files in \(r.dirs) folders (\(r.typeList)), songs \(r.audio), cloud \(r.cloud), other formats \(r.otherCount), "
             + "albums \(r.albums), tracks \(r.tracks), unreadable \(r.unreadable)\(r.examples.isEmpty ? "" : " " + r.examples.joined(separator: "; ")), "
-            + "place \(r.place), found \(r.resolved), granted \(r.granted), bookmark \(r.bookmark ?? "-"), error \(r.error ?? "-"), \(f1(r.seconds)) s"
+            + "under 4 kB \(r.broken), place \(r.place), found \(r.resolved), granted \(r.granted), bookmark \(r.bookmark ?? "-"), error \(r.error ?? "-"), \(f1(r.seconds)) s"
     }
 
     /// 文件夹扫描：FLAC（带标签和内嵌封面的、不带的）、认不得的格式、照系统给的地址加的文件夹、只有读不了的格式的文件夹
@@ -100,7 +100,7 @@ enum PhoneSelfTest {
         }
         // 照系统的文件夹选择给的那种地址加（书签那条路）；再加一个里面只有读不了的格式的
         let parent = (path as NSString).deletingLastPathComponent
-        for (name, albums) in [("Selftest Bookmark", 1), ("Selftest Unsupported", 0)] {
+        for (name, albums) in [("Selftest Bookmark", 1), ("Selftest Unsupported", 0), ("Selftest Broken", 0)] {
             let dir = parent + "/" + name
             guard FileManager.default.fileExists(atPath: dir) else { log("  no \(name) folder: skipped"); continue }
             let added = await lib.addFolder(URL(fileURLWithPath: dir, isDirectory: true))
@@ -109,9 +109,13 @@ enum PhoneSelfTest {
             let rep = f.flatMap { lib.scanReport($0.id) }
             log("  \(name): " + line(rep))
             check(added && f != nil && n == albums, "\(name): added by its address, \(albums) album(s) (\(n))")
-            if albums == 0 {
+            if name == "Selftest Unsupported" {
                 check(rep?.audio == 0 && (rep?.otherCount ?? 0) > 0, "\(name): says the songs are in formats it cannot read")
                 if let id = f?.id { await shot("3b-folder-unreadable", page: "folder \(id)") }
+            } else if name == "Selftest Broken" {
+                // 名字是歌、里面是一句报错的文件（下载失败留下的）
+                check(rep?.audio == 2 && rep?.unreadable == 2 && rep?.broken == 2, "\(name): the two files that hold an error text instead of music are told apart")
+                if let id = f?.id { await shot("3c-folder-broken", page: "folder \(id)") }
             } else {
                 check(rep?.bookmark?.hasPrefix("ok") == true, "\(name): the bookmark for the next launch resolves (\(rep?.bookmark ?? "-"))")
             }
