@@ -115,20 +115,24 @@ struct PhoneSongsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(f.name)
                         let n = lib.albums.filter { $0.folder == f.id }.count
-                        Text(verbatim: n == 0 && lib.scanning == nil && lib.scanReport(f.id) != nil ? L("没有扫出专辑，点开看原因") : L("\(n) 张专辑"))
-                            .font(.caption).foregroundStyle(.secondary)
+                        if let read = lib.progress[f.id] {
+                            Text("正在扫描，已读出 \(read) 张").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text(verbatim: n == 0 && lib.scanReport(f.id) != nil ? L("没有扫出专辑，点开看原因") : L("\(n) 张专辑"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .swipeActions {
                     Button("不再引用", role: .destructive) { lib.removeFolder(f.id) }
                 }
             }
-            if let s = lib.scanning {
-                HStack(spacing: 10) { ProgressView(); Text("正在扫描：\(s)，已读出 \(lib.scanned) 张").foregroundStyle(.secondary) }
+            if !lib.progress.isEmpty {
+                HStack(spacing: 10) { ProgressView(); Text("正在扫描，读出来的专辑会陆续出现").foregroundStyle(.secondary) }
             }
             Button("添加文件夹…") { picking = true }
             if !lib.folders.isEmpty {
-                Button("重新扫描") { Task { await lib.rescan() } }.disabled(lib.scanning != nil)
+                Button("重新扫描") { Task { await lib.rescan() } }.disabled(!lib.progress.isEmpty)
             }
         } header: {
             Text("手机上的文件夹")
@@ -166,7 +170,7 @@ struct PhoneFolderView: View {
                         row(a)
                     }
                 }
-                if albums.isEmpty, lib.scanning == nil {
+                if albums.isEmpty, lib.progress[folderId] == nil {
                     // 一张都没有：照上次扫描看到的，说是为什么
                     if let r = report {
                         Text(verbatim: reason(r))
@@ -186,8 +190,8 @@ struct PhoneFolderView: View {
                 }
             }
             Section {
-                if let s = lib.scanning {
-                    HStack(spacing: 10) { ProgressView(); Text("正在扫描：\(s)，已读出 \(lib.scanned) 张").foregroundStyle(.secondary) }
+                if let read = lib.progress[folderId] {
+                    HStack(spacing: 10) { ProgressView(); Text("正在扫描，已读出 \(read) 张").foregroundStyle(.secondary) }
                 } else {
                     if let r = report {
                         ForEach(notes(r), id: \.self) { Text(verbatim: $0).font(.footnote).foregroundStyle(.secondary) }
@@ -210,7 +214,7 @@ struct PhoneFolderView: View {
         .navigationTitle(lib.folders.first { $0.id == folderId }?.name ?? "")
         .task {
             // 还不知道这个文件夹为什么是空的（App 重开过）：扫一遍，好说出原因
-            if albums.isEmpty, lib.scanning == nil, lib.scanReport(folderId) == nil { await lib.rescan(folderId) }
+            if albums.isEmpty, lib.progress[folderId] == nil, lib.scanReport(folderId) == nil { await lib.rescan(folderId) }
         }
     }
 
@@ -240,19 +244,9 @@ struct PhoneFolderView: View {
         return out
     }
 
-    /// 发给我们的扫描记录。给开发看的，写英文；只有个数、格式和读不出来的文件名，没有文件夹在哪
+    /// 发给我们的扫描记录：第一行是 App 版本和机型，后面是扫描看到的（PhoneLibrary.FolderScan.text）
     private func record(_ r: PhoneLibrary.FolderScan) -> String {
-        var lines = [appAndDeviceLine()]
-        lines.append("folder scan: \(r.place.isEmpty ? "?" : r.place), took \(String(format: "%.1f", r.seconds)) s")
-        lines.append("access: folder \(r.resolved ? "found" : "NOT found"), granted \(r.granted ? "yes" : "no"), stale \(r.stale ? "yes" : "no")"
-                     + (r.bookmark.map { ", bookmark for next launch: \($0)" } ?? ""))
-        lines.append("seen: \(r.files) files, \(r.dirs) folders")
-        lines.append("types: \(r.typeList.isEmpty ? "-" : r.typeList)")
-        lines.append("songs on the phone: \(r.audio), still in the cloud: \(r.cloud)")
-        lines.append("read: \(r.albums) albums, \(r.tracks) tracks, \(r.unreadable) unreadable")
-        lines += r.examples.map { "  " + $0 }
-        if let e = r.error { lines.append("error: \(e)") }
-        return lines.joined(separator: "\n")
+        appAndDeviceLine() + "\n" + r.text
     }
 
     @ViewBuilder private func row(_ a: PhoneAlbum) -> some View {

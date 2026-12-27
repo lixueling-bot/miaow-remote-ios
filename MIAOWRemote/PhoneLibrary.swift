@@ -55,9 +55,11 @@ struct PhoneFolder: Codable, Identifiable, Hashable {
     var name: String
     var bookmark: Data?
     var plainPath: String?      // 截图自检用：直接给路径，不经过系统的文件夹选择
+    var done: Bool? = nil       // 扫到头过。没有的（扫到一半 App 被关了）下次打开接着扫
 }
 
-final class PhoneLibrary: ObservableObject {
+/// 里面的东西都在一把锁后面，界面上那几样只在主线程上改，所以哪个线程都能用它
+final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     static let shared = PhoneLibrary()
 
     /// 这个包里有没有手机直连（直连模块编进来了才有）。没有时界面上不出现“手机里的歌”这些入口
@@ -85,8 +87,7 @@ final class PhoneLibrary: ObservableObject {
     /// 下面三样只在主线程上改，界面跟着重画
     @Published private(set) var rev = 0
     @Published private(set) var jobs: [String: Job] = [:]       // 正在下载的：“曲库|专辑号”→ 进度；正在存到电脑的：“send|专辑号”
-    @Published private(set) var scanning: String?               // 正在扫哪个文件夹
-    @Published private(set) var scanned = 0                     // 这次已经读出几张专辑
+    @Published private(set) var progress: [Int64: Int] = [:]    // 正在扫的文件夹 → 这次已经读出几张专辑
     @Published private(set) var computerLib: String?            // 现在连着的那台电脑的曲库（没连电脑时是 nil）
 
     /// 上一次扫一个文件夹看到了什么。一张专辑都没扫出来时，界面照它说原因；也能整段拷贝出来发给我们
@@ -114,6 +115,20 @@ final class PhoneLibrary: ObservableObject {
         var other: [String: Int] { types.filter { PhoneLibrary.otherAudio.contains($0.key) } }
         var otherCount: Int { other.values.reduce(0, +) }
         var otherList: String { FolderScan.list(other) }
+
+        /// 发给我们的记录（给开发看的，写英文）：只有个数、格式和读不出来的文件名，没有文件夹在哪
+        var text: String {
+            var lines = ["folder scan: \(place.isEmpty ? "?" : place), took \(String(format: "%.1f", seconds)) s"]
+            lines.append("access: folder \(resolved ? "found" : "NOT found"), granted \(granted ? "yes" : "no"), stale \(stale ? "yes" : "no")"
+                         + (bookmark.map { ", bookmark for next launch: \($0)" } ?? ""))
+            lines.append("seen: \(files) files, \(dirs) folders")
+            lines.append("types: \(typeList.isEmpty ? "-" : typeList)")
+            lines.append("songs on the phone: \(audio), still in the cloud: \(cloud)")
+            lines.append("read: \(albums) albums, \(tracks) tracks, \(unreadable) unreadable")
+            lines += examples.map { "  " + $0 }
+            if let e = error { lines.append("error: \(e)") }
+            return lines.joined(separator: "\n")
+        }
 
         private static func list(_ t: [String: Int]) -> String {
             t.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(12)
@@ -499,11 +514,11 @@ final class PhoneLibrary: ObservableObject {
     }
 
     /// 截图自检用：直接按路径加文件夹
-    func addFolder(path: String) async {
+    func addFolder(path: String, scan now: Bool = true) async {
         if folders.contains(where: { $0.plainPath == path }) { return }
         let f = PhoneFolder(id: newId(), name: (path as NSString).lastPathComponent, bookmark: nil, plainPath: path)
         change { $0.folders.append(f) }
-        await scan(f)
+        if now { await scan(f) }
     }
 
     /// 不再引用这个文件夹：它里面的专辑从 App 里消失，文件原样不动
@@ -520,7 +535,19 @@ final class PhoneLibrary: ObservableObject {
     }
 
     func rescan() async {
-        for f in folders { await scan(f) }
+        await scan(all: folders)
+    }
+
+    /// 上次没扫到头的文件夹（扫到一半 App 被系统关了），接着扫。已经读好的歌不再读，所以很快就接上
+    func resume() async {
+        await scan(all: folders.filter { $0.done != true })
+    }
+
+    /// 几个文件夹同时扫，谁也不等谁
+    private func scan(all list: [PhoneFolder]) async {
+        await withTaskGroup(of: Void.self) { g in
+            for f in list { g.addTask { await self.scan(f) } }
+        }
     }
 
     /// 拿到文件夹的访问权（整个 App 运行期间留着：放歌时随时要读）。拿的时候怎么样记在 access 里，扫描记录要用
@@ -557,7 +584,8 @@ final class PhoneLibrary: ObservableObject {
     private static let audioTypes: Set<String> = ["flac", "wav", "aif", "aiff", "m4a", "mp3", "aac", "caf", "alac"]
     private static let imageNames = ["cover", "folder", "front", "album"]
 
-    /// 扫一个文件夹：每个直接放着歌的目录算一张专辑。以前扫过的专辑留着原来的编号
+    /// 扫一个文件夹：每个直接放着歌的目录算一张专辑。以前扫过的专辑留着原来的编号。
+    /// 读出几张就存几张、显示几张：扫到一半 App 被切走、被关掉，读好的也都在，下次接着来
     private func scan(_ f: PhoneFolder) async {
         guard begin(f.id) else { return }
         defer { end(f.id) }
@@ -569,45 +597,55 @@ final class PhoneLibrary: ObservableObject {
         report.stale = how?.stale ?? false
         report.granted = how?.granted ?? false
         report.bookmark = how?.bookmark
-        guard let base = base else { keep(report, for: f.id, since: started); return }
+        guard let base = base else { keep(report, for: f, since: started); return }
         report.place = PhoneLibrary.place(base)
-        await MainActor.run { scanning = f.name; scanned = 0 }
-        defer { Task { @MainActor in self.scanning = nil } }
-        let seen = await Task.detached(priority: .utility) { PhoneLibrary.look(under: base) }.value
+        show(f.id, 0)
+        defer { show(f.id, nil) }
+        let inCloud = report.place == "iCloud Drive"
+        let seen = await Task.detached(priority: .utility) { PhoneLibrary.look(under: base, cloud: inCloud) }.value
         report.error = seen.error
         report.files = seen.files; report.dirs = seen.dirs; report.cloud = seen.cloud; report.types = seen.types
         report.audio = seen.byDir.values.reduce(0) { $0 + $1.count }
         let before = albums.filter { $0.folder == f.id }
+        // 这次什么都没看到（多半是没拿到访问权）：以前扫出来的先留着，别清空
+        if seen.files == 0, seen.dirs == 0, !before.isEmpty { keep(report, for: f, since: started); return }
         var now: [PhoneAlbum] = []
+        var visited: Set<String> = []
         var shown = Date()
         for (rel, files) in seen.byDir.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
-            let old = before.first { $0.path == rel }
+            let old = before.first { ($0.path ?? "") == rel }
             let id = old?.id ?? newId()
             if let a = await readAlbum(id: id, folder: f, base: base, rel: rel, files: files, old: old, report: &report) { now.append(a) }
-            let n = now.count
-            DispatchQueue.main.async { self.scanned = n }
-            // 第一次扫：读出几张就先显示几张，不让人对着“0 张专辑”干等
-            if before.isEmpty, !now.isEmpty, Date().timeIntervalSince(shown) > 1.5 {
+            visited.insert(rel)
+            show(f.id, now.count)
+            if Date().timeIntervalSince(shown) > 1.5 {
                 shown = Date()
-                put(now, into: f.id)
+                // 还没轮到的目录，先留着上次读出来的
+                put(now + before.filter { !visited.contains($0.path ?? "") }, into: f.id)
             }
         }
         report.albums = now.count
         report.tracks = now.reduce(0) { $0 + $1.tracks.count }
-        // 这次什么都没看到（多半是没拿到访问权）：以前扫出来的先留着，别清空
-        if seen.files == 0, seen.dirs == 0, !before.isEmpty { keep(report, for: f.id, since: started); return }
         let kept = Set(now.map { $0.id })
         for a in before where !kept.contains(a.id) { try? FileManager.default.removeItem(at: coverURL(a.id, .folder)) }
-        put(now, into: f.id)
-        keep(report, for: f.id, since: started)
+        put(now, into: f.id, done: true)
+        keep(report, for: f, since: started)
     }
 
-    /// 这个文件夹的专辑换成这些（文件夹在扫的时候被拿掉了就不放）
-    private func put(_ list: [PhoneAlbum], into folder: Int64) {
+    /// 这个文件夹的专辑换成这些（文件夹在扫的时候被拿掉了就不放）。done：这次扫到头了
+    private func put(_ list: [PhoneAlbum], into folder: Int64, done: Bool = false) {
         change { i in
-            guard i.folders.contains(where: { $0.id == folder }) else { return }
+            guard let k = i.folders.firstIndex(where: { $0.id == folder }) else { return }
+            if done { i.folders[k].done = true }
             i.albums.removeAll { $0.folder == folder }
             i.albums.append(contentsOf: list)
+        }
+    }
+
+    /// 界面上这个文件夹的进度：n 张；nil = 不在扫了
+    private func show(_ folder: Int64, _ n: Int?) {
+        DispatchQueue.main.async {
+            if let n = n { self.progress[folder] = n } else { self.progress.removeValue(forKey: folder) }
         }
     }
 
@@ -629,13 +667,16 @@ final class PhoneLibrary: ObservableObject {
         return access[id]
     }
 
-    private func keep(_ r: FolderScan, for id: Int64, since: Date) {
+    private func keep(_ r: FolderScan, for f: PhoneFolder, since: Date) {
         var r = r
         r.seconds = Date().timeIntervalSince(since)
         lock.lock()
-        scans[id] = r
+        scans[f.id] = r
         lock.unlock()
         DispatchQueue.main.async { self.rev += 1 }
+        #if DEBUG
+        print("FOLDERSCAN \(f.id) \(f.name)\n\(r.text)")       // 调试版用线装在手机上时，在 Mac 上直接看得到
+        #endif
     }
 
     /// 只重新扫一个文件夹
@@ -661,22 +702,14 @@ final class PhoneLibrary: ObservableObject {
         var error: String?
     }
 
-    /// 文件夹底下有什么：能读的歌按所在的目录分开，别的只数个数。
-    /// 经过系统的“文件协调”再看：云盘、别的 App 提供的文件夹，不这样可能什么都列不出来
-    private static func look(under base: URL) -> Seen {
+    /// 文件夹底下有什么：能读的歌按所在的目录分开，别的只数个数
+    private static func look(under base: URL, cloud: Bool) -> Seen {
         var seen = Seen()
-        var problem: NSError?
-        var walked = false
-        NSFileCoordinator().coordinate(readingItemAt: base, options: [.withoutChanges], error: &problem) { dir in
-            walked = true
-            walk(dir, into: &seen)
-        }
-        if let e = problem { seen.error = AudioTags.text(e) }
-        if !walked { walk(base, into: &seen) }
+        walk(base, cloud: cloud, into: &seen)
         return seen
     }
 
-    private static func walk(_ dir: URL, into seen: inout Seen) {
+    private static func walk(_ dir: URL, cloud: Bool, into seen: inout Seen) {
         // 先列一下最上面这层：列不出来时系统在这里说原因（没有权限、文件夹不在了……）
         do { _ = try FileManager.default.contentsOfDirectory(atPath: dir.path) } catch {
             if seen.error == nil { seen.error = AudioTags.text(error) }
@@ -706,15 +739,17 @@ final class PhoneLibrary: ObservableObject {
             seen.types[ext, default: 0] += 1
             guard audioTypes.contains(ext) else { continue }
             // 只有名字在手机上、内容还在云上的：一读就会把整首下载下来，几百首就是几十 G。不读，只记个数
-            if notDownloaded(dir.appendingPathComponent(rel)) { seen.cloud += 1; continue }
+            if notDownloaded(dir.appendingPathComponent(rel), cloud: cloud) { seen.cloud += 1; continue }
             seen.byDir[(rel as NSString).deletingLastPathComponent, default: []].append(rel)
         }
     }
 
-    private static func notDownloaded(_ u: URL) -> Bool {
+    /// 这个文件只有名字在手机上、内容还在云上
+    private static func notDownloaded(_ u: URL, cloud: Bool) -> Bool {
         var st = stat()
         if lstat(u.path, &st) == 0, st.st_flags & 0x4000_0000 != 0 { return true }      // SF_DATALESS
-        if let v = try? u.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]), v.isUbiquitousItem == true,
+        guard cloud else { return false }
+        if let v = try? u.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
            let d = v.ubiquitousItemDownloadingStatus, d == .notDownloaded { return true }
         return false
     }
@@ -786,7 +821,8 @@ final class PhoneLibrary: ObservableObject {
             if let list = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 let images = list.filter { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
                 let best = images.first { PhoneLibrary.imageNames.contains($0.deletingPathExtension().lastPathComponent.lowercased()) } ?? images.first
-                data = best.flatMap { try? Data(contentsOf: $0) }
+                // 图片还在云上的不去读（一读就要等它下载）
+                data = best.flatMap { PhoneLibrary.notDownloaded($0, cloud: true) ? nil : try? Data(contentsOf: $0) }
             }
             data = data ?? items.compactMap { $0.picture }.first
             if let d = data, let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200) {

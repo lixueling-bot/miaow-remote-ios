@@ -83,6 +83,21 @@ enum PhoneSelfTest {
         } else {
             log("  no \"FLAC Album\" inside the test folder: the FLAC checks are skipped")
         }
+        // 再扫一遍：专辑和编号都不变（没变过的歌不重读）
+        let ids = lib.albums.filter { $0.folder == firstId }.map { $0.id }
+        await lib.rescan(firstId)
+        check(lib.albums.filter { $0.folder == firstId }.map { $0.id } == ids && !ids.isEmpty, "a second scan keeps the same albums and numbers")
+        check(lib.folders.first { $0.id == firstId }?.done == true, "the folder is marked as scanned to its end")
+        // 上次没扫完的文件夹（这里：加了还没扫），打开 App 时接着扫
+        let later = (path as NSString).deletingLastPathComponent + "/Selftest Bookmark"
+        if FileManager.default.fileExists(atPath: later) {
+            await lib.addFolder(path: later, scan: false)
+            let f = lib.folders.first { $0.plainPath == later }
+            check(f != nil && f?.done != true && !lib.albums.contains { $0.folder == f?.id }, "a folder that was never scanned has no albums yet")
+            await lib.resume()
+            check(lib.folders.first { $0.plainPath == later }?.done == true && lib.albums.filter { $0.folder == f?.id }.count == 1, "the unfinished folder is scanned when the app comes back")
+            if let id = f?.id { lib.removeFolder(id) }
+        }
         // 照系统的文件夹选择给的那种地址加（书签那条路）；再加一个里面只有读不了的格式的
         let parent = (path as NSString).deletingLastPathComponent
         for (name, albums) in [("Selftest Bookmark", 1), ("Selftest Unsupported", 0)] {

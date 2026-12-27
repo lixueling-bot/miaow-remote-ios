@@ -34,6 +34,8 @@ enum ShotHooks {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { _ in }
         }
         if let q = d.string(forKey: "shotQR"), let u = URL(string: q) { store.open(url: u) }
+        // 上次没扫完的手机文件夹（扫到一半 App 被系统关了），接着扫
+        if PhoneLibrary.enabled { Task { await PhoneLibrary.shared.resume() } }
         #if DEBUG
         PhoneSelfTest.runIfAsked(store)      // -phoneSelfTest http://电脑:端口（PhoneSelfTest.swift），只在调试版里
         #endif
