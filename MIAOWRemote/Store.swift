@@ -38,6 +38,7 @@ final class Store: ObservableObject {
     private var unplugged = 0               // 连着几秒没见到转盘了
     private var stayRemote = false          // 线插着，但自己点了回电脑
     private var cameByCable = false         // 这次手机直连是插线时自动切过来的（不是自己点的）
+    private var localByHand = false         // 没插转盘时自己点进来的（要手机自己出声），或者插着也选了手机自己的声音：不自动回电脑
     private var cableSeen = false           // 上一秒转盘是不是接着（只为了记一笔）
     var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
@@ -45,8 +46,10 @@ final class Store: ObservableObject {
     private var toastTask: Task<Void, Never>?
 
     init() {
-        // 上次停在手机直连，这个包里却没有直连模块（比如换回了没带模块的包）：回到原来那台电脑
-        if let u = API.normalize(server), u.host == PhoneMode.url.host, !PhoneMode.available {
+        // 上次停在手机直连：打开 App 时不接着当播放机。认得一台电脑就先回它那边当遥控器（转盘要是插在手机上，
+        // 下一秒自己就切回手机直连）；一台电脑也不认得的手机没有可遥控的，留在手机直连。
+        // 这个包里没有直连模块（比如换回了没带模块的包）也回电脑
+        if let u = API.normalize(server), u.host == PhoneMode.url.host, !PhoneMode.available || computer != nil {
             server = computer ?? ""
             UserDefaults.standard.set(server, forKey: "server")
         }
@@ -72,6 +75,7 @@ final class Store: ObservableObject {
         guard PhoneMode.available, !isPhone, !switching else { return }
         if let a = api, !a.isLocal { computer = server }
         cameByCable = byCable
+        localByHand = !byCable && !PhoneMode.plugged
         switching = true
         sawCable = false
         unplugged = 0
@@ -85,6 +89,7 @@ final class Store: ObservableObject {
     /// byHand：自己点的。线还插着的话，拔掉之前不再自动切回手机直连（比如想回电脑那边再下载几张）
     func leavePhone(byHand: Bool = true) {
         guard isPhone else { return }
+        localByHand = false
         stayRemote = byHand && PhoneMode.plugged
         let back = computer
         stop()
@@ -182,6 +187,9 @@ final class Store: ObservableObject {
         }
         if !plugged { stayRemote = false }
         if isPhone {
+            // 手机自己出声只算手动选的：没插转盘时自己点进来，或者插着转盘打开了“这次用手机自己的声音放”。
+            // 转盘一插上（又没开那个开关）就归转盘放，手动选的那一次到此为止
+            if PhoneMode.localOnly { localByHand = true } else if plugged { localByHand = false }
             if plugged {
                 sawCable = true
                 unplugged = 0
@@ -191,11 +199,12 @@ final class Store: ObservableObject {
                     say(PhoneMode.mismatched ? L("转盘里的固件和它的板子对不上，手机放不了，已回到电脑") : L("这块转盘手机还驱动不了，已回到电脑"))
                     leavePhone()
                 }
-            } else if sawCable {
+            } else {
                 unplugged += 1
-                // 跟着线切过来的，线拔了就回电脑。自己点进手机直连的留在这里：没有转盘，声音就从手机自己出
-                if unplugged >= 5, computer != nil, cameByCable {
-                    say(L("转盘拔掉了，回到电脑上的播放器"))
+                // 没有转盘时手机默认是电脑的遥控器：认得一台电脑、又不是手动选的手机自己出声，就回电脑那边。
+                // 刚拔线的等 5 秒（线松了一下不算），本来就没插的等 3 秒
+                if computer != nil, !localByHand, unplugged >= (sawCable ? 5 : 3) {
+                    if sawCable { say(L("转盘拔掉了，回到电脑上的播放器")) }
                     leavePhone(byHand: false)
                 }
             }

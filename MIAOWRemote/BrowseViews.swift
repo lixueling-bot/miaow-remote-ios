@@ -345,7 +345,8 @@ struct MoreView: View {
             if store.isDemo {
                 Text("演示模式：专辑都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
             } else if store.isPhone {
-                Text("手机直连：转盘用 USB-C 线接在这台手机上，由手机自己放“手机里的歌”。").font(.footnote).foregroundStyle(.secondary)
+                Text(verbatim: PhoneMode.plugged ? L("手机直连：转盘用 USB-C 线接在这台手机上，由手机自己放“手机里的歌”。")
+                     : L("手机自己放：没有接转盘，“手机里的歌”从手机自己出声。")).font(.footnote).foregroundStyle(.secondary)
             } else {
                 LabeledContent("地址", value: store.server)
             }

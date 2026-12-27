@@ -261,7 +261,7 @@
 "没有接在手机上" = "Not plugged into this device";
 "用手机直接放" = "Play from this device";
 "连接测试" = "Connection test";
-"用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。没接转盘时，声音从手机自己出（扬声器、耳机、蓝牙）。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。" = "Plug the transport into this device with a USB-C cable and it can play the music stored here, with no computer running. With no transport plugged in, the sound comes from this device itself (speaker, headphones, Bluetooth). While it plays, keep MIAOW open and the screen on: once the device locks, it can no longer write to the cartridges. If direct play goes wrong, copy the direct play record and send it to us.";
+"用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。没接转盘时，手机是电脑的遥控器；想让手机自己出声（扬声器、耳机、蓝牙），点上面的“用手机自己的声音放”。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。" = "Plug the transport into this device with a USB-C cable and it can play the music stored here, with no computer running. With no transport plugged in, this device is the computer's remote; to have it play through its own sound (speaker, headphones, Bluetooth), tap “Play through this device's own sound” above. While it plays, keep MIAOW open and the screen on: once the device locks, it can no longer write to the cartridges. If direct play goes wrong, copy the direct play record and send it to us.";
 "手机自己的声音" = "This device's own sound";
 "这次用手机自己的声音放" = "Play through this device's own sound this time";
 "正在连接转盘" = "Connecting to the transport";
@@ -321,3 +321,5 @@
 "MIAOW 读下面这几种格式时用了这些开源代码。按它们的许可，原文附在这里。" = "MIAOW uses this open-source code to read the formats below. Their licences are reproduced here as they require.";
 "自动找封面" = "Find missing covers";
 "没有封面的专辑，会到 MIAOW 识别找一张。" = "Albums without a cover get one from MIAOW's lookup service.";
+"用手机自己的声音放" = "Play through this device's own sound";
+"手机自己放：没有接转盘，“手机里的歌”从手机自己出声。" = "Playing by itself: no transport is connected, so Songs on This Device play through the device's own sound.";

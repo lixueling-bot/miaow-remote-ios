@@ -70,7 +70,8 @@ struct PhoneSongsView: View {
                 }
                 Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
             } else {
-                Button("用手机直接放") { store.startPhone() }
+                // 没接转盘时手机默认是电脑的遥控器；要手机自己出声得手动点这一项
+                Button { store.startPhone() } label: { Text(verbatim: plugged ? L("用手机直接放") : L("用手机自己的声音放")) }
             }
             Button("连接测试") { PhoneMode.pauseForTest(); showTest = true }
             Button {
@@ -80,7 +81,7 @@ struct PhoneSongsView: View {
         } header: {
             Text("手机直连")
         } footer: {
-            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。没接转盘时，声音从手机自己出（扬声器、耳机、蓝牙）。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。")
+            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。没接转盘时，手机是电脑的遥控器；想让手机自己出声（扬声器、耳机、蓝牙），点上面的“用手机自己的声音放”。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。")
         }
     }
 

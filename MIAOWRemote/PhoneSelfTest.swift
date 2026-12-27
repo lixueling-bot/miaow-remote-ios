@@ -671,8 +671,16 @@ enum PhoneSelfTest {
         check(await wait(10) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "previous again goes to the song before")
         await store.stopPlay()
         check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        // 没有转盘时手机是遥控器还是播放机：自己点进来的（上面那样）留在手机这边；不是自己点的，认得电脑就回电脑
+        store.followsCable = true
+        await sleep(7)
+        check(store.isPhone, "chosen by hand without a transport: the phone stays the player")
         store.leavePhone()
-        check(await wait(8) { !store.isPhone }, "leaving phone mode returns to the computer")
+        check(await wait(8) { !store.isPhone && store.info != nil }, "leaving phone mode returns to the computer")
+        store.startPhone(byCable: true)
+        check(await wait(6) { store.isPhone }, "phone mode that nobody chose by hand, no transport there")
+        check(await wait(10) { !store.isPhone && store.info != nil }, "no transport and not chosen by hand: back to being the computer's remote by itself")
+        store.followsCable = false
     }
 
     private static func run(_ store: Store, desktop: String) async {
