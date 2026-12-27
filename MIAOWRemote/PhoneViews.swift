@@ -24,6 +24,7 @@ struct PhoneSongsView: View {
     @State private var localOnly = PhoneMode.localOnly
     @State private var showTest = false
     @State private var logCopied = false
+    @State private var findCovers = PhoneLibrary.findsCovers
 
     private var downloaded: [PhoneAlbum] {
         PhoneLibrary.coverLast(lib.albums.filter { $0.kind == .downloaded }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
@@ -145,11 +146,15 @@ struct PhoneSongsView: View {
             Button("添加文件夹…") { picking = true }
             if !lib.folders.isEmpty {
                 Button("重新扫描") { Task { await lib.rescan() } }.disabled(!lib.progress.isEmpty)
+                if PhoneMode.available {
+                    Toggle("自动找封面", isOn: Binding(get: { findCovers }, set: { findCovers = $0; PhoneLibrary.findsCovers = $0; if $0 { lib.findCovers() } }))
+                }
             }
         } header: {
             Text("手机上的文件夹")
         } footer: {
-            Text("只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在手机直连时出现在专辑墙上。")
+            Text(verbatim: L("只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在手机直连时出现在专辑墙上。")
+                 + (lib.folders.isEmpty || !PhoneMode.available ? "" : " " + L("没有封面的专辑，会到 MIAOW 识别找一张。")))
         }
     }
 }

@@ -59,6 +59,8 @@ struct PhoneAlbum: Codable, Identifiable, Hashable {
     var path: String?
     // 文件夹的：已经“存到电脑”过的话，存到了哪个曲库
     var sentLib: String?
+    // 文件夹的、没有封面的：什么时候去 MIAOW 识别问过封面（问到了、或者那边说没有）。30 天内不再问
+    var coverAsked: Int64?
 
     var seconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
 }
@@ -431,30 +433,108 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             out = n
         }
         guard out.known else { throw PhonePCMError.unreadable }
+        if let now = album(id), !now.hasCover, now.tracks.allSatisfy({ $0.known }) { findCovers() }
         return out
+    }
+
+    // ---------- 没有封面的专辑：去 MIAOW 识别找一张 ----------
+
+    /// “手机里的歌”里的开关（默认开）
+    static var findsCovers: Bool {
+        get { UserDefaults.standard.object(forKey: "findCovers") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "findCovers") }
+    }
+    private var looking = false
+    private func startLooking() -> Bool { lock.lock(); defer { lock.unlock() }; if looking { return false }; looking = true; return true }
+    private func doneLooking() { lock.lock(); looking = false; lock.unlock() }
+
+    /// 文件夹里没有封面的专辑（目录里没有图片，歌里也没带）：按每首歌的长度、专辑名和艺人去 MIAOW 识别问一张。
+    /// 只问、不传任何东西上去。一次一张，一秒一张；问过了说没有的 30 天内不再问；连不上、那边忙就先停，
+    /// 下次扫描或者打开 App 再接着问。每首歌的长度都知道了才问（还在云上没读过的专辑先不问）。
+    /// 目录里自己有图片的（多半还在云上没取下来）用它自己的，不去问
+    func findCovers() {
+        #if canImport(MiaowDirect)
+        #if DEBUG
+        // 自检、截图的时候不去问真的服务器；要测这一段时给一个假的（-coverServer）
+        let d = UserDefaults.standard
+        if let fake = d.string(forKey: "coverServer") { CoverLookup.server = fake }
+        else if d.string(forKey: "phoneSelfTest") != nil || d.string(forKey: "shotDirect") != nil || d.bool(forKey: "shotPhoneLibrary") { return }
+        #endif
+        guard PhoneLibrary.findsCovers, startLooking() else { return }
+        CoverLookup.client = "MIAOW-iOS/" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")
+        Task.detached(priority: .utility) { [self] in
+            defer { doneLooking() }
+            var tried: Set<Int64> = []
+            while PhoneLibrary.findsCovers {
+                let now = Int64(Date().timeIntervalSince1970)
+                guard let a = albums.first(where: { a in
+                    guard a.kind == .folder, !a.hasCover, !tried.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
+                    guard let asked = a.coverAsked else { return true }
+                    return now - asked > 30 * 86400
+                }) else { break }
+                tried.insert(a.id)
+                switch await ownCover(a) {
+                case .some(true): continue
+                case .none: return              // 目录里有图片、现在取不下来（多半是没有网）：这一轮先停
+                case .some(false): break
+                }
+                let ask = CoverLookup.Album(title: a.title, artist: a.artist, frames: a.tracks.map { $0.frames },
+                                            exact: a.tracks.allSatisfy { $0.sampleRate == 44100 })
+                var got = false
+                switch await CoverLookup.find(ask) {
+                case let .found(image, release, how):
+                    if let img = UIImage(data: image), let jpg = img.scaledJPEG(maxSide: 1200), (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil {
+                        got = true
+                        DirectLog.add("cover found by \(how) (\(release))")
+                    }
+                case .none:
+                    break
+                case let .failed(why):
+                    DirectLog.add("cover lookup put off: \(why)")
+                    return
+                }
+                change { i in
+                    guard let k = i.albums.firstIndex(where: { $0.id == a.id }) else { return }
+                    i.albums[k].coverAsked = now
+                    if got, !i.albums[k].hasCover {
+                        i.albums[k].hasCover = true
+                        i.albums[k].coverRev += 1
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        #endif
+    }
+
+    /// 专辑目录里自己的封面图片（多半还在云上）：取下来用上。
+    /// true = 用上了；false = 目录里没有能用的图片；nil = 有，但现在取不下来
+    private func ownCover(_ a: PhoneAlbum) async -> Bool? {
+        guard let f = a.folder, let base = open(folder: f) else { return false }
+        let dir = (a.path ?? "").isEmpty ? base : base.appendingPathComponent(a.path ?? "")
+        guard let list = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return false }
+        let images = list.filter { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
+        guard let best = images.first(where: { PhoneLibrary.imageNames.contains($0.deletingPathExtension().lastPathComponent.lowercased()) }) ?? images.first else { return false }
+        guard (try? await PhoneLibrary.fetched(best)) != nil else { return nil }
+        guard let d = try? Data(contentsOf: best), let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200),
+              (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil else { return false }
+        change { i in
+            guard let ai = i.albums.firstIndex(where: { $0.id == a.id }) else { return }
+            i.albums[ai].hasCover = true
+            i.albums[ai].coverRev += 1
+            i.albums[ai].coverAsked = nil
+        }
+        return true
     }
 
     /// 打开一张还没有封面的专辑时：目录里要是有封面图片（多半也还在云上），把这一张小图取下来。每张专辑每次运行只试一回
     func wantCover(_ id: Int64) {
-        guard let a = album(id), a.kind == .folder, !a.hasCover, let f = a.folder else { return }
+        guard let a = album(id), a.kind == .folder, !a.hasCover, a.folder != nil else { return }
         lock.lock()
         let fresh = coverTried.insert(id).inserted
         lock.unlock()
-        guard fresh, let base = open(folder: f) else { return }
-        let dir = (a.path ?? "").isEmpty ? base : base.appendingPathComponent(a.path ?? "")
-        Task.detached(priority: .utility) {
-            guard let list = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-            let images = list.filter { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
-            guard let best = images.first(where: { PhoneLibrary.imageNames.contains($0.deletingPathExtension().lastPathComponent.lowercased()) }) ?? images.first else { return }
-            guard (try? await PhoneLibrary.fetched(best)) != nil, let d = try? Data(contentsOf: best),
-                  let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200),
-                  (try? jpg.write(to: self.coverURL(id, .folder), options: .atomic)) != nil else { return }
-            self.change { i in
-                guard let ai = i.albums.firstIndex(where: { $0.id == id }) else { return }
-                i.albums[ai].hasCover = true
-                i.albums[ai].coverRev += 1
-            }
-        }
+        guard fresh else { return }
+        Task.detached(priority: .utility) { _ = await self.ownCover(a) }
     }
 
     /// 下载的歌一共占了多少
@@ -851,6 +931,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         for a in before where !kept.contains(a.id) { try? FileManager.default.removeItem(at: coverURL(a.id, .folder)) }
         put(now, into: f.id, done: true)
         keep(report, for: f, since: started)
+        findCovers()
     }
 
     /// 这个文件夹的专辑换成这些（文件夹在扫的时候被拿掉了就不放）。done：这次扫到头了
@@ -1249,8 +1330,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         // 封面：目录里的图片文件优先，没有就用歌里带的
         var hasCover = old?.hasCover ?? false
         var coverRev = old?.coverRev ?? 0
-        // 还没有封面的专辑每次扫都再找一遍：后来才放进目录的图片、第一次扫时还在云上的图片，这样才补得上
-        if old == nil || fresh != nil || !hasCover {
+        var asked = old?.coverAsked
+        // 还没有封面的专辑每次扫都再找一遍：后来才放进目录的图片、第一次扫时还在云上的图片，这样才补得上。
+        // 封面是从 MIAOW 识别找来的也再看一遍：专辑自己后来有了图片，就换成它自己的
+        if old == nil || fresh != nil || !hasCover || asked != nil {
             let dir = rel.isEmpty ? base : base.appendingPathComponent(rel)
             var data: Data?
             if let list = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
@@ -1265,13 +1348,18 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             }
             data = data ?? items.compactMap { $0.picture }.first
             if let d = data, let img = UIImage(data: d), let jpg = img.scaledJPEG(maxSide: 1200) {
-                hasCover = (try? jpg.write(to: coverURL(id, .folder), options: .atomic)) != nil
+                if (try? jpg.write(to: coverURL(id, .folder), options: .atomic)) != nil {
+                    hasCover = true
+                    asked = nil
+                } else if asked == nil {
+                    hasCover = false
+                }
                 coverRev += 1
             }
         }
         return PhoneAlbum(id: id, kind: .folder, title: title, artist: artist, year: items.compactMap { $0.year }.first ?? old?.year ?? "",
                           genre: items.compactMap { $0.genre }.first ?? old?.genre, label: nil, added: old?.added ?? Int64(Date().timeIntervalSince1970),
-                          tracks: tracks, hasCover: hasCover, coverRev: coverRev, bytes: bytes, folder: folder.id, path: rel, sentLib: old?.sentLib)
+                          tracks: tracks, hasCover: hasCover, coverRev: coverRev, bytes: bytes, folder: folder.id, path: rel, sentLib: old?.sentLib, coverAsked: asked)
     }
 }
 

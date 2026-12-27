@@ -319,3 +319,5 @@
 "有 %lld 个歌的文件里面不是音乐（每个都不到 4 KB，多半是下载失败时留下的）。" = "Music files that hold no music: %lld (each under 4 KB, most likely left behind by a failed download).";
 "开源许可" = "Open-source licences";
 "MIAOW 读下面这几种格式时用了这些开源代码。按它们的许可，原文附在这里。" = "MIAOW uses this open-source code to read the formats below. Their licences are reproduced here as they require.";
+"自动找封面" = "Find missing covers";
+"没有封面的专辑，会到 MIAOW 识别找一张。" = "Albums without a cover get one from MIAOW's lookup service.";

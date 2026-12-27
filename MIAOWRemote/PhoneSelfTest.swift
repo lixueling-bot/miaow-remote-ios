@@ -26,8 +26,10 @@ enum PhoneSelfTest {
         let handover = UserDefaults.standard.bool(forKey: "selfTestHandover")
         let formats = UserDefaults.standard.bool(forKey: "selfTestFormats")
         let cue = UserDefaults.standard.bool(forKey: "selfTestCue")
+        let covers = UserDefaults.standard.bool(forKey: "selfTestCovers")
         Task {
-            if cue { await runCue() }
+            if covers { await runCovers() }
+            else if cue { await runCue() }
             else if formats { await runFormats() }
             else if handover { await runHandover(store, desktop: desktop) }
             else if local { await runLocal(store, desktop: desktop) }
@@ -571,6 +573,36 @@ enum PhoneSelfTest {
         await shot("22-cue-folder", page: "folder \(fid)")
         #else
         log("this build has no direct module: whole-album files are not cut, skipped")
+        #endif
+    }
+
+    /// 第九种跑法（-selfTestCovers 1 -coverServer http://假服务器）：没有封面的专辑去问一张封面。问的是脚本起的假服务器：
+    /// 它只认得 “Two Discs” 这一张（凭每首歌的长度，给的专辑名和艺人都对不上），别的都说没有
+    private static func runCovers() async {
+        let lib = PhoneLibrary.shared
+        log("start (covers for albums that have none), stand-in service \(UserDefaults.standard.string(forKey: "coverServer") ?? "-")")
+        guard let path = UserDefaults.standard.string(forKey: "selfTestFolder") else { check(false, "a folder for this test was given"); return }
+        #if canImport(MiaowDirect)
+        await lib.addFolder(path: path)
+        let fid = lib.folders.first { $0.plainPath == path }?.id ?? -1
+        log("  scan: " + line(lib.scanReport(fid)))
+        func mine() -> [PhoneAlbum] { lib.albums.filter { $0.folder == fid }.sorted { $0.id < $1.id } }
+        check(mine().count >= 2 && mine().allSatisfy { !$0.hasCover || $0.coverAsked != nil }, "the albums of the folder come without covers (\(mine().count) albums)")
+        check(await wait(40) { mine().first { $0.path == "Two Discs" }?.hasCover == true }, "the album the service knows by its track lengths gets its cover")
+        check(await wait(40) { mine().allSatisfy { $0.coverAsked != nil } }, "every album was asked about")
+        let without = mine().filter { !$0.hasCover }
+        check(without.count == mine().count - 1, "the albums the service does not know stay without a cover (\(without.map { $0.path ?? "" }.joined(separator: ", ")))")
+        if let a = mine().first(where: { $0.path == "Two Discs" }) {
+            check(lib.coverData(a) != nil && UIImage(data: lib.coverData(a) ?? Data()) != nil, "the cover is a picture the app can show")
+        }
+        // 再扫一遍：问过的不再问，封面还在
+        let asked = mine().map { $0.coverAsked }
+        await lib.rescan(fid)
+        await sleep(4)
+        check(mine().map { $0.coverAsked } == asked && mine().first { $0.path == "Two Discs" }?.hasCover == true, "scanning again keeps the cover and asks nothing a second time")
+        await shot("23-covers-folder", page: "folder \(fid)")
+        #else
+        log("this build has no direct module: covers are not looked up, skipped")
         #endif
     }
 
