@@ -17,6 +17,10 @@ on:
         description: 签名并传到 TestFlight（不管哪个分支）
         type: boolean
         default: false
+      commit:
+        description: （和 testflight 一起选）不传分支的头，传这个提交（填完整的提交号；用在头上还有没测完的改动时）
+        type: string
+        default: ''
       archive:
         description: xcode-27 机器排不上时用：填草稿发布的标签名，里面是在 Mac 上编好的 MIAOW.xcarchive.zip，云端只签名和上传
         type: string
@@ -310,6 +314,8 @@ jobs:
 
       - uses: actions/checkout@v4
         if: steps.keys.outputs.ok == 'true'
+        with:
+          ref: ${{ inputs.commit || github.sha }}
 
       # “手机直连”模块的源码在私有仓库，只有这一步取得到；没放钥匙就不带这个功能
       - name: 取直连模块
