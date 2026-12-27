@@ -81,6 +81,40 @@ enum PhoneSelfTest {
             + "under 4 kB \(r.broken), place \(r.place), found \(r.resolved), granted \(r.granted), bookmark \(r.bookmark ?? "-"), error \(r.error ?? "-"), \(f1(r.seconds)) s"
     }
 
+    /// 目录里的图片默认当封面：哪一张算封面；后来才放进目录的、还在云上的，取到以后自己换掉歌里带的那张
+    private static func pictures(_ lib: PhoneLibrary, folder: Int64, album a: PhoneAlbum, dir: URL) async {
+        func pick(_ names: [String]) -> String { PhoneLibrary.bestPicture(names.map { URL(fileURLWithPath: "/x/" + $0) })?.lastPathComponent ?? "-" }
+        let cases: [([String], String)] = [
+            (["李小沛 竹吟BSCD-CD.jpg", "李小沛 竹吟BSCD-BACK.jpg", "李小沛 竹吟BSCD-COVER.jpg"], "李小沛 竹吟BSCD-COVER.jpg"),     // 不翻译
+            (["封底.jpg", "封面.jpg"], "封面.jpg"), (["back.jpg", "Folder.jpg.jpg"], "Folder.jpg.jpg"), (["B.jpg", "C.jpg", "A.jpg"], "A.jpg"),     // 不翻译
+            (["02.jpg", "01.jpg"], "01.jpg"), (["封底.jpg", "CD.jpg"], "-"), (["碟面.jpg", "盒面.jpg"], "盒面.jpg"),     // 不翻译
+            (["Get Back-back.png", "Get Back-cover.png"], "Get Back-cover.png"), (["a.jpg", "cover.jpg", "front cover.jpg"], "cover.jpg"),
+            ([".cover.jpg.icloud", "01 song.flac"], "cover.jpg"), ([".DS_Store", "notes.txt"], "-"), (["Back Cover.jpg"], "-"),
+            (["Disc1.jpg", "Booklet03.jpg", "IMG_0412.jpg"], "IMG_0412.jpg"),
+        ]
+        let wrong = cases.filter { pick($0.0) != $0.1 }.map { "\($0.0) gives \(pick($0.0))" }
+        check(wrong.isEmpty, "which picture of a directory is the cover (\(cases.count) sets of names)" + (wrong.isEmpty ? "" : ": " + wrong.joined(separator: "; ")))
+
+        check(a.coverSource == "tag" && a.dirPicture == "", "the cover came from inside the file, the directory has no picture (\(a.coverSource ?? "-"), \(a.dirPicture ?? "-"))")
+        // 两张不一样颜色的图片：一张封底、一张封面。封面那张假装还在云上
+        func picture(_ c: UIColor) -> Data? {
+            UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300)).image { g in c.setFill(); g.fill(CGRect(x: 0, y: 0, width: 300, height: 300)) }.jpegData(compressionQuality: 0.9)
+        }
+        let front = dir.appendingPathComponent("selftest-COVER.jpg"), back = dir.appendingPathComponent("selftest-BACK.jpg")
+        guard (try? picture(.systemTeal)?.write(to: front)) != nil, (try? picture(.systemRed)?.write(to: back)) != nil else { check(false, "two pictures written into the album's directory"); return }
+        PhoneLibrary.pretend(cloud: front.path, seconds: 3)
+        await lib.rescan(folder)
+        let b = lib.album(a.id)
+        check(b?.dirPicture == "selftest-COVER.jpg" && b?.coverSource == "tag" && b?.coverRev == a.coverRev,
+              "a cover picture in the directory that is still in the cloud: noted, the cover from the file stays for now (\(b?.dirPicture ?? "-"), \(b?.coverSource ?? "-"))")
+        check(await wait(15) { lib.album(a.id)?.coverSource == "dir" && (lib.album(a.id)?.coverRev ?? 0) > a.coverRev },
+              "once it is fetched, the directory's picture replaces the cover from the file by itself (\(lib.album(a.id)?.coverSource ?? "-"))")
+        let rev = lib.album(a.id)?.coverRev
+        await lib.rescan(folder)
+        await sleep(1)
+        check(lib.album(a.id)?.coverSource == "dir" && lib.album(a.id)?.coverRev == rev, "scanning again keeps the directory's picture and does not fetch it again")
+    }
+
     /// 文件夹扫描：FLAC（带标签和内嵌封面的、不带的）、认不得的格式、照系统给的地址加的文件夹、只有读不了的格式的文件夹
     private static func folders(_ lib: PhoneLibrary, first path: String) async {
         let firstId = lib.folders.first { $0.plainPath == path }?.id ?? -1
@@ -95,6 +129,7 @@ enum PhoneSelfTest {
             check(r?.otherCount == 1, "a format MIAOW cannot read is counted, not read (\(r?.otherCount ?? -1))")
             let bad = await decode(a)
             check(bad == nil, "every FLAC folder track decodes" + (bad.map { ": " + $0 } ?? ""))
+            await pictures(lib, folder: firstId, album: a, dir: URL(fileURLWithPath: path).appendingPathComponent("FLAC Album"))
         } else {
             log("  no \"FLAC Album\" inside the test folder: the FLAC checks are skipped")
         }
@@ -289,7 +324,10 @@ enum PhoneSelfTest {
         check(a.tracks.count == 3 && a.tracks.allSatisfy { !$0.known && $0.cloud == true }, "the album is listed with its 3 songs, none read yet")
         check(a.title == "Cloud Album" && a.tracks.map { $0.title } == ["one", "two", "three"] && a.tracks.map { $0.trackNo } == [1, 2, 3],
               "names and numbers come from the file names (\(a.title): \(a.tracks.map { "\($0.trackNo) \($0.title)" }))")
-        check(!a.hasCover, "no cover yet: the picture is in the cloud as well")
+        check(!a.hasCover && a.dirPicture == "cover.jpg", "no cover yet: the picture is in the cloud as well (noted: \(a.dirPicture ?? "-"))")
+        check(await wait(10) { lib.album(a.id)?.hasCover == true && lib.album(a.id)?.coverSource == "dir" },
+              "the cover picture is fetched by itself after the scan: no song read, the album not opened")
+        check(lib.album(a.id)?.tracks.allSatisfy { !$0.known && $0.cloud == true } == true, "and the songs stay in the cloud")
         let ids = a.tracks.map { $0.id }
 
         // ---- 2. 手机直连 ----
@@ -301,7 +339,7 @@ enum PhoneSelfTest {
         check(await wait(15) { store.isPhone && store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
         await store.reloadAlbums()
         await shot("13-cloud-album", page: "album \(a.id)")
-        check(await wait(10) { lib.album(a.id)?.hasCover == true }, "opening the album fetches its cover picture")
+        check(await wait(10) { lib.album(a.id)?.hasCover == true }, "the album page has its cover picture")
 
         // 整张从头放：第一首先取再放，后面的提前取，一首接一首
         var asked = Date()
