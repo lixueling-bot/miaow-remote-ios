@@ -89,6 +89,7 @@ final class Store: ObservableObject {
     func startPhone(byCable: Bool = false) {
         guard PhoneMode.available, !isPhone, !switching else { return }
         if let a = api, !a.isLocal { computer = server }
+        PhoneShelf.shared.set(computer: computer, others: alternates)       // 那台电脑还在 Wi-Fi 上的话，它的专辑也上手机的专辑墙
         cameByCable = byCable
         localByHand = !byCable && !PhoneMode.plugged
         switching = true
@@ -104,6 +105,7 @@ final class Store: ObservableObject {
     /// byHand：自己点的。线还插着的话，拔掉之前不再自动切回手机直连（比如想回电脑那边再下载几张）
     func leavePhone(byHand: Bool = true) {
         guard isPhone else { return }
+        PhoneShelf.shared.set(computer: nil)
         localByHand = false
         stayRemote = byHand && PhoneMode.plugged
         let back = computer
@@ -167,6 +169,7 @@ final class Store: ObservableObject {
 
     func forget() {
         stop()
+        PhoneShelf.shared.set(computer: nil)
         if isPhone { PhoneMode.leave() }
         computer = nil
         api = nil

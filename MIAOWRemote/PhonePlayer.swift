@@ -8,6 +8,12 @@ import UIKit
 protocol LocalBackend: AnyObject {
     /// 和 HTTP 一样：给请求，回（内容, 状态码）
     func handle(_ req: URLRequest) -> (Data, Int)
+    /// 答之前要先上网问别处的（手机直连时问 Wi-Fi 上那台电脑）走这里；不用的就是 handle
+    func answer(_ req: URLRequest) async -> (Data, Int)
+}
+
+extension LocalBackend {
+    func answer(_ req: URLRequest) async -> (Data, Int) { handle(req) }
 }
 
 enum PhoneMode {
@@ -49,6 +55,15 @@ enum PhoneMode {
     static func resumeAfterTest() {
         #if canImport(MiaowDirect)
         PhonePlayer.shared.unsuspend()
+        #endif
+    }
+
+    /// 把边放边取留下的歌清掉（正在放、排着队的那几张不动）
+    static func clearBorrowed() {
+        #if canImport(MiaowDirect)
+        PhonePlayer.shared.clearBorrowed()
+        #else
+        PhoneLibrary.shared.clearBorrowed()
         #endif
     }
 
@@ -557,8 +572,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             lastPlayed = ""
             give(e, play: at)
         } else {
-            DirectLog.add("! could not fetch from the cloud: \(error.map { AudioTags.text($0) } ?? "?")")
-            fetchNote = L("这首歌还在云上，现在取不下来。请看看手机的网络")
+            DirectLog.add("! could not fetch: \(error.map { AudioTags.text($0) } ?? "?")")
+            // 电脑里的歌取不过来，说的是电脑那头的事；别的是云上的歌
+            let far: [PhonePCMError] = [.computer, .source]
+            fetchNote = (error as? PhonePCMError).flatMap { far.contains($0) ? $0.localizedDescription : nil } ?? L("这首歌还在云上，现在取不下来。请看看手机的网络")
             idle = true
             settle()
         }
@@ -615,7 +632,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             return d
         } catch {
             // 读不出来的原因里，有的要原话告诉人：转出来的声音不对、没有放；读过的歌被系统收回云上，这会儿又取不下来
-            let told: [PhonePCMError] = [.garbled, .cloud]
+            let told: [PhonePCMError] = [.garbled, .cloud, .computer, .source]
             readNote.value = (error as? PhonePCMError).map { told.contains($0) } == true ? error.localizedDescription : nil
             DirectLog.add("! \(track.title): \(AudioTags.text(error))")
             throw error
@@ -624,6 +641,151 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private let readNote = Note()
 
     // ---------- 入口 ----------
+
+    /// 墙上除了手机里的歌，还有 Wi-Fi 上那台电脑里的（PhoneShelf）。电脑里的专辑号、曲目号在这边都写成负数：
+    /// 看它的专辑页、封面要现去问电脑；点了播放，先在手机里给这张专辑记一笔（PhoneLibrary.borrow），再照手机里的专辑放，
+    /// 放到哪首从电脑取哪首。这些要等网络的事都在这里做完，不占着播放那把锁
+    func answer(_ req: URLRequest) async -> (Data, Int) {
+        guard let url = req.url, let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return handle(req) }
+        var q: [String: String] = [:]
+        for i in c.queryItems ?? [] { q[i.name] = i.value ?? "" }
+        let shelf = PhoneShelf.shared
+        func local(_ path: String, _ query: [String: String]) -> (Data, Int) {
+            var n = c
+            n.path = path
+            n.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+            return handle(URLRequest(url: n.url ?? url))
+        }
+        if req.httpMethod != "POST" {
+            switch c.path {
+            case "/v1/cover":
+                guard let n = Int64(q["album"] ?? ""), n < 0 else { break }
+                guard let d = await shelf.cover(album: -n, size: Int(q["size"] ?? "") ?? 0, rev: q["rev"]) else { return fail(404, L("没有封面")) }
+                return (d, 200)
+            case "/v1/album":
+                guard let n = Int64(q["id"] ?? ""), n < 0 else { break }
+                // 已经在手机里记过一笔的（点过播放）：就是手机里的那张
+                // （电脑这会儿不在也一样：从墙上点进来的那一页还在用电脑上的号）
+                if let l = shelf.lib, let a = lib.downloaded(lib: l, remote: -n) { return local("/v1/album", ["id": String(a.id)]) }
+                guard let m = await shelf.manifest(-n) else { return fail(404, L("电脑上的这张专辑现在取不到")) }
+                return json(remoteDetail(-n, m))
+            case "/v1/search":
+                // 专辑、艺人在 handle 里就搜了（电脑的专辑清单手上有）；歌要问电脑
+                let (d, code) = handle(req)
+                let more = await shelf.tracks(matching: (q["q"] ?? "").trimmingCharacters(in: .whitespaces))
+                guard code == 200, !more.isEmpty, var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return (d, code) }
+                let from = shelf.lib
+                let mine = Set(lib.albums.filter { $0.kind == .downloaded && $0.lib == from }.compactMap { $0.remoteId })
+                var tracks = o["tracks"] as? [[String: Any]] ?? []
+                for t in more {
+                    guard let id = (t["id"] as? NSNumber)?.int64Value, let a = (t["album_id"] as? NSNumber)?.int64Value, !mine.contains(a) else { continue }
+                    var x = t
+                    x["id"] = -id
+                    x["album_id"] = -a
+                    x["load"] = ["state": "none", "pct": 0, "wait_s": 0.0, "need_erase": false] as [String: Any]
+                    tracks.append(x)
+                }
+                o["tracks"] = Array(tracks.prefix(50))
+                return json(o)
+            default:
+                break
+            }
+            return handle(req)
+        }
+        guard c.path == "/v1/play" || c.path == "/v1/queue_album",
+              var b = req.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] else { return handle(req) }
+        let album = (b["album"] as? NSNumber)?.int64Value ?? 0, track = (b["track"] as? NSNumber)?.int64Value ?? 0
+        guard album < 0 || track < 0 else { return handle(req) }
+        // 点的是电脑里的专辑（或者其中一首）
+        let remote = album < 0 ? -album : shelf.album(ofTrack: -track) ?? 0
+        guard remote > 0 else { return fail(404, L("没有这首歌")) }
+        let a: PhoneAlbum
+        if let l = shelf.lib, let have = lib.downloaded(lib: l, remote: remote) {
+            a = have                // 手机里已经记过这张了（页面上还是电脑上的号）
+        } else {
+            guard let at = shelf.computer, let got = try? await lib.borrow(remote: remote, lib: at.lib, api: at.api) else {
+                return fail(503, L("电脑上的这张专辑现在取不到"))
+            }
+            a = got
+            lib.trimBorrowed(keep: holding.union([a.id]))
+        }
+        if album < 0 { b["album"] = a.id }
+        if track < 0 {
+            guard let k = a.tracks.firstIndex(where: { $0.file == "\(-track).flac" }) else { return fail(404, L("没有这首歌")) }
+            b["track"] = a.id * 1000 + Int64(k)
+        }
+        var n = req
+        n.httpBody = try? JSONSerialization.data(withJSONObject: b)
+        return handle(n)
+    }
+
+    /// 正在放、排着队的是哪几张专辑
+    private var holding: Set<Int64> { lock.lock(); defer { lock.unlock() }; return Set(items.map { $0.album }) }
+
+    func clearBorrowed() { lib.clearBorrowed(keep: holding) }
+
+    /// 歌库加上电脑那边，一共变过几次（界面看它变了就重拉专辑墙）
+    private var rev: Int { lib.revision + PhoneShelf.shared.revision }
+
+    /// 墙上的专辑：手机里的，加上 Wi-Fi 上那台电脑里的（已经在手机里的那几张不重复列）
+    private func wall() -> [[String: Any]] {
+        let there = PhoneShelf.shared.albums()
+        let all = lib.albums
+        var out: [[String: Any]] = []
+        for a in all {
+            // 边放边取、一首都还没取到的：电脑在就照常列，电脑不在就放不了，不列
+            if a.kind == .downloaded, a.auto == true, a.lib != there?.lib, !a.tracks.contains(where: { $0.known }) { continue }
+            out.append(brief(a))
+        }
+        guard let s = there else { return out }
+        let mine = Set(all.filter { $0.kind == .downloaded && $0.lib == s.lib }.compactMap { $0.remoteId })
+        for var b in s.list {
+            guard let id = (b["id"] as? NSNumber)?.int64Value, !mine.contains(id) else { continue }
+            b["id"] = -id
+            b["id_state"] = "matched"       // 手机直连时没有“识别”这回事
+            out.append(b)
+        }
+        return out
+    }
+
+    private func has(_ d: [String: Any], _ key: String, _ s: String) -> Bool { (d[key] as? String ?? "").localizedCaseInsensitiveContains(s) }
+
+    /// 排序。不管按什么排，没封面的都在最后
+    private func sorted(_ list: [[String: Any]], by key: String) -> [[String: Any]] {
+        func text(_ d: [String: Any], _ k: String) -> String { d[k] as? String ?? "" }
+        var l = list
+        switch key {
+        case "artist": l.sort { text($0, "artist").localizedStandardCompare(text($1, "artist")) == .orderedAscending }
+        case "year": l.sort { text($0, "year") > text($1, "year") }
+        case "added": l.sort { (($0["added"] as? NSNumber)?.int64Value ?? 0) > (($1["added"] as? NSNumber)?.int64Value ?? 0) }
+        default: l.sort { text($0, "title").localizedStandardCompare(text($1, "title")) == .orderedAscending }
+        }
+        return l.filter { $0["cover"] is String } + l.filter { !($0["cover"] is String) }
+    }
+
+    /// 电脑里一张专辑的专辑页（还没在手机里记过）：清单里的那一条，加上每首歌。号都写成负的
+    private func remoteDetail(_ id: Int64, _ m: [String: Any]) -> [String: Any] {
+        var d = PhoneShelf.shared.brief(-id) ?? [:]
+        for k in ["title", "artist", "year", "cover", "genre", "label"] where m[k] != nil && !(m[k] is NSNull) { d[k] = m[k] }
+        let list = m["tracks"] as? [[String: Any]] ?? []
+        d["id"] = id
+        d["id_state"] = "matched"
+        d["rev"] = rev
+        d["cover_source"] = "folder"
+        d["candidates"] = 0
+        d["queued"] = false
+        d["playing_track"] = NSNull()
+        d["duration_s"] = list.reduce(0.0) { $0 + (($1["duration_s"] as? NSNumber)?.doubleValue ?? 0) }
+        d["tracks"] = list.map { t -> [String: Any] in
+            var x: [String: Any] = [:]
+            for k in ["title", "artist", "album", "cover", "track_no", "disc_no", "duration_s", "format", "sample_rate", "bits", "lossless"] { x[k] = t[k] ?? NSNull() }
+            x["id"] = -((t["id"] as? NSNumber)?.int64Value ?? 0)
+            x["album_id"] = id
+            x["load"] = ["state": "none", "pct": 0, "wait_s": 0.0, "need_erase": false] as [String: Any]
+            return x
+        }
+        return d
+    }
 
     func handle(_ req: URLRequest) -> (Data, Int) {
         guard let url = req.url, let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return fail(400, "bad request") }
@@ -634,6 +796,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             guard let a = lib.album(id(q["album"])), let d = lib.coverData(a, size: Int(q["size"] ?? "") ?? 0) else { return fail(404, L("没有封面")) }
             return (d, 200)
         }
+        // 专辑墙、艺人、搜索也只和歌库有关（电脑里的专辑并进来以后可能有几千张，排一遍要一点时间）：同样不占锁
+        if req.httpMethod != "POST", let r = browse(c.path, q) { return r }
         lock.lock()
         defer { lock.unlock() }
         if req.httpMethod == "POST" {
@@ -666,7 +830,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let t = a.tracks[k]
         var d: [String: Any] = [
             "id": t.id, "title": t.title, "artist": (t.artist?.isEmpty == false ? t.artist! : a.artist), "album_id": a.id, "album": a.title,
-            "cover": coverRev(a), "track_no": t.trackNo, "disc_no": t.discNo, "duration_s": opt(t.known ? t.seconds : nil), "cloud": t.cloud == true,
+            "cover": coverRev(a), "track_no": t.trackNo, "disc_no": t.discNo, "duration_s": opt(t.length),
+            // 边放边取、还没取到的歌：电脑在就和别的歌一样，电脑不在才标出来“不在手机上”
+            "cloud": t.cloud == true || (a.kind == .downloaded && !t.known && PhoneShelf.shared.api(lib: a.lib ?? "") == nil),
             "format": a.kind == .downloaded ? "flac" : (t.format ?? "").lowercased(),
             "sample_rate": a.kind == .downloaded ? 44100 : opt(t.known ? (t.sampleRate ?? 44100) : nil),
             "bits": a.kind == .downloaded ? 16 : opt(t.known ? (t.bits ?? 16) : nil), "lossless": true,
@@ -684,14 +850,15 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     }
 
     private func brief(_ a: PhoneAlbum) -> [String: Any] {
-        ["id": a.id, "title": a.title, "artist": a.artist, "year": a.year, "tracks": a.tracks.count, "duration_s": opt(a.tracks.allSatisfy { $0.known } ? a.seconds : nil),
+        ["id": a.id, "title": a.title, "artist": a.artist, "year": a.year, "tracks": a.tracks.count,
+         "duration_s": opt(a.tracks.allSatisfy { $0.length != nil } ? a.tracks.reduce(0) { $0 + ($1.length ?? 0) } : nil),
          "cover": coverRev(a), "id_state": "matched", "quality": quality(a), "added": a.added]
     }
 
     private func detail(_ a: PhoneAlbum) -> [String: Any] {
         lib.wantCover(a.id)                 // 还没有封面的（歌都在云上）：趁打开这张专辑，把目录里那张封面图取下来
         var d = brief(a)
-        d["rev"] = lib.revision
+        d["rev"] = rev
         d["genre"] = opt(a.genre)
         d["label"] = opt(a.label)
         d["cover_source"] = "folder"
@@ -706,7 +873,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var current: Entry? { !idle && items.indices.contains(pos) ? items[pos] : nil }
 
     private var notice: String {
-        if fetching != nil { return waitingCart ? L("正在连接转盘") : L("正在从云上取这首歌") }
+        if let at = fetching {
+            if waitingCart { return L("正在连接转盘") }
+            return items.indices.contains(at) && lib.album(items[at].album)?.kind == .downloaded ? L("正在从电脑取这首歌") : L("正在从云上取这首歌")
+        }
         if let n = fetchNote { return n }
         // 接着一块手机驱动不了的转盘：声音走手机自己的输出，但要说清楚为什么没走转盘
         let board = cart.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
@@ -729,7 +899,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }
         let next = repeatMode != "track" && !single && items.indices.contains(pos + 1) && cur != nil ? track(items[pos + 1]) : nil
         return [
-            "rev": lib.revision, "output": local ? "local" : "cart",
+            "rev": rev, "output": local ? "local" : "cart",
             "state": st.phase == .playing ? "playing" : st.phase == .paused ? "paused" : "stopped",
             "preparing": preparing, "position_s": position, "duration_s": cur?.track.seconds ?? 0, "can_seek": st.phase == .playing || st.phase == .paused,
             "track": opt(preparing ? nil : shown), "pending": opt(preparing ? shown : nil),
@@ -740,10 +910,11 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         ]
     }
 
-    private func artists() -> [[String: Any]] {
-        Dictionary(grouping: lib.albums) { $0.artist }.map { name, l in
+    private func artists(_ on: [[String: Any]]) -> [[String: Any]] {
+        Dictionary(grouping: on) { $0["artist"] as? String ?? "" }.map { name, l in
             // 艺人的头像用他有封面的那张专辑
-            ["name": name, "albums": l.count, "tracks": l.reduce(0) { $0 + $1.tracks.count }, "cover_album": (l.first { $0.hasCover } ?? l[0]).id] as [String: Any]
+            ["name": name, "albums": l.count, "tracks": l.reduce(0) { $0 + (($1["tracks"] as? NSNumber)?.intValue ?? 0) },
+             "cover_album": (l.first { $0["cover"] is String } ?? l[0])["id"] ?? 0] as [String: Any]
         }.sorted { ($0["name"] as? String ?? "").localizedStandardCompare($1["name"] as? String ?? "") == .orderedAscending }
     }
 
@@ -761,36 +932,37 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
 
     // ---------- 读 ----------
 
+    /// 专辑墙、艺人、搜索：只看歌库和电脑那边的清单，不看正在放什么。不是这几样就回 nil
+    private func browse(_ path: String, _ q: [String: String]) -> (Data, Int)? {
+        switch path {
+        case "/v1/albums":
+            let l = sorted(wall(), by: q["sort"] ?? "title")
+            return json(["rev": rev, "total": l.count, "offset": 0, "albums": l] as [String: Any])
+        case "/v1/search":
+            let s = (q["q"] ?? "").trimmingCharacters(in: .whitespaces)
+            let on = wall()
+            let al = sorted(on.filter { has($0, "title", s) || has($0, "artist", s) }, by: "title")
+            let ar = artists(on).filter { has($0, "name", s) }
+            let tr = lib.albums.flatMap { a in a.tracks.indices.filter { a.tracks[$0].title.localizedCaseInsensitiveContains(s) }.map { track(a, $0) } }
+            return json(["q": s, "artists": ar, "albums": al, "tracks": Array(tr.prefix(50))] as [String: Any])
+        case "/v1/artists":
+            return json(["rev": rev, "artists": artists(wall())] as [String: Any])
+        case "/v1/artist":
+            return json(["name": q["name"] ?? "", "albums": sorted(wall().filter { $0["artist"] as? String == q["name"] }, by: "title")] as [String: Any])
+        default:
+            return nil
+        }
+    }
+
     private func get(_ path: String, _ q: [String: String]) -> (Data, Int) {
         switch path {
         case "/v1/info":
             return json(["name": "MIAOW", "api": 1, "build": L("手机直连"), "host": L("这台手机"), "urls": [String](), "pairing": false] as [String: Any])
         case "/v1/state":
             return json(state())
-        case "/v1/albums":
-            var l = lib.albums
-            switch q["sort"] ?? "title" {
-            case "artist": l.sort { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
-            case "year": l.sort { $0.year > $1.year }
-            case "added": l.sort { $0.added > $1.added }
-            default: l.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-            }
-            l = PhoneLibrary.coverLast(l)       // 不管按什么排，没封面的都在最后
-            return json(["rev": lib.revision, "total": l.count, "offset": 0, "albums": l.map { brief($0) }] as [String: Any])
         case "/v1/album":
             guard let a = lib.album(id(q["id"])) else { return fail(404, L("没有这张专辑")) }
             return json(detail(a))
-        case "/v1/search":
-            let s = (q["q"] ?? "").trimmingCharacters(in: .whitespaces)
-            let all = lib.albums
-            let al = PhoneLibrary.coverLast(all.filter { $0.title.localizedCaseInsensitiveContains(s) || $0.artist.localizedCaseInsensitiveContains(s) })
-            let ar = artists().filter { ($0["name"] as? String ?? "").localizedCaseInsensitiveContains(s) }
-            let tr = all.flatMap { a in a.tracks.indices.filter { a.tracks[$0].title.localizedCaseInsensitiveContains(s) }.map { track(a, $0) } }
-            return json(["q": s, "artists": ar, "albums": al.map { brief($0) }, "tracks": Array(tr.prefix(50))] as [String: Any])
-        case "/v1/artists":
-            return json(["rev": lib.revision, "artists": artists()] as [String: Any])
-        case "/v1/artist":
-            return json(["name": q["name"] ?? "", "albums": PhoneLibrary.coverLast(lib.albums.filter { $0.artist == q["name"] }).map { brief($0) }] as [String: Any])
         case "/v1/cards":
             return json(cards())
         case "/v1/queue":
@@ -803,7 +975,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 return ["played_at": h[0], "track": track(a, Int(h[2]))]
             })
         case "/v1/identify":
-            return json(["rev": lib.revision, "matched": lib.albums.count, "candidates": 0, "unknown": 0, "none": 0,
+            return json(["rev": rev, "matched": lib.albums.count, "candidates": 0, "unknown": 0, "none": 0,
                          "can_identify": false, "catalog": "", "online": "", "busy": false, "status": ""] as [String: Any])
         default:
             return fail(404, L("手机直连时没有这一项"))

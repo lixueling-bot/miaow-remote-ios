@@ -261,7 +261,7 @@
 "没有接在手机上" = "Not plugged into this device";
 "用手机直接放" = "Play from this device";
 "连接测试" = "Connection test";
-"用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。没接转盘时，手机是电脑的遥控器；想让手机自己出声（扬声器、耳机、蓝牙），点上面的“用手机自己的声音放”。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。" = "Plug the transport into this device with a USB-C cable and it can play the music stored here, with no computer running. With no transport plugged in, this device is the computer's remote; to have it play through its own sound (speaker, headphones, Bluetooth), tap “Play through this device's own sound” above. While it plays, keep MIAOW open and the screen on: once the device locks, it can no longer write to the cartridges. If direct play goes wrong, copy the direct play record and send it to us.";
+"用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑；电脑上的 MIAOW 要是也开着，电脑里的专辑同样在专辑墙上，点了就边取边放。没接转盘时，手机是电脑的遥控器；想让手机自己出声（扬声器、耳机、蓝牙），点上面的“用手机自己的声音放”。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。" = "Plug the transport into this device with a USB-C cable and it can play the music stored here, with no computer running. If MIAOW on the computer is running too, the computer's albums are on the album wall as well and are fetched as they play. With no transport plugged in, this device is the computer's remote; to have it play through its own sound (speaker, headphones, Bluetooth), tap “Play through this device's own sound” above. While it plays, keep MIAOW open and the screen on: once the device locks, it can no longer write to the cartridges. If direct play goes wrong, copy the direct play record and send it to us.";
 "手机自己的声音" = "This device's own sound";
 "这次用手机自己的声音放" = "Play through this device's own sound this time";
 "正在连接转盘" = "Connecting to the transport";
@@ -324,3 +324,10 @@
 "用手机自己的声音放" = "Play through this device's own sound";
 "手机自己放：没有接转盘，“手机里的歌”从手机自己出声。" = "Playing by itself: no transport is connected, so Songs on This Device play through the device's own sound.";
 "转盘拔掉了，已退出手机直连" = "The transport was unplugged. Direct play has ended.";
+"正在从电脑取这首歌" = "Fetching this track from the computer";
+"电脑上的这张专辑现在取不到" = "This album on the computer can't be fetched right now";
+"这首歌在电脑上，现在取不过来。请确认电脑上的 MIAOW 开着，和手机在同一个 Wi-Fi" = "This track is on the computer and can't be fetched right now. Make sure MIAOW is running on the computer and is on the same Wi-Fi as this device.";
+"边放边取留下的" = "Fetched while playing";
+"清掉" = "Clear";
+"转盘接在手机上时放过的电脑里的歌会留在手机上，下次不用再取；超过 3 GB 时自动清掉最久没放的。往左划可以现在就清掉。" = "Songs from the computer that were played here stay on this device, so they need not be fetched again. Above 3 GB, the ones not played for the longest are cleared automatically. Swipe left to clear them now.";
+"电脑没能把这首歌备好，没有放。请在电脑上看看这首歌的文件还在不在" = "The computer could not prepare this track, so it was not played. Check on the computer whether the track's file is still there.";

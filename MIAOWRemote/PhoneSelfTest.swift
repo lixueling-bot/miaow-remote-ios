@@ -27,8 +27,10 @@ enum PhoneSelfTest {
         let formats = UserDefaults.standard.bool(forKey: "selfTestFormats")
         let cue = UserDefaults.standard.bool(forKey: "selfTestCue")
         let covers = UserDefaults.standard.bool(forKey: "selfTestCovers")
+        let wall = UserDefaults.standard.bool(forKey: "selfTestWall")
         Task {
-            if covers { await runCovers() }
+            if wall { await runWall(store, desktop: desktop) }
+            else if covers { await runCovers() }
             else if cue { await runCue() }
             else if formats { await runFormats() }
             else if handover { await runHandover(store, desktop: desktop) }
@@ -417,6 +419,135 @@ enum PhoneSelfTest {
         return a
     }
 
+    /// 第十种跑法（-selfTestWall 1；电脑的替身这次有两张专辑，外面的脚本看到 DESKTOP down / DESKTOP up 这两行就关、开它）：
+    /// 一面墙。手机直连时，Wi-Fi 上那台电脑里的专辑也在手机的专辑墙上；点了就边从电脑取边放，取过的留在手机里；
+    /// 电脑不在了，墙上只剩手机里的，取过的照样放，没取过的说一句取不过来；回到电脑那边，“下载到手机”把它下全
+    private static func runWall(_ store: Store, desktop: String) async {
+        let lib = PhoneLibrary.shared
+        log("start (the computer's albums on the phone's wall), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+        guard let own = await ownAlbum(lib) else { return }
+        do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
+        guard let libId = store.info?.lib else { check(false, "the desktop reports a library id"); return }
+        await store.reloadAlbums()
+        let there = store.albums
+        guard there.count >= 2 else { check(false, "the desktop has two albums (\(there.count))"); return }
+        let one = there[0], two = there[1]
+        // 别的跑法下载过的：这里要从“手机里没有”开始
+        for a in lib.albums where a.kind == .downloaded && a.lib == libId { lib.remove(album: a.id) }
+        guard PhoneMode.available else { log("this build has no direct module: the playing part is skipped"); return }
+        func onWall(_ id: Int64) -> Bool { store.albums.contains { $0.id == id } }
+        func status() -> String { store.state?.status ?? "-" }
+        func page(_ id: Int64) async -> AlbumDetail? {
+            guard let api = store.api else { return nil }
+            return try? await api.get("/v1/album", ["id": String(id)])
+        }
+
+        // ---- 1. 进手机直连：电脑的专辑也在墙上 ----
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
+        guard let papi = store.api else { check(false, "phone mode answers"); return }
+        let entered = Date()
+        check(await wait(15) { onWall(-one.id) && onWall(-two.id) }, "the computer's two albums are on the phone's wall")
+        log("on the wall \(f1(Date().timeIntervalSince(entered))) s after entering phone mode: " + store.albums.map { "\($0.id) \($0.name)" }.joined(separator: ", "))
+        check(onWall(own.id), "next to the phone's own albums")
+        let shown = store.album(-one.id)
+        check(shown?.cover != nil && shown?.tracks == one.tracks, "with the cover and the number of songs the computer gives")
+        let p1 = await page(-one.id)
+        let listed = p1?.tracks ?? []
+        check(listed.count == (one.tracks ?? -1) && listed.allSatisfy({ $0.id < 0 && ($0.durationS ?? 0) > 0 }), "its album page lists the computer's songs with their lengths (\(listed.count))")
+        let pic = try? await papi.data(papi.coverURL(album: -one.id, size: 300, rev: p1?.cover))
+        check(pic.flatMap { UIImage(data: $0) } != nil, "its cover comes from the computer")
+        let found: SearchPage? = try? await papi.get("/v1/search", ["q": String(two.name.prefix(2))])
+        check(found?.albums.contains(where: { $0.id == -two.id }) == true, "searching finds the computer's album")
+        check(lib.downloaded(lib: libId, remote: one.id) == nil, "looking fetches nothing")
+        await shot("20-wall", page: "albums")
+        await shot("21-wall-album", page: "album \(-one.id)")
+
+        // ---- 2. 点这张专辑：边取边放 ----
+        var asked = Date()
+        await store.playAlbum(-one.id)
+        guard let mine = lib.downloaded(lib: libId, remote: one.id) else { check(false, "playing it notes the album on the phone"); return }
+        check(mine.auto == true && !lib.has(lib: libId, remote: one.id), "playing it notes the album on the phone as fetched while playing, not as a download")
+        check(mine.hasCover, "with its cover from the first moment")
+        let ids = mine.tracks.map { $0.id }
+        guard ids.count >= 3 else { check(false, "the album has three songs"); return }
+        check(await wait(4) { store.state?.preparing == true && store.state?.status == L("正在从电脑取这首歌") }, "while the first song is fetched it says so (\(status()))")
+        check(await wait(40) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "the first song plays")
+        log("first sound \(f1(Date().timeIntervalSince(asked))) s after the tap (the stand-in computer makes every song wait 5 s once)")
+        check(store.state?.output == "cart", "through the transport (\(store.state?.output ?? "-"))")
+        check(await wait(8) { onWall(mine.id) && !onWall(-one.id) && onWall(-two.id) }, "the album is on the wall once, now as the phone's; the other one still as the computer's")
+        let p2 = await page(-one.id)
+        check(p2?.id == mine.id && p2?.playingTrack == ids[0], "the album page opened from the wall follows: it shows the phone's album and the song that plays")
+        check(await wait(40) { lib.album(mine.id)?.tracks.allSatisfy({ $0.known }) == true }, "the next songs are fetched ahead while the first plays")
+        let size = lib.album(mine.id)?.bytes ?? 0
+        check(size > 0 && lib.bytesBorrowed == size && lib.bytesDownloaded == 0, "what was fetched counts as fetched while playing (\(size) bytes), not as downloads")
+        await shot("22-wall-playing", page: "album \(-one.id)")
+        await store.next()
+        check(await wait(20) { store.state?.playing == true && store.state?.track?.id == ids[1] }, "next: the second song plays")
+
+        // ---- 3. 电脑不在了：墙上只剩手机里的，取过的照样放 ----
+        log("DESKTOP down")
+        check(await wait(45) { !onWall(-two.id) }, "the computer goes away: its albums leave the wall")
+        check(onWall(mine.id) && onWall(own.id), "the fetched album and the phone's own stay")
+        check(store.state?.playing == true, "and the music goes on (\(store.state?.state ?? "-"))")
+        await store.playAlbum(mine.id)
+        check(await wait(20) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "played again with the computer away: the songs are on the phone")
+        let p3 = await page(-one.id)
+        check(p3?.id == mine.id, "the page opened from the wall still shows it")
+        await shot("23-wall-computer-away", page: "albums")
+        await store.stopPlay()
+        if let all = lib.album(mine.id) {
+            let bad = await decode(all)
+            check(bad == nil, "every fetched song decodes to the audio the desktop prepared (frame count and SHA)" + (bad.map { ": " + $0 } ?? ""))
+        }
+
+        // ---- 4. 电脑回来了：点另一张专辑页上的一首 ----
+        log("DESKTOP up")
+        check(await wait(45) { onWall(-two.id) }, "the computer is back: its album is on the wall again")
+        guard let p4 = await page(-two.id), p4.tracks.count >= 3 else { check(false, "the other album's page"); return }
+        asked = Date()
+        await store.playTrack(p4.tracks[1].id)
+        guard let other = lib.downloaded(lib: libId, remote: two.id), other.tracks.count >= 3 else { check(false, "playing a song of the other album notes that album on the phone"); return }
+        check(await wait(40) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == other.tracks[1].id }, "the song tapped on the computer's album page plays")
+        log("first sound \(f1(Date().timeIntervalSince(asked))) s after the tap")
+        check(await wait(30) { lib.album(other.id)?.tracks[2].known == true }, "the song after it is fetched ahead")
+        check(lib.album(other.id)?.tracks[0].known == false, "the song before it, never asked for, is not fetched")
+
+        // ---- 5. 电脑又不在了：没取过的那首放不了，说一句为什么 ----
+        log("DESKTOP down")
+        check(await wait(45) { PhoneShelf.shared.computer == nil }, "the computer goes away again")
+        await store.playTrack(other.tracks[0].id, single: true)
+        check(await wait(25) { store.state?.playing != true && store.state?.preparing != true && store.state?.status == PhonePCMError.computer.localizedDescription },
+              "a song that was never fetched cannot play now, and it says why (\(status()))")
+        let p5 = await page(other.id)
+        check(p5?.tracks.first?.cloud == true && p5?.tracks.last?.cloud != true, "its album page marks the song that is not on the phone")
+        await shot("24-wall-not-fetched", page: "album \(other.id)")
+
+        // ---- 6. 清掉边放边取留下的：排着队的那张不动 ----
+        PhoneMode.clearBorrowed()
+        check(lib.downloaded(lib: libId, remote: one.id) == nil && lib.downloaded(lib: libId, remote: two.id) != nil, "clearing what was fetched removes the album, except the one in the queue")
+        log("DESKTOP up")
+        check(await wait(45) { onWall(-one.id) && onWall(other.id) }, "with the computer back, the cleared album is on the wall as the computer's again")
+
+        // ---- 7. 回到电脑那边：边放边取的不算下载的；“下载到手机”把它下全，还是那一张 ----
+        await store.stopPlay()
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "back to the computer")
+        check(!lib.has(lib: libId, remote: two.id), "as the computer's remote, the album fetched while playing is not marked as downloaded")
+        guard let capi = store.api else { check(false, "the computer answers"); return }
+        await lib.download(remote: two.id, lib: libId, title: two.name, api: capi)
+        await sleep(0.3)
+        let full = lib.downloaded(lib: libId, remote: two.id)
+        check(full?.id == other.id && full?.auto != true && full?.tracks.count == other.tracks.count && full?.tracks.allSatisfy({ $0.known }) == true,
+              "downloading it completes the same album: all songs, now a download")
+        check(lib.has(lib: libId, remote: two.id) && lib.bytesBorrowed == 0, "it is marked as downloaded, and nothing is left as fetched while playing")
+        if let f = full {
+            let bad = await decode(f)
+            check(bad == nil, "every song of it decodes to the audio the desktop prepared (frame count and SHA)" + (bad.map { ": " + $0 } ?? ""))
+        }
+        lib.remove(album: other.id)
+    }
+
     /// 第六种跑法（-selfTestHandover 1，-shotDirect 指着一台还没开的假转盘；外面的脚本看到 BOARD up / BOARD down 这两行就开、关它）：
     /// 线插着、转盘还没连上时点播放：等 10 秒，先用手机自己的声音放；转盘连上了：这首不打断，下一首起走转盘；
     /// 转盘放着的时候断了：停下，说一句；两分钟内又接上：从那首的开头接着放；插着转盘也可以这一次用手机自己的声音
@@ -645,18 +776,29 @@ enum PhoneSelfTest {
         let own = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300)).image { g in UIColor.systemOrange.setFill(); g.fill(CGRect(x: 0, y: 0, width: 300, height: 300)) }
         let ownFile = URL(fileURLWithPath: path).appendingPathComponent("Two Discs/cover.jpg")
         check((try? own.jpegData(compressionQuality: 0.9)?.write(to: ownFile)) != nil, "a picture of its own put into the directory of \"Two Discs\"")
+        // 另一张也放一张自己的图片：假服务只凭名字认得它（两首歌，凭长度认不了），它自己的封面不该被换掉
+        let byName = URL(fileURLWithPath: path).appendingPathComponent("Inside WV/cover.jpg")
+        check((try? own.jpegData(compressionQuality: 0.8)?.write(to: byName)) != nil, "and one into the directory of \"Inside WV\"")
+        let began = Date()
+        let net = await PhoneLibrary.onWiFi()
+        check(Date().timeIntervalSince(began) < 3, "the app can tell what network it is on: \(net ? "Wi-Fi or a cable" : "mobile data, a hotspot, or none") (\(f1(Date().timeIntervalSince(began))) s)")
         await lib.addFolder(path: path)
         let fid = lib.folders.first { $0.plainPath == path }?.id ?? -1
         log("  scan: " + line(lib.scanReport(fid)))
         func mine() -> [PhoneAlbum] { lib.albums.filter { $0.folder == fid }.sorted { $0.id < $1.id } }
         func two() -> PhoneAlbum? { mine().first { $0.path == "Two Discs" } }
-        check(mine().count >= 2 && mine().allSatisfy { $0.path == "Two Discs" || !$0.hasCover }, "the other albums of the folder come without covers (\(mine().count) albums)")
+        func sheet() -> PhoneAlbum? { mine().first { $0.path == "Inside WV" } }
+        check(mine().count >= 3 && mine().allSatisfy { $0.path == "Two Discs" || $0.path == "Inside WV" || !$0.hasCover }, "the other albums of the folder come without covers (\(mine().count) albums)")
+        let sheetRev = sheet()?.coverRev ?? -1
+        check(sheet()?.hasCover == true && sheet()?.coverSource == "dir", "the second album with a picture in its directory uses it (\(sheet()?.coverSource ?? "-"))")
         check(two()?.hasCover == true && two()?.dirPicture == "cover.jpg", "the album with a picture in its directory has a cover from the start (\(two()?.coverSource ?? "-"))")
         check(await wait(40) { two()?.coverSource == "id" && (two()?.coverRev ?? 0) >= 2 },
               "the album the service knows by its track lengths gets the service's cover in place of its own picture (\(two()?.coverSource ?? "-"), cover changed \(two()?.coverRev ?? 0) times)")
         check(await wait(40) { mine().allSatisfy { $0.coverAsked != nil } }, "every album was asked about")
+        check(sheet()?.coverSource == "dir" && sheet()?.coverRev == sheetRev && sheet()?.coverAsked != nil,
+              "the album the service knows by its name only keeps its own picture (\(sheet()?.coverSource ?? "-"), cover changed \((sheet()?.coverRev ?? 0) - sheetRev) times)")
         let without = mine().filter { !$0.hasCover }
-        check(without.count == mine().count - 1, "the albums the service does not know stay without a cover (\(without.map { $0.path ?? "" }.joined(separator: ", ")))")
+        check(without.count == mine().count - 2, "the albums the service does not know stay without a cover (\(without.map { $0.path ?? "" }.joined(separator: ", ")))")
         if let a = mine().first(where: { $0.path == "Two Discs" }) {
             check(lib.coverData(a) != nil && UIImage(data: lib.coverData(a) ?? Data()) != nil, "the cover is a picture the app can show")
             // 给的是小图：点开这张专辑时再要一张大的，要到了就不再要
@@ -669,7 +811,7 @@ enum PhoneSelfTest {
         let asked = mine().map { $0.coverAsked }
         await lib.rescan(fid)
         await sleep(4)
-        check(mine().map { $0.coverAsked } == asked && two()?.hasCover == true && two()?.coverSource == "id",
+        check(mine().map { $0.coverAsked } == asked && two()?.hasCover == true && two()?.coverSource == "id" && sheet()?.coverSource == "dir",
               "scanning again keeps the service's cover (the directory's picture does not take it back) and asks nothing a second time")
         await shot("23-covers-folder", page: "folder \(fid)")
         #else

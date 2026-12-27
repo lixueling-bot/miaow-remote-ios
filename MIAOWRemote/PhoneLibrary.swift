@@ -32,10 +32,14 @@ struct PhoneTrack: Codable, Hashable {
     /// end 没有 = 一直到文件结尾（这个文件的最后一首）。start 没有 = 整个文件就是这一首
     var start: Int?
     var end: Int?
+    /// 边放边取的（电脑里的歌，还没取到手机上）：电脑说它大约多长，秒。取到以后以 frames 为准
+    var about: Double?
 
     var seconds: Double { Double(frames) / 44100 }
     /// 读过了：长度知道了，可以交给转盘
     var known: Bool { frames > 0 }
+    /// 给人看的长度：读过的是准的，没读过的是电脑说的大约数，都没有就是不知道
+    var length: Double? { known ? seconds : about }
 }
 
 struct PhoneAlbum: Codable, Identifiable, Hashable {
@@ -69,6 +73,10 @@ struct PhoneAlbum: Codable, Identifiable, Hashable {
     var coverSource: String?
     // 文件夹的：目录里可以当封面的那张图片叫什么。"" = 看过了，没有；没记 = 还没看过（老版本扫的）
     var dirPicture: String?
+    // 下载的：不是点“下载到手机”下的，是手机直连时点了电脑里的专辑、边放边取来的。歌可能只取到几首；
+    // 不算“下载的专辑”，占的地方多了会自动清掉最久没取过的
+    var auto: Bool?
+    var played: Int64?          // 边放边取的：上一次从电脑取它的歌是什么时候
 
     var seconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
 }
@@ -198,7 +206,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     }
 
     private static func keys(_ i: Index) -> Set<String> {
-        Set(i.albums.compactMap { a in a.kind == .downloaded ? a.lib.flatMap { l in a.remoteId.map { jobKey(lib: l, remote: $0) } } : nil })
+        // 边放边取的不算（连着电脑时，专辑墙和专辑页照旧可以点“下载到手机”把它下全）
+        Set(i.albums.compactMap { a in a.kind == .downloaded && a.auto != true ? a.lib.flatMap { l in a.remoteId.map { jobKey(lib: l, remote: $0) } } : nil })
     }
 
     // ---------- 读 ----------
@@ -210,7 +219,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     func scanReport(_ folder: Int64) -> FolderScan? { lock.lock(); defer { lock.unlock() }; return scans[folder] }
     func album(_ id: Int64) -> PhoneAlbum? { albums.first { $0.id == id } }
 
-    /// 电脑上的这张专辑，手机里有没有下载好的
+    /// 电脑上的这张专辑，手机里有没有（下载好的，或者边放边取、取了一部分的）
     func downloaded(lib: String?, remote: Int64) -> PhoneAlbum? {
         guard let lib = lib else { return nil }
         return albums.first { $0.kind == .downloaded && $0.lib == lib && $0.remoteId == remote }
@@ -378,6 +387,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         guard let a = album(id), a.tracks.indices.contains(k) else { throw PhonePCMError.unreadable }
         let t = a.tracks[k]
         if t.known, t.cloud != true { return t }
+        if a.kind == .downloaded { return try await pull(album: a, track: k) }
         guard let f = a.folder, let u = fileURL(a, t) else { throw PhonePCMError.unreadable }
         try await PhoneLibrary.fetched(u)
         let values = try? URL(fileURLWithPath: u.path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
@@ -494,7 +504,14 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         await ownCovers()
         #if canImport(MiaowDirect)
         // 一张专辑问一次、取一张图片，几百张专辑加起来有几十兆：只在 Wi-Fi 上做，不花手机流量（下次扫描、打开 App 再接着问）
-        guard mayAsk(), await PhoneLibrary.onWiFi() else { return }
+        guard mayAsk() else { return }
+        #if DEBUG
+        let testing = UserDefaults.standard.string(forKey: "coverServer") != nil            // 自检问的是电脑上的假服务，不管走的什么网
+        #else
+        let testing = false
+        #endif
+        let wifi = await PhoneLibrary.onWiFi()
+        guard wifi || testing else { return }
         var tried: Set<Int64> = []
         while PhoneLibrary.findsCovers, !askedAgain {
             let now = Int64(Date().timeIntervalSince1970)
@@ -546,12 +563,9 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         #endif
     }
 
-    /// 现在是不是连着 Wi-Fi（或者网线），不是手机流量、不是别人的热点。自检的时候问的是电脑上的假服务，不管这个
-    private static func onWiFi() async -> Bool {
-        #if DEBUG
-        if UserDefaults.standard.string(forKey: "coverServer") != nil { return true }
-        #endif
-        return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+    /// 现在是不是连着 Wi-Fi（或者网线），不是手机流量、不是别人的热点
+    static func onWiFi() async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             let m = NWPathMonitor()
             let once = Once()
             m.pathUpdateHandler = { p in
@@ -722,7 +736,9 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     }
 
     /// 下载的歌一共占了多少
-    var bytesDownloaded: Int64 { albums.filter { $0.kind == .downloaded }.reduce(0) { $0 + $1.bytes } }
+    var bytesDownloaded: Int64 { albums.filter { $0.kind == .downloaded && $0.auto != true }.reduce(0) { $0 + $1.bytes } }
+    /// 边放边取的歌一共占了多少
+    var bytesBorrowed: Int64 { albums.filter { $0.kind == .downloaded && $0.auto == true }.reduce(0) { $0 + $1.bytes } }
 
     // ---------- 改 ----------
 
@@ -765,6 +781,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var bytes: Int64?
         var sha: String?
         var error: String?
+        var durationS: Double?
     }
 
     private struct OfflineAlbum: Decodable {
@@ -833,10 +850,14 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             let a = PhoneAlbum(id: id, kind: .downloaded, title: m.title ?? "", artist: m.artist ?? "", year: m.year ?? "", genre: m.genre, label: m.label,
                                added: old?.added ?? Int64(Date().timeIntervalSince1970), tracks: tracks, hasCover: hasCover, coverRev: (old?.coverRev ?? 0) + 1,
                                bytes: bytes, lib: lib, remoteId: remote)
+            // 下的这一会儿，手机直连时又点过这张（边放边取记了另一笔）：只留下好的这一份
+            var extra: [Int64] = []
             change { i in
-                i.albums.removeAll { $0.id == id }
+                extra = i.albums.filter { $0.kind == .downloaded && $0.auto == true && $0.lib == lib && $0.remoteId == remote && $0.id != id }.map { $0.id }
+                i.albums.removeAll { $0.id == id || extra.contains($0.id) }
                 i.albums.append(a)
             }
+            for e in extra { try? FileManager.default.removeItem(at: root.appendingPathComponent("dl/\(e)")) }
             if let s = skipped { setJob(key, Job(title: title, done: tracks.count, total: m.tracks.count, error: L("有的歌没有下载到：\(s)"))) } else { setJob(key, nil) }
         } catch {
             setJob(key, Job(title: title, error: (error as? APIError)?.message ?? error.localizedDescription))
@@ -845,6 +866,104 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
 
     /// 出过错的那条提示，看过了
     func clearJob(_ key: String) { setJob(key, nil) }
+
+    // ---------- 边放边取：手机直连时放电脑里的专辑 ----------
+
+    /// 边放边取的歌最多占这么多，多了清掉最久没取过的专辑
+    static let borrowedCap: Int64 = 3 << 30
+
+    /// 手机直连时点了电脑里的一张专辑：在手机里给它记一笔（歌一首都还没取），放到哪首再从电脑取哪首。
+    /// 已经在手机里的（下载过的、以前边放边取过的）原样返回
+    func borrow(remote: Int64, lib: String, api: API) async throws -> PhoneAlbum {
+        if let a = downloaded(lib: lib, remote: remote) { return a }
+        let m: OfflineAlbum = try await api.get("/v1/offline/album", ["id": String(remote)], timeout: 8)
+        guard !m.tracks.isEmpty else { throw APIError(message: L("电脑上的这张专辑现在取不到")) }
+        let id = newId()
+        let now = Int64(Date().timeIntervalSince1970)
+        let tracks = m.tracks.enumerated().map { n, t in
+            PhoneTrack(id: id * 1000 + Int64(n), title: t.title ?? "", artist: t.artist, trackNo: t.trackNo ?? n + 1, discNo: t.discNo ?? 0, frames: 0,
+                       file: "\(t.id).flac", key: "", sha: nil, format: t.format, sampleRate: t.sampleRate, bits: t.bits, about: t.durationS)
+        }
+        // 封面先取好（就在同一个网里，一下就到）：这张专辑从记下的那一刻起就有封面，不会在墙上先掉到“没封面”的最后面去
+        let dir = root.appendingPathComponent("dl/\(id)", isDirectory: true)
+        var hasCover = false
+        if let d = try? await api.data(api.url("/v1/cover", ["album": String(remote), "size": "1200"])) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            hasCover = (try? d.write(to: dir.appendingPathComponent("cover.jpg"), options: .atomic)) != nil
+        }
+        let a = PhoneAlbum(id: id, kind: .downloaded, title: m.title ?? "", artist: m.artist ?? "", year: m.year ?? "", genre: m.genre, label: m.label,
+                           added: now, tracks: tracks, hasCover: hasCover, coverRev: hasCover ? 1 : 0, lib: lib, remoteId: remote, auto: true, played: now)
+        var mine = false
+        change { i in
+            // 等清单、等封面的这一会儿，另一处（连点了两下）可能已经记好了
+            guard !i.albums.contains(where: { $0.kind == .downloaded && $0.lib == lib && $0.remoteId == remote }) else { return }
+            i.albums.append(a)
+            mine = true
+        }
+        if mine { return a }
+        try? FileManager.default.removeItem(at: dir)
+        guard let there = downloaded(lib: lib, remote: remote) else { throw APIError(message: L("电脑上的这张专辑现在取不到")) }
+        return there
+    }
+
+    /// 边放边取的专辑里的一首：从电脑取下来（电脑现转，要等几秒到几十秒），核对大小，记下长度
+    private func pull(album a: PhoneAlbum, track k: Int) async throws -> PhoneTrack {
+        let t = a.tracks[k]
+        guard let lib = a.lib, let remote = a.remoteId, let rid = Int64((t.file as NSString).deletingPathExtension),
+              let api = await PhoneShelf.shared.reach(lib: lib) else { throw PhonePCMError.computer }
+        let dir = root.appendingPathComponent("dl/\(a.id)", isDirectory: true)
+        let dest = dir.appendingPathComponent(t.file)
+        var frames = 0, key = "", sha: String?
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            // 电脑正在转的时候最多让连接等 50 秒：60 秒没有一点动静就是它不在了
+            try await fetch(api.url("/v1/offline/track", ["id": String(rid)]), to: dest, session: api.session, patience: 120, idle: 60)
+            // 帧数、SHA 要电脑转完才有：取完再问一次清单
+            let m: OfflineAlbum = try await api.get("/v1/offline/album", ["id": String(remote)])
+            guard let r = m.tracks.first(where: { $0.id == rid }), let n = r.frames, n > 0 else { throw APIError(message: "the computer gave no length for this track") }
+            if let b = r.bytes, b != Self.size(dest) {
+                try? FileManager.default.removeItem(at: dest)
+                throw APIError(message: "the file fetched has the wrong size")
+            }
+            (frames, key, sha) = (n, r.key ?? "", r.sha)
+        } catch {
+            DirectLog.add("! \(t.title): not fetched from the computer: \((error as? APIError)?.message ?? error.localizedDescription)")
+            // 电脑没连上、半路断了：是“取不过来”；电脑答了话但给不出这首（源文件不在了、读不出来）：是这首歌的事
+            if let e = error as? APIError, !e.unreachable { throw PhonePCMError.source }
+            throw PhonePCMError.computer
+        }
+        var out = t
+        let size = Self.size(dest)
+        change { i in
+            guard let ai = i.albums.firstIndex(where: { $0.id == a.id }), i.albums[ai].tracks.indices.contains(k), i.albums[ai].tracks[k].file == t.file else { return }
+            if !i.albums[ai].tracks[k].known { i.albums[ai].bytes += size }
+            i.albums[ai].tracks[k].frames = frames
+            i.albums[ai].tracks[k].key = key
+            i.albums[ai].tracks[k].sha = sha
+            i.albums[ai].tracks[k].cloud = nil
+            i.albums[ai].played = Int64(Date().timeIntervalSince1970)
+            out = i.albums[ai].tracks[k]
+        }
+        guard out.known else { throw PhonePCMError.unreadable }
+        return out
+    }
+
+    /// 边放边取的歌占得太多了：清掉最久没取过的专辑。一首都没取到的那几笔也清掉（再点还会再记）。
+    /// keep：正在放、排着队的专辑，不动
+    func trimBorrowed(keep: Set<Int64>) {
+        let mine = albums.filter { $0.kind == .downloaded && $0.auto == true && !keep.contains($0.id) }
+        for a in mine where !a.tracks.contains(where: { $0.known }) { remove(album: a.id) }
+        var total = bytesBorrowed
+        for a in mine.filter({ $0.bytes > 0 }).sorted(by: { ($0.played ?? $0.added) < ($1.played ?? $1.added) }) where total > PhoneLibrary.borrowedCap {
+            remove(album: a.id)
+            total -= a.bytes
+        }
+    }
+
+    /// 把边放边取的歌都清掉（keep 里的不动）
+    func clearBorrowed(keep: Set<Int64> = []) {
+        for a in albums where a.kind == .downloaded && a.auto == true && !keep.contains(a.id) { remove(album: a.id) }
+    }
 
     // ---------- 存到电脑 ----------
 
@@ -924,12 +1043,12 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         Int64((try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
-    /// 取一首歌。电脑还没备好时回 503（它最多让连接等 50 秒）：过几秒再要，最多等 10 分钟
-    private func fetch(_ url: URL, to dest: URL, session: URLSession) async throws {
-        let deadline = Date().addingTimeInterval(600)
+    /// 取一首歌。电脑还没备好时回 503（它最多让连接等 50 秒）：过几秒再要，最多等 patience 秒（下载时 10 分钟）
+    private func fetch(_ url: URL, to dest: URL, session: URLSession, patience: TimeInterval = 600, idle: TimeInterval = 120) async throws {
+        let deadline = Date().addingTimeInterval(patience)
         while true {
             var req = URLRequest(url: url)
-            req.timeoutInterval = 120
+            req.timeoutInterval = idle
             req.cachePolicy = .reloadIgnoringLocalCacheData
             let (tmp, resp): (URL, URLResponse)
             do { (tmp, resp) = try await session.download(for: req) } catch {

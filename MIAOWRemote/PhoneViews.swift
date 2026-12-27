@@ -27,7 +27,7 @@ struct PhoneSongsView: View {
     @State private var findCovers = PhoneLibrary.findsCovers
 
     private var downloaded: [PhoneAlbum] {
-        PhoneLibrary.coverLast(lib.albums.filter { $0.kind == .downloaded }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
+        PhoneLibrary.coverLast(lib.albums.filter { $0.kind == .downloaded && $0.auto != true }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
     }
 
     var body: some View {
@@ -81,7 +81,7 @@ struct PhoneSongsView: View {
         } header: {
             Text("手机直连")
         } footer: {
-            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑。没接转盘时，手机是电脑的遥控器；想让手机自己出声（扬声器、耳机、蓝牙），点上面的“用手机自己的声音放”。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。")
+            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑；电脑上的 MIAOW 要是也开着，电脑里的专辑同样在专辑墙上，点了就边取边放。没接转盘时，手机是电脑的遥控器；想让手机自己出声（扬声器、耳机、蓝牙），点上面的“用手机自己的声音放”。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。")
         }
     }
 
@@ -102,11 +102,23 @@ struct PhoneSongsView: View {
             if downloaded.isEmpty, lib.jobs.isEmpty {
                 Text("还没有下载。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”。").font(.footnote).foregroundStyle(.secondary)
             }
+            // 手机直连时点过的电脑里的歌：不是一张一张“下载”的，只说占了多少，可以一下清掉
+            if lib.bytesBorrowed > 0 {
+                LabeledContent("边放边取留下的", value: sizeText(lib.bytesBorrowed))
+                    .swipeActions { Button("清掉", role: .destructive) { PhoneMode.clearBorrowed() } }
+            }
         } header: {
             Text("从电脑下载的")
         } footer: {
-            if !downloaded.isEmpty {
-                Text("共 \(downloaded.count) 张，占 \(sizeText(lib.bytesDownloaded))。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从手机移除，电脑上的不受影响。")
+            if !downloaded.isEmpty || lib.bytesBorrowed > 0 {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !downloaded.isEmpty {
+                        Text("共 \(downloaded.count) 张，占 \(sizeText(lib.bytesDownloaded))。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从手机移除，电脑上的不受影响。")
+                    }
+                    if lib.bytesBorrowed > 0 {
+                        Text("转盘接在手机上时放过的电脑里的歌会留在手机上，下次不用再取；超过 3 GB 时自动清掉最久没放的。往左划可以现在就清掉。")
+                    }
+                }
             }
         }
     }
