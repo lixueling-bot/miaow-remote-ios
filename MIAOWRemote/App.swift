@@ -38,6 +38,7 @@ enum ShotHooks {
         if PhoneLibrary.enabled { Task { await PhoneLibrary.shared.resume() } }
         #if DEBUG
         PhoneSelfTest.runIfAsked(store)      // -phoneSelfTest http://电脑:端口（PhoneSelfTest.swift），只在调试版里
+        if d.bool(forKey: "debugFolders") { Task { await PhoneLibrary.shared.debugFolders() } }     // 用线装在真机上查文件夹扫描
         #endif
     }
 }

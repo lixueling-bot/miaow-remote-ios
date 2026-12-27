@@ -93,6 +93,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     /// 上一次扫一个文件夹看到了什么。一张专辑都没扫出来时，界面照它说原因；也能整段拷贝出来发给我们
     struct FolderScan {
         var seconds = 0.0
+        var listing = 0.0               // 其中光是把文件夹列一遍用了多久
         var place = ""                  // 这个文件夹在哪一类地方（不带路径）
         var resolved = true             // 书签还认得这个文件夹
         var stale = false
@@ -107,6 +108,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var albums = 0
         var tracks = 0
         var unreadable = 0
+        var failed: [String: Int] = [:] // 读不出来的，各种扩展名各有几个
         var examples: [String] = []     // 读不出来的头几个：文件名和原因
 
         /// 扩展名按个数从多到少：“flac 300, jpg 40”
@@ -118,13 +120,13 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
 
         /// 发给我们的记录（给开发看的，写英文）：只有个数、格式和读不出来的文件名，没有文件夹在哪
         var text: String {
-            var lines = ["folder scan: \(place.isEmpty ? "?" : place), took \(String(format: "%.1f", seconds)) s"]
+            var lines = ["folder scan: \(place.isEmpty ? "?" : place), took \(String(format: "%.1f", seconds)) s (listing \(String(format: "%.1f", listing)) s)"]
             lines.append("access: folder \(resolved ? "found" : "NOT found"), granted \(granted ? "yes" : "no"), stale \(stale ? "yes" : "no")"
                          + (bookmark.map { ", bookmark for next launch: \($0)" } ?? ""))
             lines.append("seen: \(files) files, \(dirs) folders")
             lines.append("types: \(typeList.isEmpty ? "-" : typeList)")
             lines.append("songs on the phone: \(audio), still in the cloud: \(cloud)")
-            lines.append("read: \(albums) albums, \(tracks) tracks, \(unreadable) unreadable")
+            lines.append("read: \(albums) albums, \(tracks) tracks, \(unreadable) unreadable" + (failed.isEmpty ? "" : " (\(FolderScan.list(failed)))"))
             lines += examples.map { "  " + $0 }
             if let e = error { lines.append("error: \(e)") }
             return lines.joined(separator: "\n")
@@ -603,6 +605,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         defer { show(f.id, nil) }
         let inCloud = report.place == "iCloud Drive"
         let seen = await Task.detached(priority: .utility) { PhoneLibrary.look(under: base, cloud: inCloud) }.value
+        report.listing = Date().timeIntervalSince(started)
         report.error = seen.error
         report.files = seen.files; report.dirs = seen.dirs; report.cloud = seen.cloud; report.types = seen.types
         report.audio = seen.byDir.values.reduce(0) { $0 + $1.count }
@@ -678,6 +681,33 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         print("FOLDERSCAN \(f.id) \(f.name)\n\(r.text)")       // 调试版用线装在手机上时，在 Mac 上直接看得到
         #endif
     }
+
+    #if DEBUG
+    /// 调试版用线装在手机上时（-debugFolders 1）：打开就把每个文件夹重扫一遍，再每种格式各解一首歌，结果打印出来，Mac 上看得到
+    func debugFolders() async {
+        await rescan()
+        for f in folders {
+            let list = albums.filter { $0.folder == f.id }
+            if list.isEmpty { print("FOLDERDECODE \(f.id) \(f.name): no albums") }
+            var tried: Set<String> = []
+            for a in list {
+                for t in a.tracks {
+                    let kind = t.format ?? "?"
+                    guard tried.insert(kind).inserted else { continue }
+                    let started = Date()
+                    do {
+                        let d = try pcm(key: PhoneLibrary.pcmKey(t), from: 0, count: 16)
+                        let took = String(format: "%.1f", Date().timeIntervalSince(started))
+                        print("FOLDERDECODE \(f.id) \(f.name): \(kind) \(t.sampleRate ?? 0) Hz \(t.bits ?? 0) bit, \(t.frames) frames: ok (\(d.count) bytes back, \(took) s)")
+                    } catch {
+                        print("FOLDERDECODE \(f.id) \(f.name): \(kind): FAILED \(AudioTags.text(error))")
+                    }
+                }
+            }
+        }
+        print("FOLDERDEBUG done")
+    }
+    #endif
 
     /// 只重新扫一个文件夹
     func rescan(_ id: Int64) async {
@@ -781,12 +811,14 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             let wantPicture = !items.contains(where: { $0.picture != nil })
             guard let m = await AudioTags.read(u, picture: wantPicture) else {
                 report.unreadable += 1
+                report.failed[u.pathExtension.lowercased(), default: 0] += 1
                 if report.examples.count < 5 { report.examples.append("\(u.lastPathComponent): \(AudioTags.why(u))") }
                 continue
             }
             let frames = m.sampleRate == 44100 ? Int(m.samples) : Int((Double(m.samples) * 44100 / Double(m.sampleRate)).rounded())
             guard frames > 0 else {
                 report.unreadable += 1
+                report.failed[u.pathExtension.lowercased(), default: 0] += 1
                 if report.examples.count < 5 { report.examples.append("\(u.lastPathComponent): no audio in it") }
                 continue
             }
@@ -960,13 +992,22 @@ struct AudioTags {
         return t
     }
 
-    /// 读不出来时，系统是怎么说的（只在出错时问，给扫描记录用）
+    /// 读不出来时的现场（只在出错时问，给扫描记录用）：文件多大、什么标志、开头几个字节是什么、系统怎么说
     static func why(_ url: URL) -> String {
-        if !FileManager.default.isReadableFile(atPath: url.path) { return "the file cannot be opened" }
+        var st = stat()
+        var out = lstat(url.path, &st) == 0 ? "size \(st.st_size), flags 0x\(String(st.st_flags, radix: 16))" : "lstat error \(errno)"
+        if let h = try? FileHandle(forReadingFrom: url) {
+            let d = try? h.read(upToCount: 12)
+            try? h.close()
+            out += ", head " + (d.map { $0.isEmpty ? "empty" : $0.map { String(format: "%02x", $0) }.joined() } ?? "unreadable")
+        } else {
+            out += ", cannot open"
+        }
         do {
             let f = try AVAudioFile(forReading: url)
-            return f.length > 0 ? "no length or sample rate" : "length 0"
-        } catch { return text(error) }
+            out += f.length > 0 ? ", opens: no usable length or sample rate" : ", opens: length 0"
+        } catch { out += ", " + text(error) }
+        return out
     }
 
     private static func system(_ url: URL, picture: Bool) async -> AudioTags? {
