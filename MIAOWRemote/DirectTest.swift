@@ -23,6 +23,7 @@ struct DirectTestEntry: View {
 }
 
 #if canImport(MiaowDirect)
+import Combine
 import MiaowDirect
 import UIKit
 
