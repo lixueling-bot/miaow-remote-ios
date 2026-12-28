@@ -1886,12 +1886,14 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         a.twin = old?.twin
         a.pcCover = old?.pcCover
         a.own = old?.own
-        // 歌换过了（多了、少了，哪个文件的大小、日期变了）：作曲这些等扫完再读一遍（readCredits），是哪张唱片也重新认。
+        // 歌换过了（多了、少了，哪个文件的大小、日期变了）：是哪张唱片要重新认，作曲这些等扫完再读一遍（readCredits）。
         // 只是又打开读了一遍不算换过（文件自己带着 CUE 的，每次扫描都要读一遍）
-        func files(_ l: [PhoneTrack]) -> Set<String> { Set(l.map { $0.file + "|" + $0.key }) }
-        if let o = old, files(o.tracks) == files(tracks) {
-            a.credits = o.credits
+        func fileKeys(_ l: [PhoneTrack]) -> Set<String> { Set(l.map { $0.file + "|" + $0.key }) }
+        // 歌里的作曲这些另外还要看：上次还在云上（没读过）的歌，现在到手机上了，大小、日期可能一点没变，但里面的标签是头一回能读
+        func onPhone(_ l: [PhoneTrack]) -> Set<String> { Set(l.filter { $0.cloud != true && $0.known }.map { $0.file }) }
+        if let o = old, fileKeys(o.tracks) == fileKeys(tracks) {
             a.release = o.release; a.looked = o.looked; a.lookAsked = o.lookAsked
+            if onPhone(tracks).isSubset(of: onPhone(o.tracks)) { a.credits = o.credits }
         }
         return a
     }
