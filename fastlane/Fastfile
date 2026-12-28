@@ -33,7 +33,8 @@ platform :ios do
       platform: 'ios',
       metadata_path: './fastlane/metadata',
       screenshots_path: './fastlane/screenshots',
-      overwrite_screenshots: true,
+      # KEEP_SHOTS=1：已经在草稿里的截图留着（内容一样的不重传），只补缺的
+      overwrite_screenshots: ENV['KEEP_SHOTS'] != '1',
       skip_binary_upload: true,
       submit_for_review: false,
       automatic_release: false,

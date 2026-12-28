@@ -3,6 +3,7 @@
 #   2. shots：模拟器截图。duo = iPhone Duo 合上 / 展开；check = 连假播放器（mock/mock_server.py），多种机型看排版；
 #      iphone / ipad = App Store 要传的截图（演示模式，三种语言）
 #   3. testflight：仓库 Secrets 里放了开发者账号的 API 密钥时，签名并传到 TestFlight（main 分支才传；没放密钥就跳过）
+#      “手机直连”模块（私有仓库）只在这一步编进去：Secrets 里有 DIRECT_DEPLOY_KEY 才取，版本钉在 direct.ref
 # 截图和 .ipa 在这次运行页面最下面的 Artifacts 里。怎么放密钥见 开发者账号和TestFlight.md。
 # 用 xcode-27 这台：只有 iOS 27.1 SDK 编的包在 iPhone Duo 上才铺满全屏、按钮进侧边栏。
 name: iOS
@@ -16,6 +17,10 @@ on:
         description: 签名并传到 TestFlight（不管哪个分支）
         type: boolean
         default: false
+      commit:
+        description: （和 testflight 一起选）不传分支的头，传这个提交（填完整的提交号；用在头上还有没测完的改动时）
+        type: string
+        default: ''
       archive:
         description: xcode-27 机器排不上时用：填草稿发布的标签名，里面是在 Mac 上编好的 MIAOW.xcarchive.zip，云端只签名和上传
         type: string
@@ -64,6 +69,10 @@ on:
         description: （和 store 一起选）不重新截图，用这次运行（填 run id）截好的；不选 store 时只更新 preview/
         type: string
         default: ''
+      keep_shots:
+        description: （和 store 一起选）已经传上去的截图不删不重传，只补缺的（上一次传到一半断了时用）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -256,6 +265,10 @@ jobs:
     env:
       FASTLANE_SKIP_UPDATE_CHECK: '1'
       FASTLANE_OPT_OUT_USAGE: '1'
+      # 苹果的接口同时收十张截图时偶尔丢一张（答 500），之后要干等二十分钟：改成两张两张传，丢了最多等三分钟
+      DELIVER_NUMBER_OF_THREADS: '2'
+      SPACESHIP_SCREENSHOT_UPLOAD_TIMEOUT: '3'
+      KEEP_SHOTS: ${{ inputs.keep_shots && '1' || '' }}
       LC_ALL: en_US.UTF-8
       LANG: en_US.UTF-8
     steps:
@@ -309,12 +322,21 @@ jobs:
 
       - uses: actions/checkout@v4
         if: steps.keys.outputs.ok == 'true'
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+
+      # “手机直连”模块的源码在私有仓库，只有这一步取得到；没放钥匙就不带这个功能
+      - name: 取直连模块
+        if: steps.keys.outputs.ok == 'true'
+        run: bash tools/fetch_direct.sh
+        env:
+          DIRECT_KEY: ${{ secrets.DIRECT_DEPLOY_KEY }}
 
       - name: 生成 Xcode 工程、写密钥文件
         if: steps.keys.outputs.ok == 'true'
         run: |
           brew install xcodegen
-          xcodegen generate
+          if [ -d .direct ]; then xcodegen generate --spec project-direct.yml; else xcodegen generate; fi
           mkdir -p "$RUNNER_TEMP/asc"
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
           sed -i '' "s/TEAM_ID/$APPLE_TEAM_ID/" tools/ExportOptions.plist
@@ -329,7 +351,17 @@ jobs:
             -destination 'generic/platform=iOS' -archivePath build/MIAOW.xcarchive \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
-            CODE_SIGNING_ALLOWED=NO archive 2>&1 | tee build/archive.log | grep -E "error:|ARCHIVE" || true
+            CODE_SIGNING_ALLOWED=NO archive > "$RUNNER_TEMP/archive.log" 2>&1 || true
+          if [ -d .direct ]; then
+            # 带着直连模块时，完整日志里有模块的文件名和编译输出：不传出去，只印 App 自己文件里的错；
+            # 模块里的错只说有几处（细节看私有仓库自己的编译）
+            grep -E "/MIAOWRemote/[^:]+:[0-9]+:[0-9]+: error:|^xcodebuild: error:|^error: |ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/archive.log" | sort -u | head -40 || true
+            hidden=$(grep -cE "/\.direct/[^:]+:[0-9]+:[0-9]+: error:" "$RUNNER_TEMP/archive.log" || true)
+            if [ "$hidden" != 0 ]; then echo "::error::直连模块里有 $hidden 处编译错误"; fi
+          else
+            grep -E "error:|ARCHIVE" "$RUNNER_TEMP/archive.log" | sort -u | head -40 || true
+            cp "$RUNNER_TEMP/archive.log" build/archive.log
+          fi
           test -d build/MIAOW.xcarchive
           # SDK 低于 27.1 的包在 iPhone Duo 上进兼容模式，不许传
           sdk=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' build/MIAOW.xcarchive/Products/Applications/MIAOW.app/Info.plist)

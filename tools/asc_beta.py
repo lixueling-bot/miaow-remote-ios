@@ -74,12 +74,34 @@ def main(arg):
 
     app = call("GET", "apps", **{"filter[bundleId]": BUNDLE})["data"][0]["id"]
     if team:
-        mine = [u for u in call("GET", "users", limit=200)["data"] if (u["attributes"].get("username") or "").lower() == mail.lower()]
-        waiting = [i for i in call("GET", "userInvitations", limit=200)["data"] if (i["attributes"].get("email") or "").lower() == mail.lower()]
-        if mine:
-            inside = [g for g in call("GET", "betaGroups", **{"filter[app]": app})["data"] if g["attributes"]["isInternalGroup"]][0]["id"]
-            call("POST", "betaTesters", {"data": {"type": "betaTesters", "attributes": {"email": mail},
-                 "relationships": {"betaGroups": {"data": [{"type": "betaGroups", "id": inside}]}}}}, "加进内部测试组")
+        def name(u):
+            return (u["attributes"].get("username") or "").lower()
+
+        def add(u, what):
+            print("::add-mask::" + u["attributes"]["username"])
+            call("POST", "betaTesters", {"data": {"type": "betaTesters", "attributes": {"email": u["attributes"]["username"]},
+                 "relationships": {"betaGroups": {"data": [{"type": "betaGroups", "id": inside}]}}}}, what, fine=(409,))
+
+        users = call("GET", "users", limit=200)["data"]
+        asked = call("GET", "userInvitations", limit=200)["data"]
+        inside = [g for g in call("GET", "betaGroups", **{"filter[app]": app})["data"] if g["attributes"]["isInternalGroup"]][0]["id"]
+        tested = {(p["attributes"].get("email") or "").lower() for p in call("GET", f"betaGroups/{inside}/betaTesters", limit=200)["data"]}
+        print("测试员: 后台", len(users), "人，内部测试组", len(tested), "人，还没接受的邀请", len(asked), "份")
+        mine = [u for u in users if name(u) == mail.lower()]
+        # 接受邀请时可以登录别的 Apple ID，那样后台里的账号名就不是当初邀请的邮箱，按邮箱找不到。
+        # 只看得到这个 App 的“营销”、又不在内部测试组里的人，只会是这样来的：一并加进去
+        late = [u for u in users if name(u) and name(u) not in tested and name(u) != mail.lower()
+                and u["attributes"].get("roles") == ["MARKETING"] and not u["attributes"].get("allAppsVisible")]
+        waiting = [i for i in asked if (i["attributes"].get("email") or "").lower() == mail.lower()]
+        for u in mine:
+            if name(u) in tested:
+                print("测试员: 已经在内部测试组里了")
+            else:
+                add(u, "加进内部测试组")
+        for u in late:
+            add(u, "加进内部测试组（对方用另一个 Apple ID 接受的）")
+        if mine or late:
+            pass
         elif waiting:
             print("测试员: 后台邀请早就发了，对方还没接受，到期", waiting[0]["attributes"].get("expirationDate"))
         else:

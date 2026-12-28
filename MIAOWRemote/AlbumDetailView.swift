@@ -6,7 +6,14 @@ struct AlbumDetailView: View {
     @EnvironmentObject var store: Store
     @Environment(\.windowHeight) private var windowHeight
     @Environment(\.navPath) private var path
+    @Environment(\.dismiss) private var dismiss
+    /// 开这一页时的专辑号。电脑那边和手机直连各有各的专辑号：这页开着的时候换了边（插上、拔掉转盘），
+    /// 同一张专辑那边也有的，换成那边的号（moved）；那边没有这张，这页就退回去
     let albumId: Int64
+    @State private var moved: Int64?
+    @State private var side: String?        // 现在这个号是哪边的："phone"，或者电脑曲库的编号
+    @State private var gone = false         // 换了边，那边没有这张
+    private var nowId: Int64 { moved ?? albumId }
     @State private var album: AlbumDetail?
     @State private var error: String?
     @State private var showEdit = false
@@ -17,10 +24,14 @@ struct AlbumDetailView: View {
     /// 下面两样露过一次面就把位置留住：点了“播放”它们一消失，曲目表会往上跳，字调大时跳得更多
     @State private var hadQueueButton = false
     @State private var lastWait: String?
+    /// 手机里的歌：这张下载了没有、正在下载到第几首
+    @ObservedObject private var phone = PhoneLibrary.shared
 
     var body: some View {
         Group {
-            if let a = album {
+            if gone {
+                NoteView(icon: "square.stack", text: L("这张专辑不在现在连着的这一边，请返回"))
+            } else if let a = album {
                 content(a)
             } else if let e = error {
                 NoteView(icon: "exclamationmark.triangle", text: e) { Task { await load() } }
@@ -29,9 +40,10 @@ struct AlbumDetailView: View {
             }
         }
         // 标题一开始就要有字：空着的话系统先不留标题栏的位置，取到名字后标题栏才冒出来，整页往下掉一截
-        .navigationTitle(album?.name ?? store.album(albumId)?.name ?? " ")
+        .navigationTitle(album?.name ?? store.album(nowId)?.name ?? " ")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album { menu(a) } } }
+        // 手机直连时菜单里只有“从手机移除”；文件夹里的专辑连这一项也没有，就不放菜单
+        .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album, !(store.isPhone && phoneItem(a) == .none) { menu(a) } } }
         .sheet(isPresented: $showEdit) {
             if let a = album { EditAlbumView(album: a) { album = $0 }.environmentObject(store) }
         }
@@ -44,8 +56,17 @@ struct AlbumDetailView: View {
             guard let item = item else { return }
             Task { await upload(item) }
         }
+        // 换了边：这页上的号是那一边的，先收起来（留着的话点“播放”会放到另一边同号的专辑），马上按新的一边再取
+        .onChange(of: store.server) { _ in
+            album = nil
+            Task { await load() }
+        }
+        // 回到电脑那边时，它是哪个曲库要问一下才知道：问到了马上再取，不等下一个 3 秒
+        .onChange(of: store.info == nil) { none in
+            if !none, album == nil { Task { await load() } }
+        }
         .task {
-            await store.openedAlbum(albumId)
+            await store.openedAlbum(nowId)
             // 正在放哪首、点了要等多久会变：在这页时每 3 秒刷新一次
             while !Task.isCancelled {
                 await load()
@@ -100,7 +121,8 @@ struct AlbumDetailView: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(L("\(a.tracks.count) 首 · \(timeText(a.durationS))") + (a.quality.map { " · " + $0 } ?? ""))
+                    // 有的歌还在云上、没读过长度：总时长先不写
+                    Text((a.durationS == nil ? L("\(a.tracks.count) 首") : L("\(a.tracks.count) 首 · \(timeText(a.durationS))")) + (a.quality.map { " · " + $0 } ?? ""))
                     if let n = a.notes, !n.isEmpty { Text(n) }
                 }
             }
@@ -125,7 +147,7 @@ struct AlbumDetailView: View {
             Text(a.name).font(style == .row ? .title.weight(.semibold) : style == .stack ? .title3.weight(.semibold) : .headline)
                 .lineLimit(style == .compact ? 3 : nil).multilineTextAlignment(textAlign)
             if let ar = a.artist, !ar.isEmpty {
-                Button { path.wrappedValue.append(ArtistRoute(name: ar)) } label: { Text(ar).font(style == .compact ? .subheadline : .body).foregroundStyle(Theme.accentText).multilineTextAlignment(textAlign) }.buttonStyle(.borderless)
+                Button { path.wrappedValue.append(GroupRoute(kind: .artist, key: store.tags?[nowId]?.artist ?? ar, name: ar)) } label: { Text(ar).font(style == .compact ? .subheadline : .body).foregroundStyle(Theme.accentText).multilineTextAlignment(textAlign) }.buttonStyle(.borderless)
             }
             Text([a.year, a.label, a.genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
@@ -140,6 +162,7 @@ struct AlbumDetailView: View {
                 .buttonStyle(.borderless)     // 不写的话，列表里整行（连封面）都会变成这个按钮
                 .padding(.top, 2)
             }
+            phoneLine(a).padding(.top, 2)
         }
         let now = waitText(a)
         let wait = Text(now ?? lastWait ?? " ").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)
@@ -209,23 +232,121 @@ struct AlbumDetailView: View {
     }
 
     private func menu(_ a: AlbumDetail) -> some View {
-        AlbumMenu(ownCover: a.coverSource == "user") { item in
+        AlbumMenu(ownCover: a.coverSource == "user", local: store.isPhone, phone: phoneItem(a)) { item in
             switch item {
             case .edit: showEdit = true
             case .cover: showPhotos = true
             case .resetCover: Task { await post("/v1/album/cover_reset", L("恢复了原来的封面")) }
             case .candidates: showIdentify = true
             case .identify: Task { await runIdentify() }
+            case .download: download(a)
+            case .removeDownload: removeDownload(a)
             }
         }
         .equatable()
     }
 
+    // ---------- 手机里的歌 ----------
+
+    /// 这台电脑上这张专辑的下载任务（正在下，或者出过错）
+    private func job(_ a: AlbumDetail) -> PhoneLibrary.Job? {
+        guard !store.isPhone, let l = store.info?.lib else { return nil }
+        return phone.jobs[PhoneLibrary.jobKey(lib: l, remote: a.id)]
+    }
+
+    /// 菜单里关于手机的那一项：下载到手机 / 正在下载 / 从手机移除，或者没有
+    private func phoneItem(_ a: AlbumDetail) -> AlbumMenu.Phone {
+        guard PhoneLibrary.enabled, !store.isDemo else { return .none }
+        if store.isPhone { return phone.album(a.id)?.kind == .downloaded ? .remove : .none }
+        guard store.info?.offline == 1, let l = store.info?.lib else { return .none }     // 电脑上的播放器太旧，不会备歌
+        if let j = job(a), j.error == nil { return .downloading }
+        return phone.has(lib: l, remote: a.id) ? .remove : .download
+    }
+
+    /// 资料下面的一小行：正在下载到第几首、哪里没下成、已经在手机里
+    @ViewBuilder private func phoneLine(_ a: AlbumDetail) -> some View {
+        if let j = job(a) {
+            if let e = j.error {
+                HStack(spacing: 4) { Image(systemName: "exclamationmark.triangle"); Text(e) }.font(.caption).foregroundStyle(Theme.warn)
+            } else {
+                HStack(spacing: 4) {
+                    ProgressView().controlSize(.mini)
+                    Text(j.total > 0 ? L("正在下载到手机：\(j.done) / \(j.total)") : L("正在下载到手机…"))
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        } else if phoneItem(a) == .remove, !store.isPhone {
+            HStack(spacing: 4) { Image(systemName: "arrow.down.circle.fill"); Text("在手机里") }.font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func download(_ a: AlbumDetail) {
+        guard let api = store.api, let l = store.info?.lib else { return }
+        store.say(L("开始下载到手机。下完之前请让 MIAOW 留在前台"))
+        Task {
+            await phone.download(remote: a.id, lib: l, title: a.name, api: api)
+            if phone.has(lib: l, remote: a.id) { store.say(L("“\(a.name)”已经在手机里了")) }
+        }
+    }
+
+    /// 只删手机上下载的这一份，电脑上的不动
+    private func removeDownload(_ a: AlbumDetail) {
+        if store.isPhone {
+            phone.remove(album: a.id)
+            if !path.wrappedValue.isEmpty { path.wrappedValue.removeLast() }
+        } else if let p = phone.downloaded(lib: store.info?.lib, remote: a.id) {
+            phone.remove(album: p.id)
+        }
+        store.say(L("已从手机移除"))
+    }
+
+
+    /// 这张专辑在另一边的号；那边没有就是 nil
+    private func across(from was: String, to now: String) -> Int64? {
+        let n = nowId
+        if now == "phone" {
+            // 电脑 → 手机直连：电脑的专辑在手机的专辑墙上是负号（PhonePlayer.answer）；手机里有这张的话，它回的就是手机里的那张。
+            // 电脑上的播放器太旧、报不出曲库编号的，手机那边看不到它的专辑
+            return was != "pc" && n > 0 ? -n : nil
+        }
+        guard was == "phone" else { return nil }        // 换了一台电脑
+        if n < 0 { return -n }                          // 墙上那张电脑的专辑：回到电脑那边就是它本来的号
+        // 手机里从这台电脑下载的（边放边取的也是）：电脑上的那一张。手机上文件夹里的，电脑上没有
+        if let a = phone.album(n), a.kind == .downloaded, let r = a.remoteId, a.lib != nil, a.lib == store.info?.lib { return r }
+        return nil
+    }
 
     private func load() async {
         guard let api = store.api else { return }
+        // 刚换到电脑那边时，它是哪个曲库还没问回来：等问到了再说
+        guard store.isPhone || store.info != nil else { return }
+        let now = store.isPhone ? "phone" : (store.info?.lib ?? "pc")
+        if let was = side, was != now {
+            guard let n = across(from: was, to: now) else {
+                // 那边没有这张：退回上一页。（这页上面还盖着别的页时退不掉，就留一句话；换回原来那边，这页又能用）
+                if !gone {
+                    DirectLog.add("album page \(nowId): not on this side (\(now == "phone" ? "phone" : "computer")), closed")
+                    album = nil
+                    gone = true
+                    dismiss()
+                }
+                return
+            }
+            DirectLog.add("album page \(nowId): on this side (\(now == "phone" ? "phone" : "computer")) it is \(n)")
+            moved = n
+            side = now
+            gone = false
+            album = nil
+            error = nil
+            await store.openedAlbum(n)
+        } else {
+            if side == nil { side = now }
+            if gone { gone = false }
+        }
+        let asked = store.server
         do {
-            let a: AlbumDetail = try await api.get("/v1/album", ["id": String(albumId)])
+            let a: AlbumDetail = try await api.get("/v1/album", ["id": String(nowId)])
+            guard asked == store.server else { return }      // 问的时候还在那一边，答回来已经换了边：不算数
             if a != album { album = a }     // 每 3 秒来一次，没变就别重画
             if let w = waitText(a), w != lastWait { lastWait = w }
             if error != nil { error = nil }
@@ -236,7 +357,7 @@ struct AlbumDetailView: View {
     private func post(_ path: String, _ done: String) async {
         guard let api = store.api else { return }
         do {
-            let r: AlbumResult = try await api.post(path, ["id": albumId])
+            let r: AlbumResult = try await api.post(path, ["id": nowId])
             if let a = r.album { album = a }
             store.say(done)
         } catch { store.say(error.localizedDescription) }
@@ -245,7 +366,7 @@ struct AlbumDetailView: View {
     private func runIdentify() async {
         guard let api = store.api else { return }
         do {
-            let _: OkResult = try await api.post("/v1/identify/run", ["id": albumId])
+            let _: OkResult = try await api.post("/v1/identify/run", ["id": nowId])
             store.say(L("正在重新识别，好了专辑墙会自己更新"))
         } catch { store.say(error.localizedDescription) }
     }
@@ -260,7 +381,7 @@ struct AlbumDetailView: View {
                 store.say(L("读不出这张图")); return
             }
             guard let jpg = img.scaledJPEG(maxSide: 2400) else { store.say(L("这张图转不成 JPEG")); return }
-            let r = try await api.uploadCover(album: albumId, jpeg: jpg)
+            let r = try await api.uploadCover(album: nowId, jpeg: jpg)
             if let a = r.album { album = a }
             store.say(L("封面换好了"))
         } catch { store.say(error.localizedDescription) }
@@ -285,7 +406,7 @@ struct TrackLine: View {
                 Text(track.name).lineLimit(2).foregroundStyle(playing ? Theme.accentText : .primary)
             }
             Spacer(minLength: 4)
-            Text(timeText(track.durationS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            TrackTime(track: track)
         }
         .padding(.vertical, 2)
     }
@@ -294,6 +415,22 @@ struct TrackLine: View {
         let n = track.trackNo ?? (index + 1)
         if multiDisc, let d = track.discNo, d > 0 { return "\(d)-\(n)" }
         return "\(n)"
+    }
+}
+
+/// 一行歌最右边：时长。内容还在云上的（手机里的文件夹）前面带一朵小云；长度还不知道的只有云
+struct TrackTime: View {
+    let track: Track
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if track.cloud == true {
+                Image(systemName: "icloud").font(.caption2).foregroundStyle(.tertiary).accessibilityLabel(Text(L("还在云上")))
+            }
+            if track.cloud != true || track.durationS != nil {
+                Text(timeText(track.durationS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -380,25 +517,38 @@ struct EditAlbumView: View {
 /// 右上角的菜单。播放状态每秒刷新，专辑页跟着重画；菜单正开着时要是也被重建，点菜单项就会落空。
 /// 所以单独成一个视图，只有菜单里的内容真变了才重画
 private struct AlbumMenu: View, Equatable {
-    enum Item { case edit, cover, resetCover, candidates, identify }
+    enum Item { case edit, cover, resetCover, candidates, identify, download, removeDownload }
+    enum Phone { case none, download, downloading, remove }
     let ownCover: Bool
+    /// 手机直连：资料、封面、识别都是电脑上的事，这里只留手机的那一项
+    let local: Bool
+    let phone: Phone
     let pick: (Item) -> Void
 
     /// iOS 26 起按钮自带圆底，再套一个圈就重了
     private var moreIcon: String { if #available(iOS 26.0, *) { return "ellipsis" } else { return "ellipsis.circle" } }
 
-    static func == (a: Self, b: Self) -> Bool { a.ownCover == b.ownCover }
+    static func == (a: Self, b: Self) -> Bool { a.ownCover == b.ownCover && a.local == b.local && a.phone == b.phone }
 
     var body: some View {
         Menu {
-            Button { pick(.edit) } label: { Label("编辑资料", systemImage: "pencil") }
-            Button { pick(.cover) } label: { Label("换封面（从相册选）", systemImage: "photo") }
-            if ownCover {
-                Button { pick(.resetCover) } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+            if !local {
+                Button { pick(.edit) } label: { Label("编辑资料", systemImage: "pencil") }
+                Button { pick(.cover) } label: { Label("换封面（从相册选）", systemImage: "photo") }
+                if ownCover {
+                    Button { pick(.resetCover) } label: { Label("恢复原来的封面", systemImage: "arrow.uturn.backward") }
+                }
+                Divider()
+                Button { pick(.candidates) } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
+                Button { pick(.identify) } label: { Label("重新识别", systemImage: "arrow.clockwise") }
+                if phone != .none { Divider() }
             }
-            Divider()
-            Button { pick(.candidates) } label: { Label("识别：对照候选", systemImage: "list.bullet.rectangle") }
-            Button { pick(.identify) } label: { Label("重新识别", systemImage: "arrow.clockwise") }
+            switch phone {
+            case .none: EmptyView()
+            case .download: Button { pick(.download) } label: { Label("下载到手机", systemImage: "arrow.down.circle") }
+            case .downloading: Button {} label: { Label("正在下载到手机…", systemImage: "arrow.down.circle") }.disabled(true)
+            case .remove: Button(role: .destructive) { pick(.removeDownload) } label: { Label("从手机移除", systemImage: "iphone.slash") }
+            }
         } label: { Label("更多", systemImage: moreIcon) }
     }
 }

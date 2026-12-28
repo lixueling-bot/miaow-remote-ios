@@ -17,8 +17,9 @@ struct MIAOWRemoteApp: App {
                 .task { ShotHooks.run(store) }
         }
         .onChange(of: phase) { p in
-            // 在后台不问，回到前台马上问一次
-            if p == .active { store.start(); Task { await store.refreshState() } } else { store.stop() }
+            // 当遥控器用：在后台不问，回到前台马上问一次。手机自己放歌（手机直连）：到了后台也接着问，
+            // 歌换了锁屏上要跟着换，线拔了也要知道（没在放歌的话系统自己会把 App 停下，问不问都一样）
+            if p == .active { store.start(); Task { await store.refreshState() } } else if !store.isPhone { store.stop() }
         }
     }
 }
@@ -34,6 +35,12 @@ enum ShotHooks {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { _ in }
         }
         if let q = d.string(forKey: "shotQR"), let u = URL(string: q) { store.open(url: u) }
+        // 上次没扫完的手机文件夹（扫到一半 App 被系统关了），接着扫
+        if PhoneLibrary.enabled { Task { await PhoneLibrary.shared.resume(); PhoneLibrary.shared.findCovers(); PhoneLibrary.shared.readCredits() } }
+        #if DEBUG
+        PhoneSelfTest.runIfAsked(store)      // -phoneSelfTest http://电脑:端口（PhoneSelfTest.swift），只在调试版里
+        if d.bool(forKey: "debugFolders") { Task { await PhoneLibrary.shared.debugFolders() } }     // 用线装在真机上查文件夹扫描
+        #endif
     }
 }
 
@@ -57,13 +64,13 @@ enum Theme {
 enum AppSection: Int, CaseIterable, Identifiable {
     case albums, artists, search, more
     var id: Int { rawValue }
-    var title: String { [L("专辑"), L("艺人"), L("搜索"), L("更多")][rawValue] }
-    var icon: String { ["square.grid.2x2", "music.mic", "magnifyingglass", "ellipsis.circle"][rawValue] }
+    var title: String { [L("专辑"), L("分类"), L("搜索"), L("更多")][rawValue] }
+    var icon: String { ["square.grid.2x2", "square.stack", "magnifyingglass", "ellipsis.circle"][rawValue] }
 
     @ViewBuilder var page: some View {
         switch self {
         case .albums: AlbumsView()
-        case .artists: ArtistsView()
+        case .artists: GroupsView()
         case .search: SearchView()
         case .more: MoreView()
         }
@@ -114,7 +121,71 @@ struct MainView: View {
                 .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $showNowPlaying) { NowPlayingView().environmentObject(store) }
+        .onAppear { openWanted() }
+        .onChange(of: store.albumToOpen) { _ in openWanted() }
+        .onChange(of: store.isPhone) { _ in openWanted() }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: PhoneSelfTest.show)) { n in show(n.object as? String ?? "") }
+        #endif
     }
+
+    /// “手机里的歌”里点的那张专辑（Store.openOnPhone）：手机已经换成自己放了，就在眼前这一栏里打开它。
+    /// 从首页点的，主界面这时才刚出来，开在“专辑”那一栏
+    private func openWanted() {
+        guard store.isPhone, store.info != nil, let id = store.albumToOpen else { return }
+        store.albumToOpen = nil
+        showNowPlaying = false
+        let at = tab
+        #if DEBUG
+        PhoneSelfTest.opened = "tab \(at) under \(paths[at].count)"       // 自检要知道开在了哪一栏、底下压着几页
+        #endif
+        DispatchQueue.main.async { paths[at].append(AlbumRoute(id: id)) }
+    }
+
+    #if DEBUG
+    /// 自检截图用：让主界面走到某一页（"albums" / "album 12" / "groups" / "groups label" / "group composer 某某" / "songs" / "songs end" / "folder" / "folder 7" / "more" / "now"）
+    private func show(_ what: String) {
+        let p = what.split(separator: " ")
+        showNowPlaying = false
+        switch p.first.map(String.init) ?? "" {
+        case "album":
+            tab = AppSection.albums.rawValue
+            // 先退到头再点进去：同一个号的页要是已经开着，系统会留着原来那页（连同它记着的东西），那就不是“新点开的一页”了
+            paths[tab] = NavigationPath()
+            if p.count > 1, let id = Int64(p[1]) {
+                let at = tab
+                DispatchQueue.main.async { paths[at].append(AlbumRoute(id: id)) }
+            }
+        case "songs", "folder":
+            PhoneSelfTest.songsEnd = what == "songs end"
+            tab = AppSection.more.rawValue
+            var np = NavigationPath(); np.append(PhoneSongsRoute())
+            if p[0] == "folder" {
+                // "folder" = 第一个文件夹；"folder 7" = 编号 7 的那个
+                let want = p.count > 1 ? Int64(p[1]) : PhoneLibrary.shared.folders.first?.id
+                if let id = want { np.append(PhoneFolderRoute(id: id)) }
+            }
+            paths[tab] = np
+        case "groups":
+            // "groups" = 分类那一栏；"groups label" = 先换到出版社那一类
+            if p.count > 1 { UserDefaults.standard.set(String(p[1]), forKey: "groupKind") }
+            tab = AppSection.artists.rawValue; paths[tab] = NavigationPath()
+        case "group":
+            // "group composer 某某" = 点开作曲家里的某某
+            tab = AppSection.artists.rawValue; paths[tab] = NavigationPath()
+            if p.count > 2, let k = GroupKind(rawValue: String(p[1])) {
+                let name = p[2...].joined(separator: " "), at = tab
+                DispatchQueue.main.async { paths[at].append(GroupRoute(kind: k, key: name, name: name, fromList: false)) }
+            }
+        case "more":
+            tab = AppSection.more.rawValue; paths[tab] = NavigationPath()
+        case "now":
+            showNowPlaying = true
+        default:
+            tab = AppSection.albums.rawValue; paths[tab] = NavigationPath()
+        }
+    }
+    #endif
 
     @ViewBuilder private var tabs: some View {
         if #available(iOS 18.0, *) {
@@ -169,17 +240,20 @@ struct OldPlayerBar: ViewModifier {
 }
 
 extension View {
-    /// 每个标签页的导航栈都认这两种跳转：专辑页、艺人页。
-    /// 只能用这两种（NavigationLink(value:) 或往 navPath 里加），别再用 navigationDestination(isPresented:)：
-    /// 两种混着用时，后点开的专辑会被压到艺人页底下，看着像没点动
+    /// 每个标签页的导航栈都认这几种跳转：专辑页、“分类”里一位艺人（一家出版社……）的专辑，还有“手机里的歌”和它里面的文件夹（这两页会再点进专辑页）。
+    /// 会再往下点进专辑的页面只能用这种（NavigationLink(value:) 或往 navPath 里加），别用 navigationDestination(isPresented:)
+    /// 或带目的页的 NavigationLink：两种混着用时，后点开的专辑会被压到上一页底下，看着像没点动
     func routes() -> some View {
         navigationDestination(for: AlbumRoute.self) { AlbumDetailView(albumId: $0.id) }
-            .navigationDestination(for: ArtistRoute.self) { ArtistDetailView(name: $0.name, fromList: $0.fromList) }
+            .navigationDestination(for: GroupRoute.self) { GroupDetailView(route: $0) }
+            .navigationDestination(for: PhoneSongsRoute.self) { _ in PhoneSongsView() }
+            .navigationDestination(for: PhoneFolderRoute.self) { PhoneFolderView(folderId: $0.id) }
     }
 }
 
 struct AlbumRoute: Hashable { let id: Int64 }
-struct ArtistRoute: Hashable { let name: String; var fromList = false }
+struct PhoneSongsRoute: Hashable {}
+struct PhoneFolderRoute: Hashable { let id: Int64 }
 
 /// 当前标签页走到哪了。代码里要推进、退回页面时用
 private struct NavPathKey: EnvironmentKey { static let defaultValue: Binding<NavigationPath> = .constant(NavigationPath()) }

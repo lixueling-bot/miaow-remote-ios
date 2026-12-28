@@ -7,3 +7,6 @@ shots/
 # App Store Connect 的 API 密钥，只放 GitHub Secrets，绝不进仓库
 *.p8
 AuthKey_*
+
+# “手机直连”模块（私有仓库），云端编译时取到这里，绝不进这个仓库
+.direct/

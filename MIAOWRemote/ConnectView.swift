@@ -12,10 +12,11 @@ struct ConnectView: View {
     @State private var found: [FoundPlayer] = []
     @State private var scanning = false
     @State private var scanned = false
-    @State private var sheet: Sheet?
+    @State private var sheet: Sheet? = UserDefaults.standard.bool(forKey: "shotSongsSheet") ? .songs : nil    // 截图自检用
+    @State private var cable = false                  // 转盘用 USB-C 线接在这台手机上，可是不会自己进手机直连（见 cableRow）
 
     private enum Sheet: Identifiable {
-        case camera, address, help
+        case camera, address, help, songs
         var id: Self { self }
     }
 
@@ -46,14 +47,29 @@ struct ConnectView: View {
             case .camera: QRScanSheet { code in handleScan(code) }
             case .address: AddressSheet(text: $text, go: go)
             case .help: ConnectHelp()
+            case .songs: PhoneSongsSheet().environmentObject(store)
             }
         }
+        #if DEBUG
+        // 自检截图用："open songs" = 在首页上打开“手机里的歌”
+        .onReceive(NotificationCenter.default.publisher(for: PhoneSelfTest.show)) { n in
+            if (n.object as? String) == "open songs" { sheet = .songs }
+        }
+        #endif
         .onAppear {
             if text.isEmpty { text = store.server }
             if !scanned && !scanning { scan() }
         }
         // 去电脑上打开播放器，回来就接着找
         .onChange(of: phase) { p in if p == .active { scanIfNone() } }
+        .task {
+            guard PhoneMode.available else { return }
+            while !Task.isCancelled {
+                let c = PhoneMode.plugged && store.stayRemote
+                if c != cable { withAnimation { cable = c } }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
     }
 
     // ---------- 上半：唱片和名字 ----------
@@ -78,27 +94,45 @@ struct ConnectView: View {
             if let e = error, !busy {
                 Text(e).font(.footnote).foregroundStyle(Theme.error).multilineTextAlignment(.center)
             }
+            if cable {
+                Button { store.startPhone() } label: { cableRow }.buttonStyle(.plain)
+                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .disabled(busy)
+            }
             status
             Button { error = nil; sheet = .camera } label: {
                 Label("扫码连接", systemImage: "qrcode.viewfinder")
             }
             .buttonStyle(BigButton(filled: found.isEmpty))
             .disabled(busy)
+            // 一行放得下就一行；放不下（英文）就把“手机里的歌”折到第二行，再不行才一行一个
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 40) { links }
-                VStack(spacing: 0) { links }
+                HStack(spacing: PhoneLibrary.enabled ? 30 : 40) { links; songsLink }
+                VStack(spacing: 0) { HStack(spacing: 40) { links }; songsLink }
+                VStack(spacing: 0) { links; songsLink }
             }
             .font(.subheadline)
             .tint(Theme.accentText)
             .disabled(busy)
-            Button { store.startDemo() } label: {
-                Text("演示").font(.caption2).foregroundStyle(.white.opacity(0.45))
-                    .frame(minWidth: 64, minHeight: 44).contentShape(Rectangle())
+            HStack(spacing: 28) {
+                Button { store.startDemo() } label: {
+                    Text("演示").font(.caption2).foregroundStyle(.white.opacity(0.45))
+                        .frame(minWidth: 64, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .dynamicTypeSize(...DynamicTypeSize.large)
+                .accessibilityHint("用编好的曲库试一遍全部页面，不联网，也不出声")
+                // 编进了直连模块才有（DirectTest.swift）；没有时这一行还是只有“演示”
+                DirectTestEntry()
             }
-            .buttonStyle(.plain)
-            .dynamicTypeSize(...DynamicTypeSize.large)
-            .accessibilityHint("用编好的曲库试一遍全部页面，不联网，也不出声")
             .disabled(busy)
+        }
+    }
+
+    /// 没连电脑、也没接转盘的时候，也能先进“手机里的歌”把文件夹加好（编进了直连模块才有）
+    @ViewBuilder private var songsLink: some View {
+        if PhoneLibrary.enabled {
+            Button { error = nil; sheet = .songs } label: { Text("手机里的歌").frame(minHeight: 44) }
         }
     }
 
@@ -139,6 +173,23 @@ struct ConnectView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(f.host.isEmpty ? f.name : f.host).font(.body.weight(.medium)).foregroundStyle(.white)
                 Text("点一下就连上").font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(minHeight: 66)
+        .contentShape(Rectangle())
+    }
+
+    /// 转盘接在手机上，平时不用点：App 自己就进手机直连（Store.watchCable）。
+    /// 只有自己点过退出手机直连、或者这块转盘手机驱动不了被送回来时，才多出这一行：点一下再进去
+    private var cableRow: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "cable.connector").font(.title3).foregroundStyle(Theme.accentText).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("转盘接在这台手机上").font(.body.weight(.medium)).foregroundStyle(.white)
+                Text("点一下，用手机直接放").font(.footnote).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
@@ -299,6 +350,22 @@ private struct AddressSheet: View {
 }
 
 /// 怎么连接：三步，和两种常见的连不上
+/// 连接页上打开的“手机里的歌”：还没连任何播放器，也能先添加文件夹、看看下载了什么
+private struct PhoneSongsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        NavigationStack {
+            PhoneSongsView().routes()
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        // 在这一页点了专辑（或者“用手机自己的声音放”）：手机开始自己放，主界面出来，这一页自己收起
+        .onChange(of: store.api == nil) { none in if !none { dismiss() } }
+    }
+}
+
 private struct ConnectHelp: View {
     @Environment(\.dismiss) private var dismiss
 

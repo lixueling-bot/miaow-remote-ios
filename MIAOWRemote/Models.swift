@@ -24,13 +24,27 @@ struct Track: Codable, Identifiable, Hashable {
     var bits: Int?
     var lossless: Bool?
     var load: LoadInfo?
+    var cloud: Bool?            // 手机里的歌：内容还在云上，放到的时候才下载
 
     var name: String { title?.isEmpty == false ? title! : L("（无标题）") }
+
+    /// 一位的 DSD 说成“DSD64”“DSD128”，不说位数和千赫。采样率可能是一位流的（2.8 MHz），也可能是解出来的（它的八分之一）
+    static func dsd(bits: Int?, rate: Int?) -> String? {
+        guard bits == 1, let r = rate, r > 0 else { return nil }
+        let one = r >= 2_000_000 ? r : r * 8
+        let n = one / (one % 44100 == 0 ? 44100 : 48000)
+        return n >= 64 ? "DSD\(n)" : nil
+    }
+
     var formatText: String {
         var parts: [String] = []
         if let f = format, !f.isEmpty { parts.append(f.uppercased()) }
-        if let b = bits, b > 0 { parts.append("\(b) bit") }
-        if let r = sampleRate, r > 0 { parts.append(String(format: r % 1000 == 0 ? "%.0f kHz" : "%.1f kHz", Double(r) / 1000)) }
+        if let d = Track.dsd(bits: bits, rate: sampleRate) {
+            parts.append(d)
+        } else {
+            if let b = bits, b > 0 { parts.append("\(b) bit") }
+            if let r = sampleRate, r > 0 { parts.append(String(format: r % 1000 == 0 ? "%.0f kHz" : "%.1f kHz", Double(r) / 1000)) }
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -148,6 +162,10 @@ struct ServerInfo: Codable {
     var host: String?
     var urls: [String]?
     var pairing: Bool?
+    var offline: Int?           // 1 = 这台播放器能把专辑备好给手机下载
+    var `import`: Int?          // 1 = 能收手机传来的文件夹
+    var lib: String?            // 曲库的编号：专辑号只在同一个曲库里有意义
+    var tags: Int?              // 1 = 有 /v1/albums/tags（每张专辑归类用的字段，“分类”那一栏用）
 }
 
 struct ErrorBody: Codable { var ok: Bool?; var error: String? }

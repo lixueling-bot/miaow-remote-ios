@@ -5,9 +5,14 @@ import SwiftUI
 
 @MainActor
 final class Store: ObservableObject {
-    @Published var server: String = UserDefaults.standard.string(forKey: "server") ?? ""
+    @Published var server: String = UserDefaults.standard.string(forKey: "server") ?? "" {
+        // 换了播放器：上一台的归类字段不能留着，专辑号对不上
+        didSet { if server != oldValue, tags != nil { tags = nil; tagsStamp += 1 } }
+    }
     @Published private(set) var api: API?
-    @Published var info: ServerInfo?
+    @Published var info: ServerInfo? {
+        didSet { PhoneLibrary.shared.setComputer(api?.isLocal == false ? info?.lib : nil) }
+    }
     /// 除了播放位置都在这里。每秒问一次，没变就不发通知：每发一次，开着的页面都要重画，
     /// 正打开的菜单会跟着重做，刚好点在那一下就没反应
     @Published private(set) var state: PlayerState?
@@ -17,10 +22,16 @@ final class Store: ObservableObject {
     @Published var albums: [AlbumBrief] = []
     @Published var albumsRev = -1
     @Published var albumsError: String?
+    @Published private(set) var albumsStamp = 0     // 专辑墙每换一份加一（“分类”那一栏凭它知道该重排了）
+    /// 每张专辑归类用的字段（“分类”那一栏）。nil = 这台播放器不给（1.8.0 和更早的电脑版），那一栏只有“最爱听”和“艺人”
+    @Published private(set) var tags: [Int64: AlbumTags]?
+    @Published private(set) var tagsStamp = 0
     @Published var sort: String = UserDefaults.standard.string(forKey: "sort") ?? "title" {
         didSet { UserDefaults.standard.set(sort, forKey: "sort"); Task { await reloadAlbums() } }
     }
     @Published var toast: String?
+    /// “手机里的歌”里点了一张专辑、当时手机还不是自己在放：等换成手机放歌，主界面就打开这一张（MainView 盯着它）
+    @Published var albumToOpen: Int64?
 
     /// 这台播放器的其他地址（/v1/info 报的全部地址 + 电脑名.local），连不上时挨个试
     private var alternates: [String] = UserDefaults.standard.stringArray(forKey: "alternates") ?? []
@@ -30,22 +41,114 @@ final class Store: ObservableObject {
     private var lastRelocate = Date.distantPast
     private var lostNote: String?           // 找过一次没找到时，播放栏上一直显示这句
 
+    // 线在谁手上谁放：连着电脑时把转盘接到手机上，自动换成手机直连；拔掉了再回到电脑
+    private var switching = false
+    private var linking = 0                 // 正在连一台播放器的有几处
+    private var sawCable = false            // 这次手机直连期间见过转盘接着
+    private var unplugged = 0               // 连着几秒没见到转盘了
+    private(set) var stayRemote = false     // 线插着，但自己点了退出手机直连（或者这块转盘手机驱动不了、被送了回来）：拔掉之前不再自己切过去
+    private var cameByCable = false         // 这次手机直连是插线时自动切过来的（不是自己点的）
+    private var localByHand = false         // 没插转盘时自己点进来的（要手机自己出声），或者插着也选了手机自己的声音：不自动回电脑
+    private var cableSeen = false           // 上一秒转盘是不是接着（只为了记一笔）
+    var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
+
     private var poll: Task<Void, Never>?
+    private var cableWatch: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
     init() {
+        // 上次停在手机直连：打开 App 时不接着当播放机。认得一台电脑就回它那边当遥控器，一台也不认得的回找电脑的首页；
+        // 转盘要是插在手机上，下一秒自己就切回手机直连（在首页也一样，见 watchCable）。
+        // 手机当播放机只有两种情形：转盘插在手机上，或者自己手动选的
+        if let u = API.normalize(server), u.host == PhoneMode.url.host {
+            server = computer ?? ""
+            UserDefaults.standard.set(server, forKey: "server")
+        }
         if let u = API.normalize(server) { api = API(base: u) }
+        watchCable()
+    }
+
+    /// 停在找电脑的首页时（没连着任何播放器，也就没有每秒问状态的那一圈）也盯着线：转盘一插到手机上就进手机直连
+    private func watchCable() {
+        guard PhoneMode.available, cableWatch == nil else { return }
+        cableWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let s = self else { return }
+                if s.api == nil { s.followCable() }
+            }
+        }
     }
 
     var connected: Bool { api != nil && info != nil }
     var isDemo: Bool { api?.isDemo == true }
+    /// 手机直连：转盘接在手机上，放的是“手机里的歌”
+    var isPhone: Bool { api?.isPhone == true }
+
+    /// 进手机直连之前连着的那台电脑：退出手机直连就回到它
+    private(set) var computer: String? {
+        get { UserDefaults.standard.string(forKey: "computer") }
+        set { UserDefaults.standard.set(newValue, forKey: "computer") }
+    }
 
     /// 演示模式：连到手机里自带的假播放器（DemoPlayer.swift）。“更多”页里退出
     func startDemo() { Task { try? await connect(API.demoURL.absoluteString) } }
 
+    /// 手机直连：转盘用 USB-C 线接在这台手机上，手机自己放（PhonePlayer.swift）。电脑的地址留着，回头还用
+    func startPhone(byCable: Bool = false) {
+        guard PhoneMode.available, !isPhone, !switching else { return }
+        if let a = api, !a.isLocal { computer = server }
+        PhoneShelf.shared.set(computer: computer, others: alternates)       // 那台电脑还在 Wi-Fi 上的话，它的专辑也上手机的专辑墙
+        cameByCable = byCable
+        localByHand = !byCable && !PhoneMode.plugged
+        switching = true
+        sawCable = false
+        unplugged = 0
+        Task {
+            try? await connect(PhoneMode.url.absoluteString)
+            switching = false
+            if !isPhone { albumToOpen = nil }       // 没换成：别留着，免得下回插线时凭空打开一张专辑
+        }
+    }
+
+    /// “手机里的歌”里点了一张专辑：手机还在当遥控器（或者哪儿都没连）的话，先让手机自己放，再打开这一张。
+    /// 点专辑算手动选的，所以没接转盘也留在手机这边；下次打开 App 仍然先当遥控器
+    func openOnPhone(_ album: Int64) {
+        guard PhoneMode.available else { return }
+        albumToOpen = album
+        startPhone()
+    }
+
+    /// 退出手机直连：放开转盘，回到原来那台电脑（没有就回连接页）。
+    /// byHand：自己点的。线还插着的话，拔掉之前不再自动切回手机直连（比如想回电脑那边再下载几张）
+    func leavePhone(byHand: Bool = true) {
+        guard isPhone else { return }
+        PhoneShelf.shared.set(computer: nil)
+        albumToOpen = nil
+        localByHand = false
+        stayRemote = byHand && PhoneMode.plugged
+        let back = computer
+        stop()
+        PhoneMode.leave()
+        api = nil
+        info = nil
+        state = nil
+        albums = []
+        albumsRev = -1
+        linkError = nil
+        server = back ?? ""
+        UserDefaults.standard.set(server, forKey: "server")
+        if let u = API.normalize(server) {
+            api = API(base: u)
+            start()
+        }
+    }
+
     /// 连接页：先问 /v1/info，通了才记下来
     func connect(_ text: String) async throws {
         guard let u = API.normalize(text) else { throw APIError(message: L("地址不对，例如 192.168.1.124:47880")) }
+        linking += 1                // 正连着一台播放器（点了找到的电脑、扫了码、输了地址）：这一步完了再看线
+        defer { linking -= 1 }
         let a = API(base: u)
         let i: ServerInfo
         do { i = try await a.get("/v1/info", timeout: 6) } catch let e as APIError where e.unreachable {
@@ -85,6 +188,9 @@ final class Store: ObservableObject {
 
     func forget() {
         stop()
+        PhoneShelf.shared.set(computer: nil)
+        if isPhone { PhoneMode.leave() }
+        computer = nil
         api = nil
         info = nil
         state = nil
@@ -111,20 +217,71 @@ final class Store: ObservableObject {
         poll = nil
     }
 
-    func refreshState() async {
+    private func followCable() {
+        guard PhoneMode.available, followsCable, !switching, linking == 0, !isDemo else { return }
+        let plugged = PhoneMode.plugged
+        if plugged != cableSeen {
+            cableSeen = plugged
+            DirectLog.add(plugged ? "cable: the transport's network is there" : "cable: the transport's network is gone")
+        }
+        if !plugged { stayRemote = false }
+        if isPhone {
+            // 手机自己出声只算手动选的：没插转盘时自己点进来，或者插着转盘打开了“这次用手机自己的声音放”。
+            // 转盘一插上（又没开那个开关）就归转盘放，手动选的那一次到此为止
+            if PhoneMode.localOnly { localByHand = true } else if plugged { localByHand = false }
+            if plugged {
+                sawCable = true
+                unplugged = 0
+                // 自动切过来才发现这块转盘手机驱动不了：别把人晾在一个放不了歌的页面上，回电脑那边去（一台电脑也不认得的回首页）
+                if cameByCable, PhoneMode.refused {
+                    if computer != nil {
+                        DirectLog.add("the transport cannot be driven, back to the computer")
+                        say(PhoneMode.mismatched ? L("转盘里的固件和它的板子对不上，手机放不了，已回到电脑") : L("这块转盘手机还驱动不了，已回到电脑"))
+                    } else {
+                        DirectLog.add("the transport cannot be driven, back to the opening page")
+                        say(PhoneMode.mismatched ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动"))
+                    }
+                    leavePhone()
+                }
+            } else {
+                unplugged += 1
+                // 没有转盘时手机默认是遥控器：不是手动选的手机自己出声，就回电脑那边（一台电脑也不认得的回找电脑的首页）。
+                // 刚拔线的等 5 秒（线松了一下不算），本来就没插的等 3 秒
+                if !localByHand, unplugged >= (sawCable ? 5 : 3) {
+                    if sawCable { say(computer != nil ? L("转盘拔掉了，回到电脑上的播放器") : L("转盘拔掉了，已退出手机直连")) }
+                    leavePhone(byHand: false)
+                }
+            }
+        } else if plugged, !stayRemote {
+            say(L("转盘接到手机上了，现在由手机直接放"))
+            startPhone(byCable: true)
+        }
+    }
+
+    #if DEBUG
+    /// 自检用：当作线拔过又插上了（自检里的假转盘一直“插着”）
+    func forgetCableChoice() { stayRemote = false }
+    #endif
+
+    func refreshState(cable: Bool = true) async {
+        if cable { followCable() }
         guard let api = api else { return }
         do {
             if info == nil {
                 let i: ServerInfo = try await api.get("/v1/info", timeout: 5)
+                // 等回答的时候换了播放器（换到另一台电脑、手机直连、演示）：这是上一台的回答，不能记到新的这台头上
+                guard self.api === api else { return }
                 info = i
                 remember(i, base: api.base)
             }
             let s: PlayerState = try await api.get("/v1/state", timeout: 5)
+            guard self.api === api else { return }
             apply(s)
             if linkError != nil { linkError = nil }
             lostNote = nil
             fails = 0
         } catch {
+            guard self.api === api else { return }      // 上一台没答上，和现在这台无关
             let note = lostNote ?? error.localizedDescription
             if !relocating, linkError != note { linkError = note }
             fails += 1
@@ -137,7 +294,7 @@ final class Store: ObservableObject {
 
     /// 记下这台播放器的全部地址和电脑名
     private func remember(_ i: ServerInfo, base: URL) {
-        if isDemo { return }     // 演示的“电脑名”别拿去找真播放器
+        if api?.isLocal == true { return }     // 演示、手机直连的“电脑名”别拿去找真播放器
         let port = base.port ?? API.defaultPort
         var list = (i.urls ?? []).compactMap { API.normalize($0)?.absoluteString }
         if let h = i.host, !h.isEmpty, let u = API.normalize("\(h.lowercased()).local:\(port)") { list.append(u.absoluteString) }
@@ -153,7 +310,7 @@ final class Store: ObservableObject {
 
     /// 原来的地址连不上：先试记下的其他地址，再扫一遍 Wi-Fi 网段，找到原来那台（电脑名相同）就换过去
     func relocate() async {
-        guard let cur = api?.base, !relocating else { return }
+        guard let cur = api?.base, api?.isLocal != true, !relocating else { return }
         relocating = true
         lastRelocate = Date()
         defer { relocating = false }
@@ -202,6 +359,7 @@ final class Store: ObservableObject {
         rest.positionS = nil
         if rest != state { state = rest }
         if let r = s.rev, r != albumsRev { Task { await reloadAlbums() } }
+        PhoneNowPlaying.shared.update(self)
     }
 
     /// 播放位置：两次轮询之间按时间往前走，进度条不会一秒跳一下
@@ -212,18 +370,48 @@ final class Store: ObservableObject {
     }
 
     private var loadingAlbums = false
+    private var reloadAgain = false
+    /// 正在载的时候又有人要载（换了排序方式、下拉刷新、曲库变了）：不丢掉，这次完了接着再载一次，
+    /// 要载的人也等到那一次载完才回去。原来是直接回去，列表可能停在旧的排序上
     func reloadAlbums() async {
-        guard let api = api, !loadingAlbums else { return }
+        guard api != nil else { return }
+        if loadingAlbums {
+            reloadAgain = true
+            // 等的人自己被取消了（页面离开）就不等了：被取消的任务里 sleep 立刻返回，接着等会空转
+            while loadingAlbums {
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return
+        }
         loadingAlbums = true
         defer { loadingAlbums = false }
-        do {
-            let page: AlbumsPage = try await api.get("/v1/albums", ["sort": sort], timeout: 20)
-            albums = page.albums
-            albumsRev = page.rev ?? 0
-            albumsError = nil
-        } catch {
-            albumsError = error.localizedDescription
+        repeat {
+            reloadAgain = false
+            guard let api = api else { return }
+            do {
+                let page: AlbumsPage = try await api.get("/v1/albums", ["sort": sort], timeout: 20)
+                albums = page.albums
+                albumsStamp += 1
+                albumsRev = page.rev ?? 0
+                albumsError = nil
+            } catch {
+                albumsError = error.localizedDescription
+            }
+        } while reloadAgain
+    }
+
+    /// 取每张专辑归类用的字段。放歌不会让曲库的版本号变，所以“分类”那一栏每次露出来都来取一次
+    func loadTags() async {
+        guard let api = api, info != nil else { return }
+        guard info?.tags == 1 else {
+            if tags != nil { tags = nil; tagsStamp += 1 }
+            return
         }
+        let from = server
+        guard let p: AlbumTagsPage = try? await api.get("/v1/albums/tags", timeout: 20), from == server else { return }
+        let t = Dictionary(p.albums.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        if t != tags { tags = t; tagsStamp += 1 }
     }
 
     func album(_ id: Int64) -> AlbumBrief? { albums.first { $0.id == id } }
@@ -236,7 +424,7 @@ final class Store: ObservableObject {
         toast = text
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(nanoseconds: text.count > 18 ? 4_500_000_000 : 2_600_000_000)     // 长的一句多留一会儿
             if !Task.isCancelled { self?.toast = nil }
         }
     }
@@ -248,6 +436,15 @@ final class Store: ObservableObject {
             let r: ControlResult = try await api.post(path, body)
             if let s = r.state { apply(s) }
             if r.result == "queued_next" { say(L("正放着别的歌：已排成下一首，放完接上")) }
+            // 手机直连：转盘那头是另一条线在干活，回话的这一刻它多半还没动。隔一下再看两眼，暂停、继续的按钮才跟得上手
+            if isPhone {
+                Task { [weak self] in
+                    for ns: UInt64 in [150_000_000, 450_000_000] {
+                        try? await Task.sleep(nanoseconds: ns)
+                        await self?.refreshState(cable: false)
+                    }
+                }
+            }
         } catch {
             say(error.localizedDescription)
         }

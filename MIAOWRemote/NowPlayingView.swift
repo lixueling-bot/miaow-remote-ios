@@ -17,8 +17,12 @@ struct MiniPlayer: View {
             CoverView(album: t?.albumId, rev: t?.cover, size: 120, corner: 5).frame(width: 34, height: 34)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t?.name ?? L("没有在放")).font(.subheadline.weight(.medium)).lineLimit(1)
-                Text(store.linkError ?? subtitle(s)).font(.caption)
-                    .foregroundStyle(store.linkError == nil ? Color.secondary : Theme.warn).lineLimit(1)
+                let sub = store.linkError ?? subtitle(s)
+                if !sub.isEmpty {      // 没有第二行时不留空行，第一行才在正中
+                    Text(sub).font(.caption).foregroundStyle(store.linkError == nil ? Color.secondary : Theme.warn).lineLimit(1)
+                        // 等云上的歌的那一句要整句看得到：字号调大一档放不下时，缩一点，不截断
+                        .minimumScaleFactor(sub == PhoneMode.cloudWaitShort ? 0.8 : 1)
+                }
             }
             Spacer(minLength: 4)
             if s?.preparing == true { ProgressView() }
@@ -43,8 +47,11 @@ struct MiniPlayer: View {
 
     private func subtitle(_ s: PlayerState?) -> String {
         guard let s = s else { return L("正在连接…") }
+        // 等云上的歌：这一行放不下整句，说短的（等的是哪首，上一行写着）
+        if store.isPhone, s.preparing == true, s.status == PhoneMode.cloudWait { return PhoneMode.cloudWaitShort }
         if s.preparing == true, let p = s.pending { return L("正在准备：\(p.name)") }
         if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") { return L("演示模式 · 不会出声") }
+        if store.isPhone, let n = s.notice { return n }       // 转盘没接上、转盘出错
         if let n = s.nextName { return L("下一首：\(n)") }
         return [s.track?.artist, s.track?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -183,6 +190,9 @@ struct NowPlayingControls: View {
                 Spacer()
                 if s?.output == "cart_offline" {
                     Label("卡带库没连上", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warn)
+                } else if store.isPhone, s?.output == "local" {
+                    // 手机直连时没接转盘：说一声声音是从手机自己出的
+                    Label("手机自己的声音", systemImage: "iphone").foregroundStyle(.secondary)
                 }
             }
             .font(.footnote)
@@ -280,7 +290,7 @@ struct TrackRow: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 4)
-            Text(timeText(track.durationS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            TrackTime(track: track)
         }
     }
 }

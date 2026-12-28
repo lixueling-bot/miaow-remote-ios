@@ -4,7 +4,7 @@
 import Foundation
 import UIKit
 
-final class DemoPlayer {
+final class DemoPlayer: LocalBackend {
     private struct Album {
         let id: Int64
         var title: String
@@ -186,7 +186,7 @@ final class DemoPlayer {
     private func get(_ path: String, _ q: [String: String]) -> (Data, Int) {
         switch path {
         case "/v1/info":
-            return json(["name": "MIAOW", "api": 1, "build": L("演示"), "host": L("演示播放器"), "urls": [String](), "pairing": false] as [String: Any])
+            return json(["name": "MIAOW", "api": 1, "build": L("演示"), "host": L("演示播放器"), "urls": [String](), "pairing": false, "tags": 1] as [String: Any])
         case "/v1/state":
             return json(state())
         case "/v1/albums":
@@ -221,6 +221,8 @@ final class DemoPlayer {
             return json(["q": s, "artists": ar, "albums": al.map { brief($0) }, "tracks": Array(tr.prefix(50))] as [String: Any])
         case "/v1/artists":
             return json(["rev": rev, "artists": artists()] as [String: Any])
+        case "/v1/albums/tags":
+            return json(["rev": rev, "albums": albums.map { tags($0) }] as [String: Any])
         case "/v1/artist":
             return json(["name": q["name"] ?? "", "albums": albums.filter { $0.showArtist == q["name"] }.map { brief($0) }] as [String: Any])
         case "/v1/cards":
@@ -240,6 +242,45 @@ final class DemoPlayer {
         default:
             return fail(404, L("演示模式里没有这一项"))
         }
+    }
+
+    /// 归类用的字段（“分类”那一栏）：作曲、指挥、演奏、主要乐器、以前放过几次，也都是编的。
+    /// 放过几次 = 编的底数 + 演示里真点过的次数
+    private static let credits: [Int64: (composers: [String], conductors: [String], performers: [String], instrument: String, plays: Int)] = [
+        1: (["Elena Varga"], [], ["Elena Varga"], "piano", 21),
+        2: ([], [], ["林青"], "ethnic", 9),     // 不翻译
+        3: ([], [], ["The Midnight Trio"], "piano", 34),
+        4: (["J. S. Bach"], [], ["Anna Keller"], "piano", 17),
+        6: ([], [], ["Sea & Stone"], "guitar", 6),
+        7: ([], [], ["周默"], "voice", 12),     // 不翻译
+        8: (["J. S. Bach"], [], ["Paul Arden"], "strings", 26),
+        9: ([], [], ["Quartet Nine"], "winds", 3),
+        10: (["Hanna Lind"], ["Marta Solberg"], ["Northlight Chamber Orchestra"], "orchestra", 8),
+        11: (["Kenji Aoki"], [], ["Kenji Aoki"], "other", 2),
+        12: (["Kenji Aoki"], [], ["Kenji Aoki"], "other", 14),
+        13: (["Tomas Weber"], [], ["Arden Quartet"], "strings", 5),
+        14: ([], [], ["Marlow & Reed"], "guitar", 4),
+    ]
+
+    private func tags(_ a: Album) -> [String: Any] {
+        var d: [String: Any] = ["id": a.id, "artist": a.showArtist]
+        let c = DemoPlayer.credits[a.id]
+        if let c = c {
+            if !c.composers.isEmpty { d["composers"] = c.composers }
+            if !c.conductors.isEmpty { d["conductors"] = c.conductors }
+            if !c.performers.isEmpty { d["performers"] = c.performers }
+            d["instrument"] = c.instrument
+        }
+        if !a.showLabel.isEmpty { d["labels"] = [a.showLabel] }
+        if let g = Groups.genreKey(ofTag: a.showGenre) { d["genre"] = g }
+        let mine = history.filter { $0.1 == a.id }
+        let plays = (c?.plays ?? 0) + mine.count
+        if plays > 0 {
+            d["plays"] = plays
+            // 编的那些次数算是早些天放的：专辑号越大越早
+            d["last_played"] = Int((mine.map { $0.0 }.max() ?? Date().addingTimeInterval(-Double(a.id) * 86_400)).timeIntervalSince1970)
+        }
+        return d
     }
 
     private func artists() -> [[String: Any]] {

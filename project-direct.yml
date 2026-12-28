@@ -1,0 +1,12 @@
+# 带上“手机直连”模块的工程。模块的源码在私有仓库，tools/fetch_direct.sh 把它取到 .direct/ 以后用这一份生成工程：
+#   xcodegen generate --spec project-direct.yml
+# 平时（没有 .direct/）用 project.yml：App 照常编，只是没有直连功能，代码里用 #if canImport(MiaowDirect) 隔开。
+include:
+  - project.yml
+packages:
+  MiaowDirect:
+    path: .direct
+targets:
+  MIAOWRemote:
+    dependencies:
+      - package: MiaowDirect

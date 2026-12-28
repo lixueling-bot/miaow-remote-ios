@@ -5,6 +5,7 @@ import UIKit
 struct APIError: LocalizedError {
     let message: String
     var unreachable = false     // 网络层就没连上（超时、拒绝连接），不是播放器回了错
+    var status = 0              // 播放器回的 HTTP 状态（从电脑取歌时记下：500 是这首歌它读不出来）
     var errorDescription: String? { message }
 }
 
@@ -15,18 +16,22 @@ func L(_ s: String.LocalizationValue) -> String { String(localized: s) }
 final class API {
     let base: URL
     let session: URLSession
-    /// 演示模式时有：请求不上网，直接问它（DemoPlayer.swift）
-    private let demo: DemoPlayer?
+    /// 演示模式、手机直连时有：请求不上网，直接问它（DemoPlayer.swift、PhonePlayer.swift）
+    private let local: LocalBackend?
 
     /// 演示模式的“地址”。.invalid 是保留域名，不会真的有这台机器
     static let demoURL = URL(string: "http://demo.invalid:47880/")!
-    var isDemo: Bool { demo != nil }
+    var isDemo: Bool { base.host == API.demoURL.host }
+    /// 手机直连：转盘用 USB-C 线接在手机上，手机自己当播放器
+    var isPhone: Bool { base.host == PhoneMode.url.host }
+    /// 不是真的连着一台电脑
+    var isLocal: Bool { isDemo || isPhone }
 
     static let defaultPort = 47880
 
     init(base: URL) {
         self.base = base
-        demo = base.host == API.demoURL.host ? DemoPlayer() : nil
+        local = base.host == API.demoURL.host ? DemoPlayer() : base.host == PhoneMode.url.host ? PhoneMode.backend() : nil
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
         cfg.httpMaximumConnectionsPerHost = 4
@@ -103,8 +108,8 @@ final class API {
     }
 
     func data(_ url: URL) async throws -> Data {
-        if let demo = demo {
-            let (d, code) = demo.handle(URLRequest(url: url))
+        if let local = local {
+            let (d, code) = await local.answer(URLRequest(url: url))
             guard code == 200 else { throw APIError(message: L("没有封面")) }
             return d
         }
@@ -116,8 +121,8 @@ final class API {
     private func send<T: Decodable>(_ req: URLRequest, retry: Bool = true) async throws -> T {
         let data: Data, code: Int
         do {
-            if let demo = demo {
-                (data, code) = demo.handle(req)
+            if let local = local {
+                (data, code) = await local.answer(req)
             } else {
                 let (d, resp) = try await session.data(for: req)
                 (data, code) = (d, (resp as? HTTPURLResponse)?.statusCode ?? 0)

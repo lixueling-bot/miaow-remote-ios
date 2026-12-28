@@ -1,2 +1,2 @@
-"NSLocalNetworkUsageDescription" = "要连接家里 Wi-Fi 上的 MIAOW 播放器（那台电脑）来点歌和管理曲库。";
+"NSLocalNetworkUsageDescription" = "要连接家里 Wi-Fi 上的 MIAOW 播放器（那台电脑）来点歌和管理曲库；转盘用 USB 线接在手机上时，也靠它和转盘通信。";
 "NSCameraUsageDescription" = "扫电脑上播放器设置页里的二维码，直接连上播放器。";
