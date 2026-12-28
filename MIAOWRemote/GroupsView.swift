@@ -163,8 +163,9 @@ struct GroupsView: View {
                 if !wide { path.wrappedValue.append(GroupRoute(kind: kind, key: g.key, name: g.name, fromList: true)) }
             } label: {
                 HStack(spacing: 12) {
-                    if g.cover != nil {
-                        CoverView(album: g.cover, rev: g.cover.flatMap { store.album($0)?.cover }, size: 120, corner: kind.isPeople ? 22 : 6).frame(width: 44, height: 44)
+                    // 头像：它第一张有封面的专辑的封面（g.cover 总有一个号；那张专辑没有封面，就是它的专辑都没有封面）
+                    if let rev = g.cover.flatMap({ store.album($0)?.cover }), !rev.isEmpty {
+                        CoverView(album: g.cover, rev: rev, size: 120, corner: kind.isPeople ? 22 : 6).frame(width: 44, height: 44)
                     } else {
                         // 它的专辑都没有封面：空着一块不好看，放名字的头一个字
                         RoundedRectangle(cornerRadius: kind.isPeople ? 22 : 6, style: .continuous).fill(Color(white: 0.16))
