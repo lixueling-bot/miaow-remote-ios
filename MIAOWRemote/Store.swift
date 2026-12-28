@@ -257,15 +257,19 @@ final class Store: ObservableObject {
         do {
             if info == nil {
                 let i: ServerInfo = try await api.get("/v1/info", timeout: 5)
+                // 等回答的时候换了播放器（换到另一台电脑、手机直连、演示）：这是上一台的回答，不能记到新的这台头上
+                guard self.api === api else { return }
                 info = i
                 remember(i, base: api.base)
             }
             let s: PlayerState = try await api.get("/v1/state", timeout: 5)
+            guard self.api === api else { return }
             apply(s)
             if linkError != nil { linkError = nil }
             lostNote = nil
             fails = 0
         } catch {
+            guard self.api === api else { return }      // 上一台没答上，和现在这台无关
             let note = lostNote ?? error.localizedDescription
             if !relocating, linkError != note { linkError = note }
             fails += 1

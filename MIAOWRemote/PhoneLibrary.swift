@@ -1721,7 +1721,6 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
         var items: [Item] = []
         var bytes: Int64 = 0
-        var reread = false          // 这次有文件是打开来读的（新的、改过的）
         // 一整张专辑存成一个文件的：旁边的 CUE 说它怎么切成一首一首
         let sheets = PhoneLibrary.sheets(base: base, files: files, cues: cues, cloud: cloud)
         /// 照 CUE 切出来的一首。歌名没写的叫“文件名 03”
@@ -1784,7 +1783,6 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             }
             // 内嵌的封面一张专辑只要一张：后面的歌不再读（大的有好几 MB，几千首读下来很慢）
             let wantPicture = !items.contains(where: { $0.picture != nil })
-            reread = true
             guard let m = await AudioTags.read(u, picture: wantPicture) else {
                 report.unreadable += 1
                 if size < 4096 { report.broken += 1 }
@@ -1883,14 +1881,18 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                           genre: items.compactMap { $0.genre }.first ?? old?.genre, label: nil, added: old?.added ?? Int64(Date().timeIntervalSince1970),
                           tracks: tracks, hasCover: hasCover, coverRev: coverRev, bytes: bytes, folder: folder.id, path: rel, sentLib: old?.sentLib, coverAsked: asked, coverRelease: small,
                           coverSource: source, dirPicture: dirPicture)
-        // 电脑那边说的、手机自己从歌里读出来的作曲这些：扫描不动它们。有歌重新读过的，作曲这些等扫完再读一遍（readCredits）
+        // 电脑那边说的、手机自己从歌里读出来的作曲这些：扫描不动它们
         a.tags = old?.tags
         a.twin = old?.twin
         a.pcCover = old?.pcCover
         a.own = old?.own
-        a.credits = reread ? nil : old?.credits
-        // 歌换过了（重新读过）：是哪张唱片要重新认
-        if !reread { a.release = old?.release; a.looked = old?.looked; a.lookAsked = old?.lookAsked }
+        // 歌换过了（多了、少了，哪个文件的大小、日期变了）：作曲这些等扫完再读一遍（readCredits），是哪张唱片也重新认。
+        // 只是又打开读了一遍不算换过（文件自己带着 CUE 的，每次扫描都要读一遍）
+        func files(_ l: [PhoneTrack]) -> Set<String> { Set(l.map { $0.file + "|" + $0.key }) }
+        if let o = old, files(o.tracks) == files(tracks) {
+            a.credits = o.credits
+            a.release = o.release; a.looked = o.looked; a.lookAsked = o.lookAsked
+        }
         return a
     }
 }

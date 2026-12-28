@@ -15,6 +15,8 @@ enum PhoneSelfTest {
     private static let t0 = Date()
     /// 主界面听这个通知，走到某一页（MainView.show）
     static let show = Notification.Name("PhoneSelfTest.show")
+    /// “手机里的歌”那一页要翻到最底下再截图
+    @MainActor static var songsEnd = false
 
     static func runIfAsked(_ store: Store) {
         guard let desktop = UserDefaults.standard.string(forKey: "phoneSelfTest") else { return }
@@ -1282,6 +1284,7 @@ enum PhoneSelfTest {
         await shot("6-phone-album-playing", page: "album \(down.id)")
         await shot("7-phone-now-playing", page: "now")
         await shot("8-phone-songs", page: "songs")
+        await shot("8b-phone-songs-end", page: "songs end")
         await shot("9-phone-albums-playing", page: "albums")
 
         // 下一首

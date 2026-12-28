@@ -32,10 +32,19 @@ struct PhoneSongsView: View {
 
     var body: some View {
         let _ = lib.rev       // 歌库一变就重画
+        ScrollViewReader { proxy in
         List {
             if PhoneMode.available { direct }
             downloads
             folders
+        }
+        #if DEBUG
+        // 自检截图用："songs end" = 翻到最底下（“自动找封面和资料”那一段）
+        .onAppear { if PhoneSelfTest.songsEnd { toEnd(proxy) } }
+        .onReceive(NotificationCenter.default.publisher(for: PhoneSelfTest.show)) { n in
+            if (n.object as? String) == "songs end" { toEnd(proxy) }
+        }
+        #endif
         }
         .navigationTitle("手机里的歌")
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
@@ -57,6 +66,12 @@ struct PhoneSongsView: View {
             }
         }
     }
+
+    #if DEBUG
+    private func toEnd(_ proxy: ScrollViewProxy) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { proxy.scrollTo("findCovers", anchor: .top) }
+    }
+    #endif
 
     // ---------- 手机直连 ----------
 
@@ -161,6 +176,7 @@ struct PhoneSongsView: View {
                 Button("重新扫描") { Task { await lib.rescan() } }.disabled(!lib.progress.isEmpty)
                 if PhoneMode.available {
                     Toggle("自动找封面和资料", isOn: Binding(get: { findCovers }, set: { findCovers = $0; PhoneLibrary.findsCovers = $0; if $0 { lib.findCovers() } }))
+                        .id("findCovers")
                 }
             }
         } header: {
