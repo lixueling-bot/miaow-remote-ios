@@ -163,7 +163,17 @@ struct GroupsView: View {
                 if !wide { path.wrappedValue.append(GroupRoute(kind: kind, key: g.key, name: g.name, fromList: true)) }
             } label: {
                 HStack(spacing: 12) {
-                    CoverView(album: g.cover, rev: g.cover.flatMap { store.album($0)?.cover }, size: 120, corner: kind.isPeople ? 22 : 6).frame(width: 44, height: 44)
+                    if g.cover != nil {
+                        CoverView(album: g.cover, rev: g.cover.flatMap { store.album($0)?.cover }, size: 120, corner: kind.isPeople ? 22 : 6).frame(width: 44, height: 44)
+                    } else {
+                        // 它的专辑都没有封面：空着一块不好看，放名字的头一个字
+                        RoundedRectangle(cornerRadius: kind.isPeople ? 22 : 6, style: .continuous).fill(Color(white: 0.16))
+                            .overlay {
+                                Text(verbatim: g.name.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "")
+                                    .font(.system(size: 19, weight: .semibold, design: .rounded)).foregroundStyle(Color(white: 0.6))
+                            }
+                            .frame(width: 44, height: 44)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(g.name).lineLimit(1)
                         Group {

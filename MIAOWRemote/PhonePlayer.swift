@@ -919,13 +919,14 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             // 手机这份没有封面：电脑那张存一份下来。存过的，电脑那边换了封面就跟着换
             if let c = b["cover"] as? String, let a = byId[mine], !a.hasCover || (a.coverSource == "pc" && a.pcCover != c) { covers.append((mine, far, c)) }
         }
+        let pairs = twins, said = fields, wanted = covers
         DispatchQueue.global(qos: .utility).async {
-            lib.remember(twins: twins, tags: fields, lib: s, forget: forget)
-            guard !covers.isEmpty, self.startCovers() else { return }
+            lib.remember(twins: pairs, tags: said, lib: s, forget: forget)
+            guard !wanted.isEmpty, self.startCovers() else { return }
             Task.detached(priority: .utility) {
                 defer { self.endCovers() }
                 // 一张一张取，不抢正在放的歌的网
-                for c in covers {
+                for c in wanted {
                     guard let a = lib.album(c.mine), !a.hasCover || (a.coverSource == "pc" && a.pcCover != c.rev), PhoneShelf.shared.albums()?.lib == s else { continue }
                     if let d = await PhoneShelf.shared.cover(album: c.far, size: 1200, rev: c.rev) { lib.keepTwinCover(c.mine, d, rev: c.rev) }
                     try? await Task.sleep(nanoseconds: 150_000_000)
