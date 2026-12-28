@@ -27,7 +27,8 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
 
     private weak var provider: PCMProvider?
     private let queue = DispatchQueue(label: "miaow.phone.speaker")
-    private let reader = DispatchQueue(label: "miaow.phone.speaker.read")     // 读歌（第一次要解码，会花几秒）不占着上面那条
+    /// 读歌（第一次要把整首转出来，会花几秒）不占着上面那条。读到一半人点了别的歌，就换一条新的（见 fill）
+    private var reader = DispatchQueue(label: "miaow.phone.speaker.read")
     /// 提前读下一首用的：第一次读要把整首转出来，高采样率的长歌可能十几秒。单独一条，不占读歌的那条：
     /// 1.1.0 (188) 以前占着，下一首转多久，正在放的这首就有多久排不进去，排好的八秒放完就断了
     private let warmer = DispatchQueue(label: "miaow.phone.speaker.warm", qos: .userInitiated)
@@ -50,7 +51,7 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     private var feedFrame = 0                // 哪一帧
     private var feedDone = false             // 这一串都排完了
     private var feedFailed = false           // 后面那首读不出来：放到那里就停下报错
-    private var reading = false
+    private var reading: Int?               // 正在读的那一块是哪一回（gen）要的；没在读是 nil
     private var warmed = ""                  // 已经提前读过的下一首
     private var queued = 0                   // 排进去还没响完的帧数
     private var at = 0                       // 正在响的那首响到第几帧（上一块响完时）
@@ -267,19 +268,23 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
 
     /// 排好的不到八秒就接着排：读下一块（在另一条队列上），读到了排进去
     private func fill() {
-        guard !reading, !feedDone, phase == .playing || phase == .preparing else { return }
+        guard reading != gen, !feedDone, phase == .playing || phase == .preparing else { return }
         if queued >= ahead { return }
         // 这首排完了：接下一首；没有下一首就是这一串排完了
         while tracks.indices.contains(feedIndex), feedFrame >= tracks[feedIndex].frames { feedIndex += 1; feedFrame = 0 }
         guard tracks.indices.contains(feedIndex), let provider = provider else { feedDone = true; finishIfEmpty(); return }
         let g = gen, i = feedIndex, s0 = slide, from = feedFrame, t = tracks[i]
         let n = min(chunk, t.frames - from)
-        reading = true
+        // 上一回（点别的歌、拖进度以前）要的那一块还没读回来：多半卡在把整首转出来上，高采样率的长歌要十几秒。
+        // 不等它，另开一条读现在要的；那一块读回来就不要了，转好的那份留着，回头再放那首就不用再转。
+        // 1.1.0 (192) 以前是等的：转换的时候改点别的歌，要等旧的那首转完才有声音
+        if reading != nil { reader = DispatchQueue(label: "miaow.phone.speaker.read") }
+        reading = g
         reader.async { [weak self] in
             let pcm = try? provider.read(track: t, from: from, count: n)
             self?.queue.async {
                 guard let self else { return }
-                self.reading = false
+                if self.reading == g { self.reading = nil }
                 guard g == self.gen else { self.fill(); return }
                 guard let pcm = pcm, pcm.count == n * 4, let b = self.buffer(pcm) else {
                     // 读不出来：正要放的就是它，报错停下；是后面的，先把前面的放完

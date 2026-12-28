@@ -1188,6 +1188,22 @@ enum PhoneSelfTest {
             await store.stopPlay()
             check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
         } else { log("slow next song: skipped (the first song is shorter than 16 s)") }
+        // 第一首还在转（这里让它 12 秒才到手）的时候改点第二首：第二首早就转好了，应该马上响，不等第一首转完。
+        // 1.1.0 (192) 以前要等：两回读歌排在同一条队列上
+        if let al = lib.album(a.id), let u = lib.fileURL(al, a.tracks[0]) {
+            PhonePCM.shared.forget(PhoneLibrary.pcmKey(a.tracks[0]))
+            PhoneLibrary.pretend(cloud: u.path, seconds: 12)
+            await store.playTrack(ids[0], single: false)
+            await sleep(1.5)
+            check(store.state?.playing != true || store.state?.preparing == true, "another song while one is prepared: the first is still being prepared after 1.5 s")
+            let tapped = Date()
+            await store.playTrack(ids[1], single: false)
+            check(await wait(4) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[1] },
+                  "another song while one is prepared: the one chosen last sounds without waiting for the first (\(f1(Date().timeIntervalSince(tapped))) s)")
+            PhoneLibrary.pretend(cloud: u.path, seconds: nil)
+            await store.stopPlay()
+            check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        }
         // 下一首、上一首、停
         await store.playAlbum(a.id)
         check(await wait(30) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "play again")
