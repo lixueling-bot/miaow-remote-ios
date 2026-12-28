@@ -20,6 +20,8 @@ struct MiniPlayer: View {
                 let sub = store.linkError ?? subtitle(s)
                 if !sub.isEmpty {      // 没有第二行时不留空行，第一行才在正中
                     Text(sub).font(.caption).foregroundStyle(store.linkError == nil ? Color.secondary : Theme.warn).lineLimit(1)
+                        // 等云上的歌的那一句要整句看得到：字号调大一档放不下时，缩一点，不截断
+                        .minimumScaleFactor(sub == PhoneMode.cloudWaitShort ? 0.8 : 1)
                 }
             }
             Spacer(minLength: 4)
