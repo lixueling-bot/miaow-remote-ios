@@ -69,6 +69,10 @@ on:
         description: （和 store 一起选）不重新截图，用这次运行（填 run id）截好的；不选 store 时只更新 preview/
         type: string
         default: ''
+      keep_shots:
+        description: （和 store 一起选）已经传上去的截图不删不重传，只补缺的（上一次传到一半断了时用）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -261,6 +265,10 @@ jobs:
     env:
       FASTLANE_SKIP_UPDATE_CHECK: '1'
       FASTLANE_OPT_OUT_USAGE: '1'
+      # 苹果的接口同时收十张截图时偶尔丢一张（答 500），之后要干等二十分钟：改成两张两张传，丢了最多等三分钟
+      DELIVER_NUMBER_OF_THREADS: '2'
+      SPACESHIP_SCREENSHOT_UPLOAD_TIMEOUT: '3'
+      KEEP_SHOTS: ${{ inputs.keep_shots && '1' || '' }}
       LC_ALL: en_US.UTF-8
       LANG: en_US.UTF-8
     steps:
