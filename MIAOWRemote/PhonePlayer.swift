@@ -102,7 +102,18 @@ enum PhoneMode {
         }
     }
 
+    /// 等云上的歌时说的话。“正在播放”整页里说长的；底部播放栏只有一行（上一行是歌名），说短的
+    static var cloudWait: String { L("正在从云上下载这首歌，长歌可能要一分钟左右。下好会自动放，不用再点。") }
+    static var cloudWaitShort: String { L("下载中，下好自动放") }
+
     #if DEBUG
+    /// 自检用：手机自己出声时，提前取后面的歌要等现在这首响多少秒、这首剩下多少秒就不等了（平时是 30 和 90）
+    static func aheadTiming(after: Double = 30, near: Double = 90) {
+        #if canImport(MiaowDirect)
+        PhonePlayer.aheadAfter = after
+        PhonePlayer.aheadNear = near
+        #endif
+    }
     /// 自检用：这首歌往手机自己的声音输出排进去过多少帧
     static func localFrames(_ t: PhoneTrack) -> Int {
         #if canImport(MiaowDirect)
@@ -197,6 +208,16 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var fetchNote: String?          // 取不下来时给人看的话
     private var ahead: Set<String> = []     // 正在提前取的后面几首
     private var aheadBad: [String: Date] = [:]      // 提前取的时候电脑说读不出来的：一分钟内不再提前去问，先取它后面的
+    // 手机自己出声时，后面的歌不急着取：等现在这首响够 aheadAfter 秒；这首剩下不到 aheadNear 秒就不等了（短歌后面才接得上）。
+    // 人点开一张专辑听几秒又换一张的时候，上一张“提前取的下一首”就不会和新点的那首抢着下载。
+    // 2026-12-28 真手机上量到：两个下载同时跑，新点的那首等了 80 秒，单独下只要 25 秒左右
+    #if DEBUG
+    static var aheadAfter = 30.0, aheadNear = 90.0
+    #else
+    private static let aheadAfter = 30.0, aheadNear = 90.0
+    #endif
+    private var aheadRound = 0              // 每看一次要不要提前取就加一：早先排的“过一会儿再来看”就不算数了
+    private var aheadSaid = ""              // 记录里已经为哪首歌写过“过一会儿再取”
     private var skipNote: String?           // 跳过了一首电脑读不出来的歌：这句话留到跳到的那首放完，或者人点了别的
     private var skipFor = ""                // 跳到的那首
     /// 要放的歌得先取，这边先叫正在出声的那一边停下（fetchThenPlay）：记下是什么时候叫的。它那一下“停了”报回来之前，
@@ -397,7 +418,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         // 这一串放完了：按循环的设定再来，或者就停在这（正在等云上的歌时引擎也是停着的，那不算放完）
         if before == .playing, s.phase == .idle, !idle, fetching == nil, !old { ended() }
         // （手机自己出声时，换歌的那一下要是正好在等下一首转出来，报来的是“正在准备”，等它响了再往前取）
-        if moved || before == .preparing, s.phase == .playing, fetching == nil, !old { prefetch() }
+        // （手机自己出声时，暂停着不排“过一会儿再取”：接着放了再看）
+        if moved || before == .preparing || (local && before == .paused), s.phase == .playing, fetching == nil, !old { prefetch() }
         // 放歌、写卡的时候屏幕别灭：手机一锁，App 就被系统停下，卡就写不下去了
         let busy = s.phase == .playing || s.phase == .preparing
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = busy }
@@ -633,12 +655,29 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
 
     /// 接下来的两首要是还没读过，趁现在这首在放先取下来；取到了就接到引擎那一段的后面，不打断。一次只取一首
     private func prefetch() {
+        aheadRound += 1
         guard !single, repeatMode != "track", !idle, fetching == nil, pos + 1 < items.count else { return }
         for at in (pos + 1)..<min(items.count, pos + 3) where !ready(items[at]) {
             let it = items[at]
             let name = "\(it.album)/\(it.k)"
             if let said = aheadBad[name], Date().timeIntervalSince(said) < 60 { continue }
             guard ahead.isEmpty else { return }
+            if let wait = aheadTooEarly() {
+                // 还早：过一会儿再来看（暂停着就不排，接着放的时候 apply 会再叫到这里）
+                guard wait > 0 else { return }
+                let round = aheadRound, key = items[pos].track.key
+                if aheadSaid != key {
+                    aheadSaid = key
+                    DirectLog.add(String(format: "fetching ahead waits %.0f s: this song has only just begun", wait))
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait + 0.05) { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    defer { self.lock.unlock() }
+                    if round == self.aheadRound { self.prefetch() }
+                }
+                return
+            }
             ahead.insert(name)
             DirectLog.add("fetching ahead: \(it.track.title)")
             let album = it.album, k = it.k, title = it.track.title
@@ -655,6 +694,22 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             }
             return
         }
+    }
+
+    /// 手机自己出声时，现在去提前取后面的歌是不是还早。nil：不早了，去取；0：还早，但现在这首暂停着；别的：过这么多秒再来看。
+    /// 接着转盘时不等：转盘要早点拿到下一首去写卡
+    private func aheadTooEarly() -> Double? {
+        guard local, items.indices.contains(pos) else { return nil }
+        let t = items[pos].track
+        var played = 0.0, moving = true
+        // 报来的状态说的要是别的歌（刚点了这首，它的状态还没报回来），就当这首还没响
+        if st.track?.key == t.key, st.phase == .playing || st.phase == .paused || st.phase == .preparing {
+            played = st.position + (st.phase == .playing ? Date().timeIntervalSince(stAt) : 0)
+            moving = st.phase != .paused
+        }
+        let wait = min(PhonePlayer.aheadAfter - played, t.seconds - played - PhonePlayer.aheadNear)
+        if wait <= 0 { return nil }
+        return moving ? wait : 0
     }
 
     private func aheadDone(_ name: String, _ title: String, _ t: PhoneTrack?, bad: Bool) {
@@ -1155,14 +1210,14 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var notice: String {
         if let at = fetching {
             if waitingCart { return L("正在连接转盘") }
-            return items.indices.contains(at) && lib.album(items[at].album)?.kind == .downloaded ? L("正在从电脑取这首歌") : L("正在从云上取这首歌")
+            return items.indices.contains(at) && lib.album(items[at].album)?.kind == .downloaded ? L("正在从电脑取这首歌") : PhoneMode.cloudWait
         }
         if let n = fetchNote { return n }
         if let n = skipNote { return n }
         // 接着一块手机驱动不了的转盘：声音走手机自己的输出，但要说清楚为什么没走转盘
         let board = cart.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
         switch st.error ?? (cart.error == "board" ? "board" : nil) {
-        case nil: return st.phase == .preparing && PhoneLibrary.fetching > 0 ? L("正在从云上取这首歌") : ""
+        case nil: return st.phase == .preparing && PhoneLibrary.fetching > 0 ? PhoneMode.cloudWait : ""
         case "board": return board
         case "read": return readNote.value ?? L("这首歌手机读不出来")
         case "noarm": return L("转盘的播放部分没有反应。请看看转盘的电源")

@@ -350,7 +350,7 @@ enum PhoneSelfTest {
         // 整张从头放：第一首先取再放，后面的提前取，一首接一首
         var asked = Date()
         await store.playAlbum(a.id)
-        check(store.state?.preparing == true && store.state?.pending?.id == ids[0] && store.state?.status == L("正在从云上取这首歌"),
+        check(store.state?.preparing == true && store.state?.pending?.id == ids[0] && store.state?.status == PhoneMode.cloudWait,
               "says that it is getting the song from the cloud (\(store.state?.status ?? "-"))")
         check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "the first song is fetched, then plays")
         log("first sound \(f1(Date().timeIntervalSince(asked))) s after play")
@@ -373,6 +373,9 @@ enum PhoneSelfTest {
         check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == sid[0] }, "slow album: the first song plays")
         check(await wait(40) { store.state?.preparing == true && store.state?.pending?.id == sid[1] }, "its next song is not there in time: the player waits for it")
         log("  waiting, notice: \(store.state?.status ?? "-")")
+        check(store.state?.status == PhoneMode.cloudWait, "while it waits it says that the song is being downloaded and will play by itself")
+        // 底部播放栏这时候说的是短的那一句
+        await shot("14b-cloud-wait", page: "album \(slow.id)")
         check(await wait(120) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == sid[1] }, "and plays it when it has arrived")
         log("slow album took \(f1(Date().timeIntervalSince(asked))) s to reach its second song")
         await store.stopPlay()
@@ -1188,6 +1191,96 @@ enum PhoneSelfTest {
             await store.stopPlay()
             check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
         } else { log("slow next song: skipped (the first song is shorter than 16 s)") }
+        // 后面的歌还在云上：手机自己出声时不急着取，等现在这首响够一阵再取；这首快完了就马上取（PhonePlayer.prefetch）。
+        // 平时是“响了 30 秒”和“剩下不到 90 秒”。自检的歌只有二三十秒，所以先照平时的数放一遍（短歌：和以前一样马上取），
+        // 再把这两个数改小，看它等不等
+        if let al = lib.album(a.id), let u0 = lib.fileURL(al, a.tracks[0]), let u1 = lib.fileURL(al, a.tracks[1]), let fid = a.folder, seconds[0] >= 16 {
+            func aheadLines() -> Int { DirectLog.text().components(separatedBy: "fetching ahead: ").count - 1 }
+            func second() -> PhoneTrack? { lib.album(a.id)?.tracks[1] }
+            func sounding(_ k: Int) -> Bool { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[k] }
+            /// 让第二首（first：连第一首）回到云上，下载要 1.5 秒；转好的那一份也没了
+            func away(first: Bool = false) async {
+                PhoneLibrary.pretend(cloud: u1.path, seconds: 1.5)
+                PhonePCM.shared.forget(PhoneLibrary.pcmKey(a.tracks[1]))
+                if first {
+                    PhoneLibrary.pretend(cloud: u0.path, seconds: 1.5)
+                    PhonePCM.shared.forget(PhoneLibrary.pcmKey(a.tracks[0]))
+                }
+                await lib.rescan(fid)
+            }
+            func stop() async {
+                await store.stopPlay()
+                check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+            }
+
+            // (a) 两首都在云上，数照平时：第一首取到就去取第二首，两首之间不停
+            await away(first: true)
+            check(second()?.cloud == true && lib.album(a.id)?.tracks[0].cloud == true, "read-ahead: both songs are back in the cloud")
+            await store.playAlbum(a.id)
+            check(await wait(30) { sounding(0) }, "read-ahead, short songs all in the cloud: the first song is fetched and plays")
+            var first = Date()
+            var dry = PhoneMode.localDry()
+            check(await wait(5) { second()?.cloud == nil }, "read-ahead, short songs: the next one is fetched at once, as before (there \(f1(Date().timeIntervalSince(first))) s after the first sound)")
+            check(await wait(seconds[0] + 10) { sounding(1) }, "read-ahead, short songs: the second song follows")
+            var took = Date().timeIntervalSince(first)
+            check(PhoneMode.localDry() == dry && abs(took - seconds[0]) < 2,
+                  "and it came right at the end of the first, nothing ran dry (\(f1(took)) s after its first sound, the song is \(f1(seconds[0])) s long)")
+            await stop()
+
+            // (b) “响了 6 秒再取，剩下不到 8 秒就马上取”：前 4 秒不去取，过了 6 秒才取，第二首照样紧接着响
+            PhoneMode.aheadTiming(after: 6, near: 8)
+            await away()
+            var lines = aheadLines()
+            await store.playAlbum(a.id)
+            check(await wait(30) { sounding(0) }, "read-ahead waits: the first song plays")
+            first = Date()
+            dry = PhoneMode.localDry()
+            await sleep(4)
+            check(second()?.cloud == true && aheadLines() == lines, "read-ahead waits: 4 s into the song the next one has not been asked for")
+            check(await wait(8) { second()?.cloud == nil }, "read-ahead waits: it is fetched after the song has sounded for 6 s (there \(f1(Date().timeIntervalSince(first))) s after the first sound)")
+            check(aheadLines() == lines + 1, "read-ahead waits: asked for once (\(aheadLines() - lines) times)")
+            check(await wait(seconds[0] + 10) { sounding(1) }, "read-ahead waits: the second song follows")
+            took = Date().timeIntervalSince(first)
+            check(PhoneMode.localDry() == dry && abs(took - seconds[0]) < 2,
+                  "and it came right at the end of the first, nothing ran dry (\(f1(took)) s after its first sound, the song is \(f1(seconds[0])) s long)")
+            await stop()
+
+            // (c) 还没响够 6 秒就暂停：暂停着不取；接着放，响够了才取
+            await away()
+            lines = aheadLines()
+            await store.playAlbum(a.id)
+            check(await wait(30) { sounding(0) }, "read-ahead, paused: the first song plays")
+            await sleep(1.5)
+            await store.toggle()
+            check(await wait(5) { store.state?.state == "paused" }, "read-ahead, paused: pause")
+            await sleep(7)
+            check(second()?.cloud == true && aheadLines() == lines, "read-ahead, paused: nothing is fetched while the song is paused before its 6 s")
+            await store.toggle()
+            let resumed = Date()
+            check(await wait(10) { second()?.cloud == nil }, "read-ahead, paused: once it plays on, the next song is fetched (there \(f1(Date().timeIntervalSince(resumed))) s after it went on)")
+            check(Date().timeIntervalSince(resumed) > 2.5, "read-ahead, paused: and not right when it went on: the song had not sounded for 6 s yet")
+            await stop()
+
+            // (d) “响了 30 秒再取”（这首没那么长），但剩下不到 8 秒就马上取：拖到离结尾 7 秒，马上去取，第二首照样接上
+            PhoneMode.aheadTiming(after: 30, near: 8)
+            await away()
+            lines = aheadLines()
+            await store.playAlbum(a.id)
+            check(await wait(30) { sounding(0) }, "read-ahead, near the end: the first song plays")
+            await sleep(2)
+            check(second()?.cloud == true && aheadLines() == lines, "read-ahead, near the end: not asked for at the start of the song")
+            await store.seek(seconds[0] - 7)
+            let sought = Date()
+            check(await wait(4) { second()?.cloud == nil }, "read-ahead, near the end: with 7 s left it is fetched at once (there \(f1(Date().timeIntervalSince(sought))) s after the seek)")
+            dry = PhoneMode.localDry()
+            check(await wait(15) { sounding(1) }, "read-ahead, near the end: the second song follows")
+            took = Date().timeIntervalSince(sought)
+            check(PhoneMode.localDry() == dry && took < 9.5, "and it came at the end of the first, nothing ran dry (\(f1(took)) s after the seek to 7 s before the end)")
+            await stop()
+            PhoneMode.aheadTiming()
+            PhoneLibrary.pretend(cloud: u0.path, seconds: nil)
+            PhoneLibrary.pretend(cloud: u1.path, seconds: nil)
+        } else { log("read-ahead: skipped (the first song is shorter than 16 s)") }
         // 第一首还在转（这里让它 12 秒才到手）的时候改点第二首：第二首早就转好了，应该马上响，不等第一首转完。
         // 1.1.0 (192) 以前要等：两回读歌排在同一条队列上
         if let al = lib.album(a.id), let u = lib.fileURL(al, a.tracks[0]) {

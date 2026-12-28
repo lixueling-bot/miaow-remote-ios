@@ -393,7 +393,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         var state: (Bool, Bool) { lock.lock(); defer { lock.unlock() }; return (done, failed) }
     }
 
-    /// 转盘正等着的那首歌，这会儿是不是正在从云上取回来（界面上好说一句“正在从云上取这首歌”）
+    /// 转盘正等着的那首歌，这会儿是不是正在从云上取回来（界面上好说一句“正在从云上下载这首歌…”）
     static var fetching: Int { countLock.lock(); defer { countLock.unlock() }; return count }
     private static let countLock = NSLock()
     private static var count = 0

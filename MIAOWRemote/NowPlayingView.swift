@@ -45,6 +45,8 @@ struct MiniPlayer: View {
 
     private func subtitle(_ s: PlayerState?) -> String {
         guard let s = s else { return L("正在连接…") }
+        // 等云上的歌：这一行放不下整句，说短的（等的是哪首，上一行写着）
+        if store.isPhone, s.preparing == true, s.status == PhoneMode.cloudWait { return PhoneMode.cloudWaitShort }
         if s.preparing == true, let p = s.pending { return L("正在准备：\(p.name)") }
         if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") { return L("演示模式 · 不会出声") }
         if store.isPhone, let n = s.notice { return n }       // 转盘没接上、转盘出错
