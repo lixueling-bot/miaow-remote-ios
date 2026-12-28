@@ -1203,6 +1203,44 @@ enum PhoneSelfTest {
         check(await wait(10) { !store.isPhone && store.api == nil }, "no transport, not chosen by hand, no computer known: back to the opening page by itself")
         await sleep(3)
         check(!store.isPhone && store.api == nil, "and it stays on the opening page")
+
+        // ---- “手机里的歌”里点一张专辑：手机就自己放它 ----
+        // 一台电脑也不认得，从首页打开的那一页里点
+        NotificationCenter.default.post(name: show, object: "open songs")
+        await sleep(2.5)
+        log("SHOT 19-open-songs-sheet")
+        await sleep(3)
+        store.openOnPhone(a.id)
+        check(await wait(6) { store.isPhone && store.info != nil }, "opening page: tapping an album in Songs on This Device makes the phone the player")
+        check(await wait(5) { store.albumToOpen == nil }, "and the main view opens that album")
+        await sleep(3)
+        log("SHOT 19b-open-tapped-album")
+        await sleep(3)
+        await sleep(5)
+        check(store.isPhone, "tapping an album counts as chosen by hand: the phone stays the player with no transport")
+        asked = Date()
+        await store.playAlbum(a.id)
+        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] && store.state?.output == "local" },
+              "play on that page: the first song sounds through the phone's own output")
+        log("first sound \(f1(Date().timeIntervalSince(asked))) s after play")
+        await store.stopPlay()
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone && store.api == nil }, "leaving returns to the opening page")
+        check(store.albumToOpen == nil, "nothing is left waiting to be opened")
+
+        // 连着电脑当遥控器，在文件夹那一页里点
+        do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player again: \(error.localizedDescription)"); return }
+        await shot("19c-folder-as-remote", page: a.folder.map { "folder \($0)" } ?? "folder")
+        store.openOnPhone(a.id)
+        check(await wait(6) { store.isPhone && store.info != nil }, "connected to a computer: tapping an album in a phone folder makes the phone the player")
+        check(await wait(5) { store.albumToOpen == nil }, "and the album opens on top of the folder page")
+        await sleep(3)
+        log("SHOT 19d-folder-tapped-album")
+        await sleep(3)
+        await sleep(5)
+        check(store.isPhone, "and it stays the player")
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone && store.info != nil }, "leaving returns to the computer")
         store.followsCable = false
     }
 

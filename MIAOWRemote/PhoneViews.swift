@@ -101,7 +101,11 @@ struct PhoneSongsView: View {
         } header: {
             Text("手机直连")
         } footer: {
-            Text("用 USB-C 线把转盘接到手机上，手机就能自己放这里的歌，不用开电脑；电脑上的 MIAOW 要是也开着，电脑里的专辑同样在专辑墙上，点了就边取边放。没接转盘时，手机是电脑的遥控器；想让手机自己出声（扬声器、耳机、蓝牙），点上面的“用手机自己的声音放”。放歌的时候请让 MIAOW 留在前台、屏幕亮着：手机一锁，卡就写不下去了。直连出了问题，把直连记录拷出来发给我们。")
+            // 没接转盘（现在发布过的固件都没有手机网卡，插上也算没接）：说平时怎么用手机听，直连还用不了。
+            // 真接上了：说怎么用。“留在前台”那句只在这时候说，等真机上锁屏放过了再去掉
+            Text(verbatim: plugged
+                 ? L("转盘接在这台手机上，手机直接放这里的歌，不用开电脑；电脑上的 MIAOW 要是也开着，电脑里的专辑同样在专辑墙上，点了就边取边放。从转盘放的时候，请先让 MIAOW 留在前台、屏幕亮着。直连出了问题，把直连记录拷出来发给我们。")
+                 : L("平时手机是电脑的遥控器。想用手机听：在下面添加一个文件夹，点开里面的专辑就能放，声音从扬声器、耳机或蓝牙出来，锁屏也接着放；从电脑下载到手机的专辑也一样。把转盘直接接到手机上放，要等转盘的固件支持，这样的固件还没有发布；现在的转盘插上来，这里仍然显示“没有接在手机上”。"))
         }
     }
 
@@ -143,12 +147,15 @@ struct PhoneSongsView: View {
         }
     }
 
-    /// 手机直连时点进这张专辑；连着电脑时，这张要是这台电脑上的，就点进电脑上的那张
+    /// 手机直连时点进这张专辑；连着电脑时，这张要是这台电脑上的，就点进电脑上的那张；
+    /// 别的情形（没连电脑，或者连着的不是它来的那台）：让手机自己放，打开这一张
     private func open(_ a: PhoneAlbum) {
         if store.isPhone {
             path.wrappedValue.append(AlbumRoute(id: a.id))
         } else if let r = a.remoteId, a.lib != nil, a.lib == store.info?.lib {
             path.wrappedValue.append(AlbumRoute(id: r))
+        } else {
+            store.openOnPhone(a.id)
         }
     }
 
@@ -315,7 +322,13 @@ struct PhoneFolderView: View {
             Button { path.wrappedValue.append(AlbumRoute(id: a.id)) } label: { PhoneAlbumRow(album: a, note: nil) }.foregroundStyle(.primary)
         } else {
             HStack(spacing: 8) {
-                PhoneAlbumRow(album: a, note: sent ? L("已存到电脑") : nil)
+                if PhoneMode.available {
+                    // 点这张专辑 = 让手机自己放它。一行里有两个按钮时各自都要写明样式，不然点哪儿都算两个一起点
+                    Button { store.openOnPhone(a.id) } label: { PhoneAlbumRow(album: a, note: sent ? L("已存到电脑") : nil) }
+                        .buttonStyle(.plain)
+                } else {
+                    PhoneAlbumRow(album: a, note: sent ? L("已存到电脑") : nil)
+                }
                 if canSend {
                     Button(sent ? "再存一次" : "存到电脑") {
                         guard let api = store.api else { return }

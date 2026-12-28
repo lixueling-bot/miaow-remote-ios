@@ -121,9 +121,22 @@ struct MainView: View {
                 .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $showNowPlaying) { NowPlayingView().environmentObject(store) }
+        .onAppear { openWanted() }
+        .onChange(of: store.albumToOpen) { _ in openWanted() }
+        .onChange(of: store.isPhone) { _ in openWanted() }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: PhoneSelfTest.show)) { n in show(n.object as? String ?? "") }
         #endif
+    }
+
+    /// “手机里的歌”里点的那张专辑（Store.openOnPhone）：手机已经换成自己放了，就在眼前这一栏里打开它。
+    /// 从首页点的，主界面这时才刚出来，开在“专辑”那一栏
+    private func openWanted() {
+        guard store.isPhone, store.info != nil, let id = store.albumToOpen else { return }
+        store.albumToOpen = nil
+        showNowPlaying = false
+        let at = tab
+        DispatchQueue.main.async { paths[at].append(AlbumRoute(id: id)) }
     }
 
     #if DEBUG

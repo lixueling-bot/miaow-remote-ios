@@ -50,6 +50,12 @@ struct ConnectView: View {
             case .songs: PhoneSongsSheet().environmentObject(store)
             }
         }
+        #if DEBUG
+        // 自检截图用："open songs" = 在首页上打开“手机里的歌”
+        .onReceive(NotificationCenter.default.publisher(for: PhoneSelfTest.show)) { n in
+            if (n.object as? String) == "open songs" { sheet = .songs }
+        }
+        #endif
         .onAppear {
             if text.isEmpty { text = store.server }
             if !scanned && !scanning { scan() }
@@ -347,6 +353,7 @@ private struct AddressSheet: View {
 /// 连接页上打开的“手机里的歌”：还没连任何播放器，也能先添加文件夹、看看下载了什么
 private struct PhoneSongsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var store: Store
 
     var body: some View {
         NavigationStack {
@@ -354,6 +361,8 @@ private struct PhoneSongsSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
+        // 在这一页点了专辑（或者“用手机自己的声音放”）：手机开始自己放，主界面出来，这一页自己收起
+        .onChange(of: store.api == nil) { none in if !none { dismiss() } }
     }
 }
 

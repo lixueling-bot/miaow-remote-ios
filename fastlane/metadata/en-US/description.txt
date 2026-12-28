@@ -7,7 +7,7 @@ Playing on the device itself needs no computer.
 BROWSE AND PLAY
 • Recently played albums at the top, swipe sideways to go back through them
 • Your whole library as a wall of album covers, sorted by title, artist, year or date added
-• Browse by most played, artist, composer, conductor, performer, label, genre or instrument (albums on the computer need MIAOW player 1.8.1 or later)
+• Browse by most played, artist, composer, conductor, performer, label, genre or instrument (albums on the computer need a MIAOW player newer than 1.8.0)
 • Play an album or a single track, or line up an album to play next
 • Play, pause, skip and repeat, with the current track always in view
 • Search artists, albums and tracks

@@ -2,9 +2,27 @@
 
 [中文](#使用帮助)
 
-MIAOW for iPhone and iPad controls the MIAOW music player on your computer. You need the player running on a Windows PC or a Mac: [download it here](https://github.com/lixueling-bot/miaow-player/releases).
+MIAOW for iPhone and iPad does two things. It is the remote for the MIAOW music player on your computer, and it can play the music stored on the device by itself.
 
-**No player yet?** Tap the small word “Demo” at the bottom of the first screen (“Try the demo” in older versions). The demo uses a made-up library and plays no sound.
+- **As a remote** you need the player running on a Windows PC or a Mac: [download it here](https://github.com/lixueling-bot/miaow-player/releases). See “Connect” below.
+- **To listen on the device alone** you need no computer. See “Listen on this device alone” below.
+
+**Just want a look?** Tap the small word “Demo” at the bottom of the first screen (“Try the demo” in older versions). The demo uses a made-up library and plays no sound.
+
+## Listen on this device alone
+
+1. On the first screen, tap **Music on this device**. Once the app is connected to a computer, the same page is under **More**.
+2. Tap **Add folder…** and pick a folder that holds your music, on the device or in iCloud Drive. Every folder with songs in it becomes one album. MIAOW only reads the folder: it copies nothing and deletes nothing.
+3. Open the folder, tap an album, then tap **Play**. The sound comes from the speaker, headphones or Bluetooth, and goes on when the screen is locked.
+
+Good to know:
+
+- It reads FLAC, ALAC, WAV, AIFF, MP3, AAC, APE, WavPack, TTA and DSD. An album stored as one file with a CUE sheet is split into songs.
+- Songs that are still in iCloud are downloaded when they are played.
+- On Wi-Fi the app looks up missing covers and credits. For that it sends the album's title, artist and song lengths to MIAOW's identification service, with no account and no device ID. To stop it, turn off **Find covers and credits** on the same page.
+- With MIAOW player 1.8.0 or later on the computer you can also copy albums to the device: open an album and choose **Download to this device** in the menu at the top right.
+- To go back to being the computer's remote, open **More → Music on this device** and tap **Back to the player on the computer**.
+- Playing through a MIAOW transport plugged straight into the device needs transport firmware that supports it. No such firmware has been released yet.
 
 ## Connect
 
@@ -29,9 +47,27 @@ MIAOW for iPhone and iPad controls the MIAOW music player on your computer. You 
 
 # 使用帮助
 
-iPhone 和 iPad 上的 MIAOW 用来遥控电脑上的 MIAOW 音乐播放器。电脑上要先装好播放器，Windows 和 Mac 都有：[在这里下载](https://github.com/lixueling-bot/miaow-player/releases)。
+iPhone 和 iPad 上的 MIAOW 有两种用法：给电脑上的 MIAOW 音乐播放器当遥控器，或者只用手机，放手机里的歌。
 
-**还没有播放器？** 点第一个页面最底下的小字“演示”（旧版本是“先看看演示”）。演示用的是编好的曲库，不会出声。
+- **当遥控器**：电脑上要先装好播放器，Windows 和 Mac 都有：[在这里下载](https://github.com/lixueling-bot/miaow-player/releases)。怎么连见下面的“连接”。
+- **只用手机听**：不需要电脑，见下面的“只用手机听”。
+
+**只想先看看？** 点第一个页面最底下的小字“演示”（旧版本是“先看看演示”）。演示用的是编好的曲库，不会出声。
+
+## 只用手机听
+
+1. 在第一个页面上点“手机里的歌”。已经连上电脑的话，这一页在“更多”里。
+2. 点“添加文件夹…”，选一个放着音乐的文件夹，手机上的、iCloud 云盘里的都可以。里面每个有歌的目录算一张专辑。MIAOW 只读这个文件夹，不拷贝，也不删里面的东西。
+3. 点开文件夹，点一张专辑，再点“播放”。声音从扬声器、耳机或蓝牙出来，锁屏也接着放。
+
+另外：
+
+- 能读 FLAC、ALAC、WAV、AIFF、MP3、AAC、APE、WavPack、TTA 和 DSD。整张专辑存成一个文件、带 CUE 的，会分成一首一首。
+- 还在 iCloud 上没下载的歌，放到的时候才下载。
+- 连着 Wi-Fi 时，缺封面或缺作曲、指挥、出版社的专辑会到 MIAOW 识别去补，发过去的是专辑名、艺人和每首歌的长度，没有账号，也没有设备编号。不想要可以在同一页关掉“自动找封面和资料”。
+- 电脑上的 MIAOW 播放器是 1.8.0 或更新的版本时，还可以把电脑里的专辑拷到手机：点开专辑，在右上角的菜单里点“下载到手机”。
+- 想回去当电脑的遥控器：更多 → 手机里的歌，点“回到电脑上的播放器”。
+- 把 MIAOW 转盘直接接到手机上放，需要转盘的固件支持，这样的固件还没有发布。
 
 ## 连接
 

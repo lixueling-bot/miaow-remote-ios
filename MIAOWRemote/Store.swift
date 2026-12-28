@@ -30,6 +30,8 @@ final class Store: ObservableObject {
         didSet { UserDefaults.standard.set(sort, forKey: "sort"); Task { await reloadAlbums() } }
     }
     @Published var toast: String?
+    /// “手机里的歌”里点了一张专辑、当时手机还不是自己在放：等换成手机放歌，主界面就打开这一张（MainView 盯着它）
+    @Published var albumToOpen: Int64?
 
     /// 这台播放器的其他地址（/v1/info 报的全部地址 + 电脑名.local），连不上时挨个试
     private var alternates: [String] = UserDefaults.standard.stringArray(forKey: "alternates") ?? []
@@ -105,7 +107,16 @@ final class Store: ObservableObject {
         Task {
             try? await connect(PhoneMode.url.absoluteString)
             switching = false
+            if !isPhone { albumToOpen = nil }       // 没换成：别留着，免得下回插线时凭空打开一张专辑
         }
+    }
+
+    /// “手机里的歌”里点了一张专辑：手机还在当遥控器（或者哪儿都没连）的话，先让手机自己放，再打开这一张。
+    /// 点专辑算手动选的，所以没接转盘也留在手机这边；下次打开 App 仍然先当遥控器
+    func openOnPhone(_ album: Int64) {
+        guard PhoneMode.available else { return }
+        albumToOpen = album
+        startPhone()
     }
 
     /// 退出手机直连：放开转盘，回到原来那台电脑（没有就回连接页）。
@@ -113,6 +124,7 @@ final class Store: ObservableObject {
     func leavePhone(byHand: Bool = true) {
         guard isPhone else { return }
         PhoneShelf.shared.set(computer: nil)
+        albumToOpen = nil
         localByHand = false
         stayRemote = byHand && PhoneMode.plugged
         let back = computer
