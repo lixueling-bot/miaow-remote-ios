@@ -1204,6 +1204,30 @@ enum PhoneSelfTest {
             await store.stopPlay()
             check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
         }
+        // 第一首真的在转（这里让它转得和放一样慢）的时候改点第二首：第一首没人要了，转换应该停下、半截的不留，
+        // 不跟现在要的那首抢处理器；回头再点第一首，从头重新转，照样放
+        if seconds[0] >= 6 {
+            let k0 = PhoneLibrary.pcmKey(a.tracks[0])
+            PhonePCM.shared.forget(k0)
+            PhonePCM.debugSlow = 1
+            let stopped = PhonePCM.shared.debugStopped
+            await store.playTrack(ids[0], single: false)
+            await sleep(1.5)
+            check(store.state?.playing != true || store.state?.preparing == true, "dropped conversion: the first song is still being converted after 1.5 s")
+            await store.playTrack(ids[1], single: false)
+            check(await wait(4) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[1] },
+                  "dropped conversion: the song chosen last sounds")
+            check(await wait(5) { PhonePCM.shared.debugStopped == stopped + 1 },
+                  "dropped conversion: the conversion nobody waits for was stopped (\(PhonePCM.shared.debugStopped - stopped) times)")
+            check(!PhonePCM.shared.has(k0, frames: a.tracks[0].frames), "dropped conversion: it left no converted file behind")
+            PhonePCM.debugSlow = 0
+            await store.playTrack(ids[0], single: false)
+            check(await wait(10) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] },
+                  "dropped conversion: chosen again, the first song is converted anew and plays")
+            check(PhonePCM.shared.has(k0, frames: a.tracks[0].frames), "dropped conversion: and now its converted file is there")
+            await store.stopPlay()
+            check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        } else { log("dropped conversion: skipped (the first song is shorter than 6 s)") }
         // 下一首、上一首、停
         await store.playAlbum(a.id)
         check(await wait(30) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "play again")

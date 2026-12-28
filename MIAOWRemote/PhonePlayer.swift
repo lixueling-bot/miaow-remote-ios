@@ -694,6 +694,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             let d = try lib.pcm(key: track.key, from: frame, count: count)
             if readNote.value != nil { readNote.value = nil }
             return d
+        } catch PhonePCMError.dropped {
+            // 这首转到一半，人改点了别的歌，就让它停下了：不是读不出来，不记，也不报
+            throw PhonePCMError.dropped
         } catch {
             // 读不出来的原因里，有的要原话告诉人：转出来的声音不对、没有放；读过的歌被系统收回云上，这会儿又取不下来
             readNote.value = (error as? PhonePCMError)?.told == true ? error.localizedDescription : nil

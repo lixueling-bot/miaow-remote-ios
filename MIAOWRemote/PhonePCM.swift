@@ -28,6 +28,17 @@ final class PhonePCM {
     /// 每首歌一把锁：同一首只解一次。一首正在解（高采样率的长歌可能十几秒）只占着它自己的这把，
     /// 别的已经解好的歌照常读：手机自己出声时，下一首在解，正在放的这首不能因此断
     private var gates: [String: NSLock] = [:]
+    /// 每首歌这会儿有几处在等它（正在解它的那一处也算）。拿着 lock 动
+    private var waiting: [String: Int] = [:]
+    /// 没人要了、解到一半该停下的那几首（见 drop）。拿着 lock 动
+    private var unwanted = Set<String>()
+    #if DEBUG
+    /// 自检用：让解歌慢下来，一秒的声音要解这么多秒（真手机上高采样率的长歌要解好几秒，模拟器里一下就完）
+    static var debugSlow = 0.0
+    /// 自检用：解到一半因为没人要而停下的一共几回
+    private var stopped = 0
+    var debugStopped: Int { lock.lock(); defer { lock.unlock() }; return stopped }
+    #endif
     private let dir: URL
     private var handles: [String: FileHandle] = [:]
     /// 缓存最多占这么多，超了先删最久没用的
@@ -58,6 +69,15 @@ final class PhonePCM {
     /// 从第 frame 帧起的 count 帧（每帧 4 字节：左右各 16 位，低字节在前）。
     /// 第一次读一首歌要把整首解出来，这段时间只占着这首歌自己的锁（见 gates）
     func read(key: String, source: () throws -> Source, from frame: Int, count: Int) throws -> [UInt8] {
+        lock.lock()
+        waiting[key, default: 0] += 1
+        unwanted.remove(key)                // 又有人要这首了：正在解的那一处接着解完
+        lock.unlock()
+        defer {
+            lock.lock()
+            if let n = waiting[key] { waiting[key] = n > 1 ? n - 1 : nil }
+            lock.unlock()
+        }
         let gate = self.gate(key)
         gate.lock()
         defer { gate.unlock() }
@@ -69,6 +89,15 @@ final class PhonePCM {
         var out = [UInt8](try h.read(upToCount: count * 4) ?? Data())
         if out.count < count * 4 { out.append(contentsOf: [UInt8](repeating: 0, count: count * 4 - out.count)) }
         return out
+    }
+
+    /// 这首不要了（人改点了别的歌）：它要是正在解、又只有那一处在等它，解到下一块就停下，半截的不留。
+    /// 手机只有两个快的核，不要的那首接着解，现在要的这首就解得慢。别处也在等它（比如它正好是提前读的下一首）就不停；
+    /// 停下以后再有人要它，从头重新解
+    func drop(_ key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if waiting[key] == 1 { unwanted.insert(key) }
     }
 
     private func gate(_ key: String) -> NSLock {
@@ -96,7 +125,21 @@ final class PhonePCM {
             let started = Date()
             try s.prepare?()
             let fetched = Date()
-            try PhonePCM.decode(s, to: file)
+            do {
+                try PhonePCM.decode(s, to: file) { [self] in
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return unwanted.contains(key)
+                }
+            } catch PhonePCMError.dropped {
+                DirectLog.add(String(format: "song dropped %.1f s into getting it ready: another one was chosen", Date().timeIntervalSince(started)))
+                #if DEBUG
+                lock.lock()
+                stopped += 1
+                lock.unlock()
+                #endif
+                throw PhonePCMError.dropped
+            }
             // 记下解这首花了多久：真手机上转换要几秒，只有从这里看得到
             DirectLog.add(String(format: "song ready: %.0f s of sound took %.1f s (%.1f s of them waiting for the file)",
                                  Double(s.frames) / 44100, Date().timeIntervalSince(started), fetched.timeIntervalSince(started)))
@@ -203,8 +246,9 @@ final class PhonePCM {
         }
     }
 
-    /// 整首解成 PCM 写到 file。帧数对不上、SHA 对不上都算失败，不留半截文件
-    private static func decode(_ s: Source, to file: URL) throws {
+    /// 整首解成 PCM 写到 file。帧数对不上、SHA 对不上都算失败，不留半截文件。
+    /// stop：每写一块之前问一次，答“是”（这首没人要了）就停下，报 dropped
+    private static func decode(_ s: Source, to file: URL, stop: @escaping () -> Bool) throws {
         let tmp = file.appendingPathExtension("part")
         FileManager.default.createFile(atPath: tmp.path, contents: nil)
         let out = try FileHandle(forWritingTo: tmp)
@@ -216,9 +260,13 @@ final class PhonePCM {
             if !ok { try? FileManager.default.removeItem(at: tmp) }
         }
         func put(_ d: Data) throws {
+            if stop() { throw PhonePCMError.dropped }
             let room = (s.frames - written) * 4
             let part = d.count > room ? d.prefix(room) : d
             if part.isEmpty { return }
+            #if DEBUG
+            if PhonePCM.debugSlow > 0 { Thread.sleep(forTimeInterval: Double(part.count / 4) / 44100 * PhonePCM.debugSlow) }
+            #endif
             hash.update(data: part)
             try out.write(contentsOf: part)
             written += part.count / 4
@@ -382,6 +430,8 @@ final class PhonePCM {
 
 enum PhonePCMError: LocalizedError, Equatable {
     case unreadable, length, changed, garbled, cloud, computer
+    /// 解到一半，人改点了别的歌，这首没人要了就停下了（PhonePCM.drop）。不是这首歌有毛病，不报给人
+    case dropped
     /// 电脑答了话，但给不出这首歌（源文件不在了、它转不了这种格式）：带着电脑说的原因。
     /// skip：电脑说这个文件它读不出来（再问也一样），接着放的时候跳过这首；不是的话（它一直没备好）停在这首
     case source(String, skip: Bool)
@@ -403,7 +453,7 @@ enum PhonePCMError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .unreadable: return L("手机读不了这个文件")
+        case .unreadable, .dropped: return L("手机读不了这个文件")
         case .length: return L("这首歌的长度和记下的不一样，请重新扫描文件夹或重新下载")
         case .changed: return L("这首歌解出来和电脑上的不一样，请重新下载")
         case .garbled: return L("这首歌转出来的声音和原来的对不上，没有放。请把直连记录发给我们")

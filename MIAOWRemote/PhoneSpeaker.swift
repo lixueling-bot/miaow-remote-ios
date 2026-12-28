@@ -52,6 +52,7 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     private var feedDone = false             // 这一串都排完了
     private var feedFailed = false           // 后面那首读不出来：放到那里就停下报错
     private var reading: Int?               // 正在读的那一块是哪一回（gen）要的；没在读是 nil
+    private var readingKey = ""              // 那一块是哪首歌的
     private var warmed = ""                  // 已经提前读过的下一首
     private var queued = 0                   // 排进去还没响完的帧数
     private var at = 0                       // 正在响的那首响到第几帧（上一块响完时）
@@ -276,10 +277,16 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         let g = gen, i = feedIndex, s0 = slide, from = feedFrame, t = tracks[i]
         let n = min(chunk, t.frames - from)
         // 上一回（点别的歌、拖进度以前）要的那一块还没读回来：多半卡在把整首转出来上，高采样率的长歌要十几秒。
-        // 不等它，另开一条读现在要的；那一块读回来就不要了，转好的那份留着，回头再放那首就不用再转。
+        // 不等它，另开一条读现在要的；那一块读回来就不要了。
         // 1.1.0 (192) 以前是等的：转换的时候改点别的歌，要等旧的那首转完才有声音
-        if reading != nil { reader = DispatchQueue(label: "miaow.phone.speaker.read") }
+        if reading != nil {
+            reader = DispatchQueue(label: "miaow.phone.speaker.read")
+            // 旧的那首要是往后也用不上（不是现在要的这首，也不是紧跟着的下一首），让它别转了：手机只有两个快的核，
+            // 连着点几首高采样率的长歌，几首一起转，最后点的那首就慢。还是这首（拖进度）、是下一首的，接着转完留着用
+            if readingKey != t.key, !(tracks.indices.contains(i + 1) && tracks[i + 1].key == readingKey) { PhonePCM.shared.drop(readingKey) }
+        }
         reading = g
+        readingKey = t.key
         reader.async { [weak self] in
             let pcm = try? provider.read(track: t, from: from, count: n)
             self?.queue.async {
