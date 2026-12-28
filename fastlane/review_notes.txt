@@ -1,17 +1,28 @@
-MIAOW is a companion app for the MIAOW music player, a free desktop app for Windows and macOS (https://github.com/lixueling-bot/miaow-player/releases).
+MIAOW is a companion app for the MIAOW music player, a free desktop app for Windows and macOS (https://github.com/lixueling-bot/miaow-player/releases). From version 1.1.0 it can also play music on the iPhone or iPad itself.
 
-HOW TO REVIEW WITHOUT THE PLAYER
+HOW TO REVIEW WITHOUT THE PLAYER (remote control)
 1. Open the app. At the very bottom of the first screen, below "Enter address" and "How to connect", tap the small gray word "Demo".
-2. Every page now works with a built-in sample library: albums, artists, search, now playing, queue, editing album info, changing a cover and identifying an album.
+2. Every page now works with a built-in sample library: albums, Browse, search, now playing, queue, editing album info, changing a cover and identifying an album.
 3. To leave the demo, go to More > "Leave demo and connect to a player".
+The demo plays no sound. This is expected: as a remote control, the music plays on the computer.
 
-The demo plays no sound. This is expected: the app is a remote control, and music always plays on the computer, never on the phone.
+NEW IN 1.1.0: PLAYING ON THE DEVICE (this is what the audio background mode is for)
+1. Put a few music files (for example MP3, M4A or FLAC) in a folder in the Files app, on the device or in iCloud Drive.
+2. On the first screen tap "Music on this device" (when connected or in the demo: More > "Music on this device"), then "Add folder…" and choose that folder. The app only keeps a reference to the folder; it does not copy or delete files.
+3. Tap "Play through this device's own sound". The albums appear on the album wall. Play one: the sound comes from the speaker, headphones or Bluetooth.
+4. Lock the screen or switch to another app: the music carries on, and the Lock Screen shows the title with pause, next and previous.
 
-PERMISSIONS
-- Local Network: to find and connect to the player on the same Wi-Fi (Bonjour service _miaow._tcp, HTTP to a private address).
+MIAOW TRANSPORT OVER USB-C ("Direct mode")
+The MIAOW transport is the user's own audio hardware (a digital transport that plays from flash-memory cartridges). With firmware that supports it, the transport can be plugged into the iPhone or iPad with a USB-C cable. It appears as a standard USB network adapter (no MFi accessory protocol), and the app sends the music to it over that link. In this mode the sound comes out of the transport, not out of the phone. The app keeps its audio session active meanwhile, without producing sound of its own, so that it can go on sending the next songs and show the Lock Screen controls when the screen is locked. This mode cannot be tried without the hardware; "Connection test" and "Copy direct play record" on the same page are for users who need support.
+
+NETWORK
+- Local Network: to find and connect to the player on the same Wi-Fi (Bonjour service _miaow._tcp, HTTP to a private address), and to talk to a transport plugged into the device.
+- For albums in folders on the device, the app asks our album identification service for a cover and for credits (composer, conductor, performers, label). It sends the album title, the artist and the track lengths, with no account and no device identifier, only on Wi-Fi. The switch "Find covers and credits" in "Music on this device" turns it off.
+
+OTHER PERMISSIONS
 - Camera: only to scan the QR code shown by the player. Please use the demo if you have no player.
 - Photos: uses the system picker, only when the user changes an album cover.
 
-"Cartridges" (More > Cartridges) are flash-memory cartridges in the user's own audio hardware connected to the computer. The app only shows their status.
+"Cartridges" (More > Cartridges) are flash-memory cartridges in the user's own audio hardware. The app only shows their status.
 
 No login is required. All albums and artists in the demo and in the screenshots are fictional.

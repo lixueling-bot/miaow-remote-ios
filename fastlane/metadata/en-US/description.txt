@@ -1,14 +1,22 @@
-MIAOW turns your iPhone or iPad into a remote control for the MIAOW music player on your Windows PC or Mac.
+MIAOW turns your iPhone or iPad into a remote control for the MIAOW music player on your Windows PC or Mac. It can also play music by itself.
 
 WHAT YOU NEED
-The free MIAOW player running on a computer at home, with your phone on the same Wi-Fi. Download it from https://github.com/lixueling-bot/miaow-player/releases
+As a remote: the free MIAOW player running on a computer at home, with your phone on the same Wi-Fi. Download it from https://github.com/lixueling-bot/miaow-player/releases
+Playing on the device itself needs no computer.
 
 BROWSE AND PLAY
 • Recently played albums at the top, swipe sideways to go back through them
 • Your whole library as a wall of album covers, sorted by title, artist, year or date added
+• Browse by most played, artist, composer, conductor, performer, label, genre or instrument (albums on the computer need MIAOW player 1.8.1 or later)
 • Play an album or a single track, or line up an album to play next
 • Play, pause, skip and repeat, with the current track always in view
 • Search artists, albums and tracks
+
+PLAY ON THE DEVICE
+• Add folders from this device, iCloud Drive included, or download albums from your computer
+• Listen through the speaker, headphones or Bluetooth, and keep listening with the screen locked
+• Reads FLAC, ALAC, WAV, AIFF, MP3, AAC, APE, WavPack, TTA and DSD, and splits single-file albums with a CUE sheet
+• Missing covers, composers, conductors and labels are filled in while on Wi-Fi
 
 CARTRIDGE LIBRARY
 • If you use the MIAOW cartridge hardware, the player looks after the cartridges for you. To see each slot, open More → Cartridges
@@ -25,4 +33,4 @@ ON IPAD
 • In landscape, the album wall and Now Playing sit side by side
 
 PRIVATE
-No account, no ads, no analytics. The app talks only to the player on your own network.
+No account, no ads, no analytics. As a remote, the app talks only to the player on your own network. To find covers and credits for albums on the device, it sends the album title, the artist and the track lengths to the MIAOW identification service, with no account or device identifier. You can turn this off.
