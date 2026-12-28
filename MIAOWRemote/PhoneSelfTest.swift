@@ -1222,9 +1222,11 @@ enum PhoneSelfTest {
             check(!PhonePCM.shared.has(k0, frames: a.tracks[0].frames), "dropped conversion: it left no converted file behind")
             PhonePCM.debugSlow = 0
             await store.playTrack(ids[0], single: false)
-            check(await wait(10) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] },
-                  "dropped conversion: chosen again, the first song is converted anew and plays")
-            check(PhonePCM.shared.has(k0, frames: a.tracks[0].frames), "dropped conversion: and now its converted file is there")
+            // 刚点完的一瞬间，状态里还是上一首“正在放”的样子（出声那边还没来得及说“正在准备”），不能只看状态：
+            // 等转好的那份真的出现，再等这首的声音真的排进去
+            check(await wait(10) { PhonePCM.shared.has(k0, frames: a.tracks[0].frames) }, "dropped conversion: chosen again, the first song is converted anew")
+            check(await wait(5) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] && PhoneMode.localFrames(a.tracks[0]) > 0 },
+                  "dropped conversion: and its sound goes to the output (\(PhoneMode.localFrames(a.tracks[0])) frames)")
             await store.stopPlay()
             check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
         } else { log("dropped conversion: skipped (the first song is shorter than 6 s)") }
