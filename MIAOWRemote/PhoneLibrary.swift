@@ -99,6 +99,11 @@ struct PhoneAlbum: Codable, Identifiable, Hashable {
     var own: AlbumTags?
     // 文件夹的：那些读过没有。没记 = 还没读（新扫出来的、歌重新读过的、老版本留下的）；1 = 读过了
     var credits: Int?
+    // 文件夹的：MIAOW 识别认出它是哪张唱片（唱片号）；那张唱片是谁作的曲、谁指挥、谁演奏、哪家出版的（歌里没写的用这份）；
+    // 什么时候问的（问过了说没有的 30 天内不再问）
+    var release: String?
+    var looked: AlbumTags?
+    var lookAsked: Int64?
 
     var seconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
 }
@@ -518,7 +523,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     /// 第二步：按每首歌的长度、专辑名和艺人去 MIAOW 识别问。认出来的换上它给的封面；认不出来、连不上的，现成的封面不动。
     /// 只问、不传任何东西上去。一次一张，一秒一张；问过了说没有的 30 天内不再问；连不上、那边忙就先停，
     /// 下次扫描或者打开 App 再接着问。每首歌的长度都知道了才问（还在云上没读过的专辑先用现成的）。
-    /// “自动找封面”关着时只做第一步
+    /// “自动找封面和资料”关着时只做第一步。
+    /// 认出来的专辑，接着问它是谁作的曲、谁指挥、谁演奏、哪家出版的（askCredits）：也是一次一张、每张只问一次
     func findCovers() {
         guard startLooking() else { return }
         Task.detached(priority: .utility) { [self] in
@@ -553,7 +559,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                                         exact: a.tracks.allSatisfy { $0.sampleRate == 44100 })
             var got = false
             var small: String?
-            switch await CoverLookup.find(ask) {
+            let both = await CoverLookup.findBoth(ask)
+            switch both.answer {
             case let .found(image, release, how, larger):
                 // 专辑自己有封面的，只有凭每首歌的长度认出来才换；光凭名字对上的可能是另一个版本，不拿它盖掉自己的
                 if let mine = album(a.id), mine.hasCover, how != "lengths" || mine.coverSource == "pc" {
@@ -584,11 +591,75 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                     i.albums[k].coverRelease = small
                     i.albums[k].coverSource = "id"
                 }
+                // 没认出是哪张唱片：演职员也就没处问，记下问过了
+                if both.known == nil { i.albums[k].lookAsked = now }
             }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            // 认出来了：顺着问它是谁作的曲、谁指挥、谁演奏、哪家出版的（电脑里也有的那些照电脑的，不问）
+            if let known = both.known, album(a.id)?.twin == nil {
+                guard await askCredits(a, known: (known.id, known.discs, known.tracks)) else { return }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        // 封面早先问过的（老版本问的、已经有封面的）：演职员还没问过的补问一次
+        var seen: Set<Int64> = []
+        while PhoneLibrary.findsCovers, !askedAgain {
+            let now = Int64(Date().timeIntervalSince1970)
+            guard let a = albums.first(where: { a in
+                guard a.kind == .folder, a.twin == nil, !seen.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
+                guard let asked = a.lookAsked else { return true }
+                return a.looked == nil && now - asked > 30 * 86400
+            }) else { break }
+            seen.insert(a.id)
+            guard await askCredits(a, known: nil) else { return }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         #endif
     }
+
+    #if canImport(MiaowDirect)
+    /// 这张专辑是谁作的曲、谁指挥、谁演奏、哪家出版的：去 MIAOW 识别问（“分类”那一栏用；歌里自己写了的以歌里的为准）。
+    /// known 是认出来的唱片（唱片号、它有几碟、几首）；没给就先去认一次（只问、不取图）。只问、不传任何东西上去；
+    /// 问过了说没有的 30 天内不再问。几十碟的大套装只问得到出版社（带着演职员的回答有好几兆，服务器也吃力）。
+    /// 回 false = 那边忙、连不上：这一轮先停
+    private func askCredits(_ a: PhoneAlbum, known: (id: String, discs: Int, tracks: Int)?) async -> Bool {
+        let ask = CoverLookup.Album(title: a.title, artist: a.artist, frames: a.tracks.map { $0.frames },
+                                    exact: a.tracks.allSatisfy { $0.sampleRate == 44100 })
+        var found = known
+        if found == nil {
+            switch await CoverLookup.recognise(ask) {
+            case let .release(id, _, discs, tracks): found = (id, discs, tracks)
+            case .none: break
+            case let .failed(why):
+                DirectLog.add("credits lookup put off: \(why)")
+                return false
+            }
+            if found != nil { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        }
+        let release = found?.id
+        var looked: AlbumTags?
+        if let r = release {
+            switch await CoverLookup.credits(release: r, album: ask, discs: found?.discs ?? 0, tracks: found?.tracks ?? 0) {
+            case let .found(c):
+                func list(_ l: [String]) -> [String]? { l.isEmpty ? nil : l }
+                looked = AlbumTags(id: a.id, composers: list(c.composers), conductors: list(c.conductors), performers: list(c.performers), labels: list(c.labels))
+                DirectLog.add("credits found (\(r)): \(c.composers.count) composers, \(c.conductors.count) conductors, \(c.performers.count) performers, \(c.labels.count) labels")
+            case .none: break
+            case let .failed(why):
+                DirectLog.add("credits lookup put off: \(why)")
+                return false
+            }
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        change { i in
+            guard let k = i.albums.firstIndex(where: { $0.id == a.id }) else { return }
+            i.albums[k].release = release
+            i.albums[k].looked = looked
+            i.albums[k].lookAsked = now
+        }
+        return true
+    }
+    #endif
 
     /// 现在是不是连着 Wi-Fi（或者网线），不是手机流量、不是别人的热点
     static func onWiFi() async -> Bool {
@@ -1818,6 +1889,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         a.pcCover = old?.pcCover
         a.own = old?.own
         a.credits = reread ? nil : old?.credits
+        // 歌换过了（重新读过）：是哪张唱片要重新认
+        if !reread { a.release = old?.release; a.looked = old?.looked; a.lookAsked = old?.lookAsked }
         return a
     }
 }

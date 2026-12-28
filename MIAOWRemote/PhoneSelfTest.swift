@@ -1075,6 +1075,15 @@ enum PhoneSelfTest {
               "the album the service knows by its name only keeps its own picture (\(sheet()?.coverSource ?? "-"), cover changed \((sheet()?.coverRev ?? 0) - sheetRev) times)")
         let without = mine().filter { !$0.hasCover }
         check(without.count == mine().count - 2, "the albums the service does not know stay without a cover (\(without.map { $0.path ?? "" }.joined(separator: ", ")))")
+        // 认出来的专辑：接着问它是谁作的曲、谁指挥、谁演奏、哪家出版的（“分类”那一栏用）
+        check(await wait(40) { mine().allSatisfy { $0.lookAsked != nil } }, "every album was asked who made it, or noted as not recognised")
+        let who = two()?.looked
+        func said(_ l: [String]?) -> String { l?.joined(separator: " | ") ?? "-" }
+        check(two()?.release != nil && who?.composers == ["识别来的作曲家"] && who?.conductors == ["识别来的指挥"] && who?.labels == ["识别来的厂牌"],     // 不翻译
+              "the album the service knows by its track lengths gets composer, conductor and label from it (\(said(who?.composers)) / \(said(who?.conductors)) / \(said(who?.labels)))")
+        check(who?.performers == ["识别来的乐团"], "and who plays: the orchestra on every track, not the guest on one, not the engineer (\(said(who?.performers)))")     // 不翻译
+        check(sheet()?.release != nil && sheet()?.looked == nil, "a release the service has nothing of this kind for leaves the album as it is (release \(sheet()?.release ?? "-"))")
+        check(mine().filter { $0.path != "Two Discs" }.allSatisfy { $0.looked == nil } && mine().filter { $0.release != nil }.count == 2, "the albums the service does not know get nothing")
         if let a = mine().first(where: { $0.path == "Two Discs" }) {
             check(lib.coverData(a) != nil && UIImage(data: lib.coverData(a) ?? Data()) != nil, "the cover is a picture the app can show")
             // 给的是小图：点开这张专辑时再要一张大的，要到了就不再要
@@ -1084,11 +1093,12 @@ enum PhoneSelfTest {
             check(await wait(20) { lib.album(a.id)?.coverRelease == nil && (lib.album(a.id)?.coverRev ?? 0) > rev }, "opening the album brings the larger picture")
         }
         // 再扫一遍：问过的不再问，封面还在
-        let asked = mine().map { $0.coverAsked }
+        let asked = mine().map { $0.coverAsked }, looks = mine().map { $0.lookAsked }
         await lib.rescan(fid)
         await sleep(4)
         check(mine().map { $0.coverAsked } == asked && two()?.hasCover == true && two()?.coverSource == "id" && sheet()?.coverSource == "dir",
               "scanning again keeps the service's cover (the directory's picture does not take it back) and asks nothing a second time")
+        check(mine().map { $0.lookAsked } == looks && two()?.looked == who, "and keeps who made the album, without asking again")
         await shot("23-covers-folder", page: "folder \(fid)")
         #else
         log("this build has no direct module: covers are not looked up, skipped")

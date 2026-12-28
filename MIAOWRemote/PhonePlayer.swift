@@ -984,14 +984,12 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 // 电脑记下的名字归在那边的艺人名下（电脑不在时这张专辑显示的也是那个名字）
                 if d["artist"] == nil || (d["artist"] as? String)?.isEmpty == true, let n = a.twin?.artist, !n.isEmpty { d["artist"] = n }
             } else {
-                // 电脑里没有这张：照手机自己从歌里读出来的
-                if let o = a.own {
-                    if let l = o.composers { d["composers"] = l }
-                    if let l = o.conductors { d["conductors"] = l }
-                    if let l = o.performers { d["performers"] = l }
-                    if let l = o.labels { d["labels"] = l }
-                }
-                if d["labels"] == nil, let l = a.label, !l.isEmpty { d["labels"] = [l] }
+                // 电脑里没有这张：照手机自己从歌里读出来的；歌里没写的那几样，照 MIAOW 识别认出的那张唱片的
+                func pick(_ mine: [String]?, _ theirs: [String]?) -> [String]? { mine?.isEmpty == false ? mine : (theirs?.isEmpty == false ? theirs : nil) }
+                if let l = pick(a.own?.composers, a.looked?.composers) { d["composers"] = l }
+                if let l = pick(a.own?.conductors, a.looked?.conductors) { d["conductors"] = l }
+                if let l = pick(a.own?.performers, a.looked?.performers) { d["performers"] = l }
+                if let l = pick(a.own?.labels ?? a.label.flatMap { $0.isEmpty ? nil : [$0] }, a.looked?.labels) { d["labels"] = l }
                 if let g = Groups.genreKey(ofTag: a.genre) { d["genre"] = g }
             }
             count(&d, plays[a.id], theirs)

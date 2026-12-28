@@ -160,14 +160,14 @@ struct PhoneSongsView: View {
             if !lib.folders.isEmpty {
                 Button("重新扫描") { Task { await lib.rescan() } }.disabled(!lib.progress.isEmpty)
                 if PhoneMode.available {
-                    Toggle("自动找封面", isOn: Binding(get: { findCovers }, set: { findCovers = $0; PhoneLibrary.findsCovers = $0; if $0 { lib.findCovers() } }))
+                    Toggle("自动找封面和资料", isOn: Binding(get: { findCovers }, set: { findCovers = $0; PhoneLibrary.findsCovers = $0; if $0 { lib.findCovers() } }))
                 }
             }
         } header: {
             Text("手机上的文件夹")
         } footer: {
             Text(verbatim: L("只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在手机直连时出现在专辑墙上。")
-                 + (lib.folders.isEmpty || !PhoneMode.available ? "" : " " + L("封面先到 MIAOW 识别找；找不到的，用歌里带的或者专辑目录里的图片。")))
+                 + (lib.folders.isEmpty || !PhoneMode.available ? "" : " " + L("封面先到 MIAOW 识别找；找不到的，用歌里带的或者专辑目录里的图片。作曲、指挥、演奏者、出版社，歌里没写的也到那里找。")))
         }
     }
 }

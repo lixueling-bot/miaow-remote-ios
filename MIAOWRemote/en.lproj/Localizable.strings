@@ -319,8 +319,8 @@
 "有 %lld 个歌的文件里面不是音乐（每个都不到 4 KB，多半是下载失败时留下的）。" = "Music files that hold no music: %lld (each under 4 KB, most likely left behind by a failed download).";
 "开源许可" = "Open-source licences";
 "MIAOW 读下面这几种格式时用了这些开源代码。按它们的许可，原文附在这里。" = "MIAOW uses this open-source code to read the formats below. Their licences are reproduced here as they require.";
-"自动找封面" = "Find missing covers";
-"封面先到 MIAOW 识别找；找不到的，用歌里带的或者专辑目录里的图片。" = "Covers come from MIAOW's lookup service first. Albums it doesn't know use the picture inside the songs or in the album's folder.";
+"自动找封面和资料" = "Find covers and credits";
+"封面先到 MIAOW 识别找；找不到的，用歌里带的或者专辑目录里的图片。作曲、指挥、演奏者、出版社，歌里没写的也到那里找。" = "Covers come from MIAOW's lookup service first. Albums it doesn't know use the picture inside the songs or in the album's folder. Composer, conductor, performers and label are looked up there too when the songs don't say.";
 "用手机自己的声音放" = "Play through this device's own sound";
 "手机自己放：没有接转盘，“手机里的歌”从手机自己出声。" = "Playing by itself: no transport is connected, so Songs on This Device play through the device's own sound.";
 "转盘拔掉了，已退出手机直连" = "The transport was unplugged. Direct play has ended.";
