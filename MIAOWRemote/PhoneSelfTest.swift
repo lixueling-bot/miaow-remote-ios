@@ -17,6 +17,8 @@ enum PhoneSelfTest {
     static let show = Notification.Name("PhoneSelfTest.show")
     /// “手机里的歌”那一页要翻到最底下再截图
     @MainActor static var songsEnd = false
+    /// 主界面替“手机里的歌”打开一张专辑时记下：开在第几栏、它底下压着几页（"tab 3 under 2"）
+    @MainActor static var opened = ""
 
     static func runIfAsked(_ store: Store) {
         guard let desktop = UserDefaults.standard.string(forKey: "phoneSelfTest") else { return }
@@ -1210,9 +1212,11 @@ enum PhoneSelfTest {
         await sleep(2.5)
         log("SHOT 19-open-songs-sheet")
         await sleep(3)
+        opened = ""
         store.openOnPhone(a.id)
         check(await wait(6) { store.isPhone && store.info != nil }, "opening page: tapping an album in Songs on This Device makes the phone the player")
         check(await wait(5) { store.albumToOpen == nil }, "and the main view opens that album")
+        check(opened == "tab \(AppSection.albums.rawValue) under 0", "on the Albums tab, straight on the album wall (\(opened))")
         await sleep(3)
         log("SHOT 19b-open-tapped-album")
         await sleep(3)
@@ -1230,10 +1234,13 @@ enum PhoneSelfTest {
 
         // 连着电脑当遥控器，在文件夹那一页里点
         do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player again: \(error.localizedDescription)"); return }
+        await sleep(3)          // 主界面刚换上来：等它摆好了再叫它翻页，不然这一声它听不到
         await shot("19c-folder-as-remote", page: a.folder.map { "folder \($0)" } ?? "folder")
+        opened = ""
         store.openOnPhone(a.id)
         check(await wait(6) { store.isPhone && store.info != nil }, "connected to a computer: tapping an album in a phone folder makes the phone the player")
-        check(await wait(5) { store.albumToOpen == nil }, "and the album opens on top of the folder page")
+        check(await wait(5) { store.albumToOpen == nil }, "and the main view opens that album")
+        check(opened == "tab \(AppSection.more.rawValue) under 2", "on top of the folder page, on the More tab (\(opened))")
         await sleep(3)
         log("SHOT 19d-folder-tapped-album")
         await sleep(3)

@@ -136,6 +136,9 @@ struct MainView: View {
         store.albumToOpen = nil
         showNowPlaying = false
         let at = tab
+        #if DEBUG
+        PhoneSelfTest.opened = "tab \(at) under \(paths[at].count)"       // 自检要知道开在了哪一栏、底下压着几页
+        #endif
         DispatchQueue.main.async { paths[at].append(AlbumRoute(id: id)) }
     }
 
