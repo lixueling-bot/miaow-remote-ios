@@ -20,6 +20,7 @@ final class PhoneShelf: @unchecked Sendable {
     private var trackAlbum: [Int64: Int64] = [:]    // 电脑上的曲目号 → 专辑号（专辑页、搜歌结果里见过的）
     private var tagsOK = false                  // 它给不给每张专辑归类用的字段（/v1/albums/tags，电脑版 1.8.1 起）
     private var tagList: [Int64: [String: Any]] = [:]   // 那些字段，按电脑上的专辑号
+    private var tagsIn = false                  // 那些字段这一轮取到过
     private var others: [API] = []              // 这台电脑的其他地址（它换了 IP 时用）
     private var first: URL?                     // Store 给的那个地址
     private var loop: Task<Void, Never>?
@@ -44,6 +45,7 @@ final class PhoneShelf: @unchecked Sendable {
         trackAlbum = [:]
         tagsOK = false
         tagList = [:]
+        tagsIn = false
         if online { online = false; changes += 1 }
         guard api != nil else { return }
         let mine = round
@@ -168,7 +170,11 @@ final class PhoneShelf: @unchecked Sendable {
         }
         if dirs(t) != dirs(tagList) { changes += 1 }
         tagList = t
+        tagsIn = true
     }
+
+    /// 电脑在，它该给的都到齐了（专辑清单；给归类字段的版本，那些字段也取到了）：这时候对不上的专辑才是真的对不上
+    func settled() -> Bool { lock.lock(); defer { lock.unlock() }; return online && (!tagsOK || tagsIn) }
 
     private static func byId(_ l: [[String: Any]]) -> [Int64: [String: Any]] {
         var t: [Int64: [String: Any]] = [:]
@@ -191,7 +197,7 @@ final class PhoneShelf: @unchecked Sendable {
             fails = 0
             libId = lib
             if let c = canTag { tagsOK = c }
-            if let t = tags { tagList = t }
+            if let t = tags { tagList = t; tagsIn = true }
             if let f = fresh {
                 list = f
                 listRev = rev

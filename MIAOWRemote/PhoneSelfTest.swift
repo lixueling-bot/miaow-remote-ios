@@ -543,6 +543,7 @@ enum PhoneSelfTest {
         await shot("36-groups-computer-loved", page: "groups loved")
 
         // ---- 4. 手机直连：墙上不重复 ----
+        lib.selfTestForgetTwins()       // 上一轮记下的不算：这一轮从“手机还不知道电脑里也有”开始
         guard let own = await ownAlbum(lib) else { return }
         func mine(_ dir: String) -> PhoneAlbum? { lib.albums.first { $0.folder == own.folder && $0.path == dir } }
         guard let deep = mine("Deep Album"), let flac = mine("FLAC Album"), let cd1 = mine("Box Set/CD1"), let cd2 = mine("Box Set/CD2") else {
@@ -560,7 +561,8 @@ enum PhoneSelfTest {
         let d = store.album(deep.id)
         check(d?.title == "电脑认出的名字" && d?.artist == "电脑上的艺人" && d?.year == "1999", "it carries the name, artist and year the computer has for it (\(d?.name ?? "-") / \(d?.artist ?? "-") / \(d?.year ?? "-"))")     // 不翻译
         if deep.hasCover { log("  the phone's copy has a cover of its own: borrowing the computer's is not exercised") } else {
-            check(d?.cover?.hasPrefix("pc") == true, "the phone's copy has no cover: it shows the computer's (\(d?.cover ?? "-"))")
+            // 墙上先借电脑那张（版本前面带 pc），随后存一份到手机上（见下面第 6 段）：两种都算
+            check(d?.cover?.hasPrefix("pc") == true || lib.album(deep.id)?.coverSource == "pc", "the phone's copy has no cover: it shows the computer's (\(d?.cover ?? "-"))")
             let pic = try? await papi.data(papi.coverURL(album: deep.id, size: 300, rev: d?.cover))
             check(pic.flatMap { UIImage(data: $0) } != nil, "and that cover arrives")
         }
@@ -596,8 +598,67 @@ enum PhoneSelfTest {
         }
         check(counted, "playing it on the phone counts one more play (\(tags()[deep.id]?.plays ?? 0), was \(before))")
         await store.stopPlay()
+
+        // ---- 5. 只在手机里的专辑：照歌里写的作曲、指挥、乐团、出版社归类 ----
+        let extra = ((UserDefaults.standard.string(forKey: "selfTestFolder") ?? "") as NSString).deletingLastPathComponent + "/Selftest Credits"
+        var extraId: Int64?
+        if FileManager.default.fileExists(atPath: extra) {
+            await lib.addFolder(path: extra)
+            let cf = lib.folders.first { $0.plainPath == extra }?.id ?? -1
+            extraId = cf
+            func credit(_ dir: String) -> PhoneAlbum? { lib.albums.first { $0.folder == cf && $0.path == dir } }
+            func said(_ l: [String]?) -> String { l?.joined(separator: " | ") ?? "-" }
+            let read = await wait(20) { let l = lib.albums.filter { $0.folder == cf }; return l.count == 3 && l.allSatisfy { $0.credits == 1 } }
+            check(read, "the songs of the three albums that are only on the phone were read for who composed, conducted, played and published them (\(lib.albums.filter { $0.folder == cf }.count) albums)")
+            let mass = credit("Mass")?.own, m4a = credit("M4A Album")?.own, mp3 = credit("MP3 Album")?.own
+            check(mass?.composers == ["Johann Sebastian Bach", "Antonio Vivaldi"], "FLAC: two composer tags give two composers, each once (\(said(mass?.composers)))")
+            check(mass?.conductors == ["试指挥甲", "试指挥乙"], "FLAC: two names in one tag are taken apart (\(said(mass?.conductors)))")     // 不翻译
+            check(mass?.performers == ["试音合唱团", "试音乐团"], "FLAC: ensemble and orchestra count as who plays, PERFORMER does not (\(said(mass?.performers)))")     // 不翻译
+            check(mass?.labels == ["文件里的厂牌", "另一个厂牌"], "FLAC: the label, from LABEL and from ORGANIZATION (\(said(mass?.labels)))")     // 不翻译
+            check(m4a?.composers == ["Clara Schumann"] && m4a?.conductors == ["试指挥丙"] && m4a?.labels == ["M4A 厂牌"],     // 不翻译
+                  "M4A: composer, conductor, label (\(said(m4a?.composers)) / \(said(m4a?.conductors)) / \(said(m4a?.labels)))")
+            check(mp3?.composers == ["Fanny Hensel", "Clara Schumann"] && mp3?.conductors == ["试指挥丁"] && mp3?.labels == ["MP3 厂牌"],     // 不翻译
+                  "MP3: composer, conductor, label (\(said(mp3?.composers)) / \(said(mp3?.conductors)) / \(said(mp3?.labels)))")
+            await store.reloadAlbums()
+            await store.loadTags()
+            if let a = credit("Mass"), let b = credit("M4A Album"), let c = credit("MP3 Album") {
+                check(ids(.composer, "Clara Schumann") == [b.id, c.id] && ids(.composer, "Johann Sebastian Bach").isSuperset(of: [deep.id, a.id]),
+                      "browsing by composer in phone mode: what the songs say and what the computer says, side by side (\(ids(.composer, "Johann Sebastian Bach").sorted()))")
+                check(ids(.label, "文件里的厂牌") == [a.id] && ids(.conductor, "试指挥丁") == [c.id] && ids(.performer, "试音乐团") == [a.id] && tags()[a.id]?.genre == "classical",     // 不翻译
+                      "and by label, conductor, ensemble; the genre tag puts the album into its genre")
+            }
+            await shot("41-groups-phone-composer", page: "groups composer")
+        } else { log("no Selftest Credits folder: reading the songs' own tags is not exercised") }
+
+        // ---- 6. 电脑关了：两边都有的专辑，名字、封面、分类照上次电脑说的 ----
+        let kept = await wait(10) { lib.album(deep.id)?.twin?.id == 11 && lib.album(deep.id)?.tags?.composers == ["Johann Sebastian Bach"] && lib.album(cd2.id)?.twin?.part == true }
+        check(kept, "what the computer says about the albums both sides have is kept on the phone")
+        if !deep.hasCover { check(await wait(10) { lib.album(deep.id)?.coverSource == "pc" && lib.album(deep.id)?.hasCover == true }, "and the computer's cover, for the copy that has none") }
+        log("GROUPS down")
+        check(await wait(30) { !onWall(-1) && !onWall(-2) }, "the computer is off: its albums have left the wall")
+        let off = store.album(deep.id)
+        check(off?.title == "电脑认出的名字" && off?.artist == "电脑上的艺人" && off?.year == "1999",     // 不翻译
+              "with the computer off the album keeps the name, artist and year the computer had for it (\(off?.name ?? "-") / \(off?.artist ?? "-") / \(off?.year ?? "-"))")
+        let o1 = store.album(cd1.id)?.title ?? "-", o2 = store.album(cd2.id)?.title ?? "-"
+        check(o1 == "一套两碟 · CD1" && o2 == "一套两碟 · CD2", "and the set's discs keep the set's name (\(o1), \(o2))")     // 不翻译
+        if !deep.hasCover {
+            let pic = try? await papi.data(papi.coverURL(album: deep.id, size: 300, rev: off?.cover))
+            check(off?.cover != nil && off?.cover?.hasPrefix("pc") == false && pic.flatMap { UIImage(data: $0) } != nil, "its cover is the copy kept on the phone (\(off?.cover ?? "-"))")
+        }
+        await store.loadTags()
+        let ot = tags()
+        check(ot[deep.id]?.composers == ["Johann Sebastian Bach"] && ot[deep.id]?.instrument == "piano" && ot[deep.id]?.labels == ["试音唱片"],     // 不翻译
+              "it is still grouped the way the computer grouped it")
+        check(ot[cd1.id]?.conductors == ["试指挥"] && ot[cd2.id]?.genre == "jazz", "so are the set's discs")     // 不翻译
+        check(ids(.label, "试音唱片") == [deep.id] && ot[-1] == nil, "the computer's own albums are no longer listed (\(ids(.label, "试音唱片").sorted()))")     // 不翻译
+        check(kinds().contains(.composer) && kinds().contains(.label) && kinds().contains(.conductor), "the ways to browse stay (\(kinds().map { $0.rawValue }.joined(separator: " ")))")
+        await shot("42-groups-phone-computer-off", page: "groups label")
+        await shot("43-wall-computer-off", page: "albums")
+
+        if let f = extraId { lib.removeFolder(f) }
+        lib.selfTestForgetTwins()
         store.leavePhone()
-        check(await wait(6) { !store.isPhone }, "back at the computer")
+        check(await wait(6) { !store.isPhone }, "phone mode left")
     }
 
     /// 第十种跑法（-selfTestWall 1；电脑的替身这次有两张专辑，外面的脚本看到 DESKTOP down / DESKTOP up 这两行就关、开它）：

@@ -36,7 +36,7 @@ enum ShotHooks {
         }
         if let q = d.string(forKey: "shotQR"), let u = URL(string: q) { store.open(url: u) }
         // 上次没扫完的手机文件夹（扫到一半 App 被系统关了），接着扫
-        if PhoneLibrary.enabled { Task { await PhoneLibrary.shared.resume(); PhoneLibrary.shared.findCovers() } }
+        if PhoneLibrary.enabled { Task { await PhoneLibrary.shared.resume(); PhoneLibrary.shared.findCovers(); PhoneLibrary.shared.readCredits() } }
         #if DEBUG
         PhoneSelfTest.runIfAsked(store)      // -phoneSelfTest http://电脑:端口（PhoneSelfTest.swift），只在调试版里
         if d.bool(forKey: "debugFolders") { Task { await PhoneLibrary.shared.debugFolders() } }     // 用线装在真机上查文件夹扫描

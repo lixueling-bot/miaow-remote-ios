@@ -42,6 +42,17 @@ struct PhoneTrack: Codable, Hashable {
     var length: Double? { known ? seconds : about }
 }
 
+/// 这张专辑电脑的曲库里也有（见 PhonePlayer 的 twins）：电脑那边怎么写它的。记在手机上，
+/// 电脑关着的时候墙上照样是这个名字，分类也照电脑给的那份摆
+struct PhoneTwin: Codable, Hashable {
+    var lib: String             // 哪台电脑的曲库
+    var id: Int64               // 那边的专辑号
+    var title: String
+    var artist: String
+    var year: String
+    var part: Bool?             // 电脑把套装的几碟并成了一张，这是其中一碟
+}
+
 struct PhoneAlbum: Codable, Identifiable, Hashable {
     enum Kind: String, Codable { case downloaded, folder }
     var id: Int64
@@ -77,8 +88,17 @@ struct PhoneAlbum: Codable, Identifiable, Hashable {
     // 不算“下载的专辑”，占的地方多了会自动清掉最久没取过的
     var auto: Bool?
     var played: Int64?          // 边放边取的：上一次从电脑取它的歌是什么时候
-    // 下载的：电脑给它归类用的字段（作曲、指挥、出版社、流派……），电脑不在的时候“分类”那一栏照这份摆
+    // 电脑给它归类用的字段（作曲、指挥、出版社、流派……），电脑不在的时候“分类”那一栏照这份摆。
+    // 下载的：下载时带来的；文件夹的：电脑里也有这张（twin）时记下的
     var tags: AlbumTags?
+    // 文件夹的：电脑的曲库里也有这张时，那边怎么写它的
+    var twin: PhoneTwin?
+    // 文件夹的：封面是照电脑那张存下来的（coverSource 是 "pc"）时，电脑那张封面当时的版本
+    var pcCover: String?
+    // 文件夹的：手机自己从歌里读出来的作曲、指挥、乐团、出版社（电脑里没有这张时，分类照这份摆）
+    var own: AlbumTags?
+    // 文件夹的：那些读过没有。没记 = 还没读（新扫出来的、歌重新读过的、老版本留下的）；1 = 读过了
+    var credits: Int?
 
     var seconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
 }
@@ -400,8 +420,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             change { i in
                 guard let ai = i.albums.firstIndex(where: { $0.id == id }), i.albums[ai].tracks.indices.contains(k), i.albums[ai].tracks[k].file == t.file else { return }
                 i.albums[ai].tracks[k].cloud = nil
+                i.albums[ai].credits = nil
                 back = i.albums[ai].tracks[k]
             }
+            readCredits()
             return back
         }
         guard let m = await AudioTags.read(u, picture: !a.hasCover) else { throw PhonePCMError.unreadable }
@@ -451,10 +473,12 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 i.albums[ai].coverRev += 1
                 i.albums[ai].coverSource = "tag"
             }
+            i.albums[ai].credits = nil
             out = n
         }
         guard out.known else { throw PhonePCMError.unreadable }
         if let now = album(id), !now.hasCover, now.tracks.allSatisfy({ $0.known }) { findCovers() }
+        readCredits()
         return out
     }
 
@@ -521,7 +545,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 guard a.kind == .folder, !tried.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
                 guard let asked = a.coverAsked else { return true }
                 // 问过了：已经用着它给的封面的不再问（老版本没记来源：问过又有封面的就是）；说没有的 30 天后再问
-                if a.coverSource == "id" || (a.coverSource == nil && a.hasCover) { return false }
+                if a.coverSource == "id" || a.coverSource == "pc" || (a.coverSource == nil && a.hasCover) { return false }
                 return now - asked > 30 * 86400
             }) else { break }
             tried.insert(a.id)
@@ -532,8 +556,9 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             switch await CoverLookup.find(ask) {
             case let .found(image, release, how, larger):
                 // 专辑自己有封面的，只有凭每首歌的长度认出来才换；光凭名字对上的可能是另一个版本，不拿它盖掉自己的
-                if how != "lengths", album(a.id)?.hasCover == true {
-                    DirectLog.add("cover found by \(how) only: the album keeps its own")
+                if let mine = album(a.id), mine.hasCover, how != "lengths" || mine.coverSource == "pc" {
+                    // 电脑里也有这张、封面是照电脑的：电脑是曲库的家，它那张说了算
+                    DirectLog.add(mine.coverSource == "pc" ? "cover found, but the album has the computer's: kept" : "cover found by \(how) only: the album keeps its own")
                 } else if let img = UIImage(data: image), let jpg = img.scaledJPEG(maxSide: 1200), (try? jpg.write(to: coverURL(a.id, .folder), options: .atomic)) != nil {
                     got = true
                     if larger { small = release }
@@ -735,6 +760,114 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             guard let now = self.album(id), now.hasCover, now.coverRelease != nil else { return }
             if self.firstLarger(id) { await self.largerCover(now) }
         }
+    }
+
+    // ---------- 电脑里也有的专辑：记下电脑怎么写它 ----------
+
+    /// 手机直连、电脑也在的时候，认出了哪些专辑两边都有（PhonePlayer.twins）：把电脑那边的名字、归类用的字段记到专辑上，
+    /// 电脑关着也照这样摆。lib 这台电脑上已经对不上的（那边删了、文件数变了）就忘掉；别的电脑记下的不动。
+    /// tags 没给（1.8.0 的电脑不说这些）就不动原来记的。forget = false：只记不忘（电脑的清单还没到齐）
+    func remember(twins: [Int64: PhoneTwin], tags: [Int64: AlbumTags], lib s: String, forget: Bool) {
+        func differs(_ a: PhoneAlbum) -> Bool {
+            if let t = twins[a.id] { return a.twin != t || (tags[a.id] != nil && a.tags != tags[a.id]) }
+            return forget && a.twin?.lib == s
+        }
+        guard albums.contains(where: { $0.kind == .folder && differs($0) }) else { return }
+        change { i in
+            for k in i.albums.indices where i.albums[k].kind == .folder {
+                let id = i.albums[k].id
+                if let t = twins[id] {
+                    i.albums[k].twin = t
+                    if let g = tags[id] { i.albums[k].tags = g }
+                } else if forget, i.albums[k].twin?.lib == s {
+                    i.albums[k].twin = nil
+                    i.albums[k].tags = nil
+                }
+            }
+        }
+    }
+
+    /// 手机这份自己没有封面，电脑那张有：存一份下来（电脑关着也在）；rev 是电脑那张封面的版本，那边换了封面就再存一次。
+    /// 手机这份有自己的封面（歌里带的、目录里的、MIAOW 识别给的）就不动
+    func keepTwinCover(_ id: Int64, _ data: Data, rev: String) {
+        func wanted(_ a: PhoneAlbum) -> Bool { a.kind == .folder && (!a.hasCover || a.coverSource == "pc") }
+        guard let a = album(id), wanted(a), let jpg = UIImage(data: data)?.scaledJPEG(maxSide: 1200) else { return }
+        change { i in
+            guard let k = i.albums.firstIndex(where: { $0.id == id }), wanted(i.albums[k]),
+                  (try? jpg.write(to: coverURL(id, .folder), options: .atomic)) != nil else { return }
+            i.albums[k].hasCover = true
+            i.albums[k].coverRev += 1
+            i.albums[k].coverSource = "pc"
+            i.albums[k].pcCover = rev
+        }
+    }
+
+    #if DEBUG
+    /// 自检用：把记下的“电脑怎么写它”都忘掉，照电脑那张存下来的封面也去掉（每一轮自检都从头来）
+    func selfTestForgetTwins() {
+        change { i in
+            for k in i.albums.indices where i.albums[k].kind == .folder {
+                i.albums[k].twin = nil
+                i.albums[k].tags = nil
+                guard i.albums[k].coverSource == "pc" else { continue }
+                try? FileManager.default.removeItem(at: coverURL(i.albums[k].id, .folder))
+                i.albums[k].hasCover = false
+                i.albums[k].coverSource = nil
+                i.albums[k].pcCover = nil
+                i.albums[k].coverRev += 1
+            }
+        }
+    }
+    #endif
+
+    // ---------- 手机文件夹里的专辑：读歌里写的作曲、指挥、乐团、出版社 ----------
+
+    private var reading = false
+    private var readAgain = false
+    private func startReading() -> Bool { lock.lock(); defer { lock.unlock() }; if reading { readAgain = true; return false }; reading = true; return true }
+    private func doneReading() -> Bool { lock.lock(); defer { lock.unlock() }; if readAgain { readAgain = false; return true }; reading = false; return false }
+
+    /// “分类”那一栏要用的：每张专辑读一遍（歌重新读过就再读一遍）。在后台慢慢读；歌还在云上的不去碰，
+    /// 等放到它、取下来了再读。和电脑版一样：乐团只认 ENSEMBLE / ORCHESTRA，不认写法很杂的 PERFORMER
+    func readCredits() {
+        guard startReading() else { return }
+        Task.detached(priority: .utility) { [self] in
+            repeat { await creditsPass() } while doneReading()
+        }
+    }
+
+    private func creditsPass() async {
+        var found: [Int64: AlbumTags] = [:]
+        var done = Set<Int64>()
+        func flush() {
+            guard !done.isEmpty else { return }
+            let got = found, ids = done
+            found = [:]
+            done = []
+            change { i in
+                for k in i.albums.indices where ids.contains(i.albums[k].id) {
+                    i.albums[k].own = got[i.albums[k].id]
+                    i.albums[k].credits = 1
+                }
+            }
+        }
+        for a in albums where a.kind == .folder && a.credits == nil {
+            var names: [[String]] = [[], [], [], []]
+            func add(_ k: Int, _ l: [String]) { for n in l where !names[k].contains(n) { names[k].append(n) } }
+            var seen = Set<String>()
+            for t in a.tracks where t.cloud != true && seen.insert(t.file).inserted {
+                guard let u = fileURL(a, t), FileManager.default.fileExists(atPath: u.path), !PhoneLibrary.notDownloaded(u, cloud: true),
+                      let m = await AudioTags.read(u, picture: false) else { continue }
+                add(0, m.composers); add(1, m.conductors); add(2, m.ensembles); add(3, m.labels)
+            }
+            func list(_ k: Int) -> [String]? { names[k].isEmpty ? nil : names[k] }
+            if !names.allSatisfy({ $0.isEmpty }) {
+                found[a.id] = AlbumTags(id: a.id, composers: list(0), conductors: list(1), performers: list(2), labels: list(3))
+            }
+            done.insert(a.id)
+            if done.count >= 40 { flush() }
+        }
+        flush()
     }
 
     /// 下载的歌一共占了多少
@@ -1241,6 +1374,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         put(now, into: f.id, done: true)
         keep(report, for: f, since: started)
         findCovers()
+        readCredits()
     }
 
     /// 这个文件夹的专辑换成这些（文件夹在扫的时候被拿掉了就不放）。done：这次扫到头了
@@ -1516,6 +1650,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
         var items: [Item] = []
         var bytes: Int64 = 0
+        var reread = false          // 这次有文件是打开来读的（新的、改过的）
         // 一整张专辑存成一个文件的：旁边的 CUE 说它怎么切成一首一首
         let sheets = PhoneLibrary.sheets(base: base, files: files, cues: cues, cloud: cloud)
         /// 照 CUE 切出来的一首。歌名没写的叫“文件名 03”
@@ -1578,6 +1713,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             }
             // 内嵌的封面一张专辑只要一张：后面的歌不再读（大的有好几 MB，几千首读下来很慢）
             let wantPicture = !items.contains(where: { $0.picture != nil })
+            reread = true
             guard let m = await AudioTags.read(u, picture: wantPicture) else {
                 report.unreadable += 1
                 if size < 4096 { report.broken += 1 }
@@ -1650,10 +1786,11 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             best = PhoneLibrary.bestPicture(list)
             dirPicture = best?.lastPathComponent ?? ""
         }
-        // 专辑自己的封面：歌里带的在前，目录里的图片在后。MIAOW 识别给的封面比这两样都优先，扫描不动它。
+        // 专辑自己的封面：歌里带的在前，目录里的图片在后。MIAOW 识别给的封面比这两样都优先，扫描不动它；
+        // 电脑里也有这张、封面是照电脑那张存下来的（"pc"），也不动。
         // 什么时候再看一遍：新专辑；这次读到了新的歌（可能带着图片）；还没有封面；用着目录里的图片而那张图片换了
         let repicked = source == "dir" && old?.dirPicture != dirPicture
-        if source != "id", old == nil || fresh != nil || !hasCover || repicked || source == nil {
+        if source != "id", source != "pc", old == nil || fresh != nil || !hasCover || repicked || source == nil {
             var data = items.compactMap { $0.picture }.first
             var from = "tag"
             // 图片还在云上的不去读（一读就要等它下载）：扫完以后 findCovers 会把它取下来
@@ -1671,10 +1808,17 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 source = "tag"          // 老版本留下的封面，目录里又没有图片：只能是歌里带的
             }
         }
-        return PhoneAlbum(id: id, kind: .folder, title: title, artist: artist, year: items.compactMap { $0.year }.first ?? old?.year ?? "",
+        var a = PhoneAlbum(id: id, kind: .folder, title: title, artist: artist, year: items.compactMap { $0.year }.first ?? old?.year ?? "",
                           genre: items.compactMap { $0.genre }.first ?? old?.genre, label: nil, added: old?.added ?? Int64(Date().timeIntervalSince1970),
                           tracks: tracks, hasCover: hasCover, coverRev: coverRev, bytes: bytes, folder: folder.id, path: rel, sentLib: old?.sentLib, coverAsked: asked, coverRelease: small,
                           coverSource: source, dirPicture: dirPicture)
+        // 电脑那边说的、手机自己从歌里读出来的作曲这些：扫描不动它们。有歌重新读过的，作曲这些等扫完再读一遍（readCredits）
+        a.tags = old?.tags
+        a.twin = old?.twin
+        a.pcCover = old?.pcCover
+        a.own = old?.own
+        a.credits = reread ? nil : old?.credits
+        return a
     }
 }
 
@@ -1693,6 +1837,23 @@ struct AudioTags {
     var discNo: Int?
     var picture: Data?
     var cueSheet: String?       // 文件自己带的 CUE（整轨文件怎么切）
+    // 谁作的曲、谁指挥、哪个乐团、哪家出版社：文件里写了几个就是几个
+    var composers: [String] = []
+    var conductors: [String] = []
+    var ensembles: [String] = []
+    var labels: [String] = []
+
+    /// 一个标签里写了几个名字的（用分号隔开），拆开；空的、重复的不要
+    static func names(_ values: [String]) -> [String] {
+        var out: [String] = []
+        for v in values {
+            for part in v.split(separator: ";") {
+                let n = part.trimmingCharacters(in: .whitespaces)
+                if !n.isEmpty, !out.contains(n) { out.append(n) }
+            }
+        }
+        return out
+    }
 
     static func read(_ url: URL, picture: Bool = true) async -> AudioTags? {
         if url.pathExtension.lowercased() == "flac", let t = flac(url, picture: picture) { return t }
@@ -1721,6 +1882,10 @@ struct AudioTags {
         t.discNo = i.tags.discNo
         t.picture = i.tags.picture
         t.cueSheet = i.tags.cueSheet
+        t.composers = i.tags.composers
+        t.conductors = i.tags.conductors
+        t.ensembles = i.tags.ensembles
+        t.labels = i.tags.labels
         return t
     }
     #endif
@@ -1779,6 +1944,7 @@ struct AudioTags {
         guard head == [0x66, 0x4C, 0x61, 0x43] else { return nil }     // fLaC
         var t = AudioTags()
         var tags: [String: String] = [:]
+        var many: [String: [String]] = [:]
         var last = false
         while !last {
             guard let b = take(4) else { break }
@@ -1808,6 +1974,10 @@ struct AudioTags {
                         if let eq = s.firstIndex(of: "=") {
                             let k = s[..<eq].uppercased()
                             if tags[k] == nil { tags[k] = String(s[s.index(after: eq)...]) }
+                            // 作曲、指挥这些，同一个名字的标签可以有好几条：都留着
+                            if ["COMPOSER", "CONDUCTOR", "ENSEMBLE", "ORCHESTRA", "LABEL", "ORGANIZATION", "PUBLISHER"].contains(k) {
+                                many[k, default: []].append(String(s[s.index(after: eq)...]))
+                            }
                         }
                     }
                 } else if type == 6 {
@@ -1842,6 +2012,10 @@ struct AudioTags {
         t.trackNo = number(tag("TRACKNUMBER"))
         t.discNo = number(tag("DISCNUMBER"))
         t.cueSheet = tags["CUESHEET"]
+        t.composers = names(many["COMPOSER"] ?? [])
+        t.conductors = names(many["CONDUCTOR"] ?? [])
+        t.ensembles = names((many["ENSEMBLE"] ?? []) + (many["ORCHESTRA"] ?? []))
+        t.labels = names((many["LABEL"] ?? []) + (many["ORGANIZATION"] ?? []) + (many["PUBLISHER"] ?? []))
         return t
     }
 
@@ -1897,6 +2071,19 @@ struct AudioTags {
             case .commonKeyType: t.genre = s
             default: break
             }
+        }
+        // 作曲、指挥、出版社：各种格式自己的写法（M4A 的、MP3 / AIFF / WAV 里 ID3 的）
+        if let all = try? await asset.load(.metadata) {
+            let composer: [AVMetadataIdentifier] = [.iTunesMetadataComposer, .id3MetadataComposer, .quickTimeMetadataComposer]
+            let conductor: [AVMetadataIdentifier] = [.id3MetadataConductor, .iTunesMetadataConductor]
+            let label: [AVMetadataIdentifier] = [.id3MetadataPublisher, .iTunesMetadataPublisher, .iTunesMetadataRecordCompany, .quickTimeMetadataPublisher]
+            var got: [[String]] = [[], [], []]
+            for i in all {
+                guard let id = i.identifier, let k = [composer, conductor, label].firstIndex(where: { $0.contains(id) }),
+                      let s = try? await i.load(.stringValue), !s.isEmpty else { continue }
+                got[k].append(s)
+            }
+            t.composers = names(got[0]); t.conductors = names(got[1]); t.labels = names(got[2])
         }
         return t
     }

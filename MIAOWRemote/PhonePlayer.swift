@@ -896,15 +896,61 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             out.far[a.id] = id
             out.near[id] = a.id
         }
+        keep(out, lib: s, tags: tags, phone: all)
         return out
     }
+
+    /// 认出来的这些记到手机上（电脑关着的时候墙上、分类里照这样摆）；手机这份没有封面的，把电脑那张存一份下来。
+    /// 不在这条线上做：这里正拿着锁，记下来又会让墙重排
+    private func keep(_ tw: Twins, lib s: String, tags: [Int64: [String: Any]], phone all: [PhoneAlbum]) {
+        let lib = self.lib
+        let byId = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // 电脑该给的还没到齐时（刚连上、归类字段没取到），对不上的先不忘
+        let forget = PhoneShelf.shared.settled() && PhoneShelf.shared.albums()?.lib == s
+        var twins: [Int64: PhoneTwin] = [:], fields: [Int64: AlbumTags] = [:], covers: [(mine: Int64, far: Int64, rev: String)] = []
+        for (mine, b) in tw.like {
+            guard let far = tw.far[mine] else { continue }
+            twins[mine] = PhoneTwin(lib: s, id: far, title: b["title"] as? String ?? "", artist: b["artist"] as? String ?? "", year: b["year"] as? String ?? "",
+                                    part: tw.part.contains(mine) ? true : nil)
+            if let t = tags[far], let d = try? JSONSerialization.data(withJSONObject: t), var g = try? JSONDecoder.snake.decode(AlbumTags.self, from: d) {
+                g.folders = nil         // 目录指纹只在认的时候用，不用存
+                fields[mine] = g
+            }
+            // 手机这份没有封面：电脑那张存一份下来。存过的，电脑那边换了封面就跟着换
+            if let c = b["cover"] as? String, let a = byId[mine], !a.hasCover || (a.coverSource == "pc" && a.pcCover != c) { covers.append((mine, far, c)) }
+        }
+        DispatchQueue.global(qos: .utility).async {
+            lib.remember(twins: twins, tags: fields, lib: s, forget: forget)
+            guard !covers.isEmpty, self.startCovers() else { return }
+            Task.detached(priority: .utility) {
+                defer { self.endCovers() }
+                // 一张一张取，不抢正在放的歌的网
+                for c in covers {
+                    guard let a = lib.album(c.mine), !a.hasCover || (a.coverSource == "pc" && a.pcCover != c.rev), PhoneShelf.shared.albums()?.lib == s else { continue }
+                    if let d = await PhoneShelf.shared.cover(album: c.far, size: 1200, rev: c.rev) { lib.keepTwinCover(c.mine, d, rev: c.rev) }
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                }
+            }
+        }
+    }
+
+    private var fetchingCovers = false
+    private func startCovers() -> Bool { twinLock.lock(); defer { twinLock.unlock() }; if fetchingCovers { return false }; fetchingCovers = true; return true }
+    private func endCovers() { twinLock.lock(); fetchingCovers = false; twinLock.unlock() }
 
     private func twins() -> Twins? { PhoneShelf.shared.albums().map { twins($0.list, lib: $0.lib, phone: lib.albums) } }
 
     /// 手机里这张和电脑里的是同一张：名字、艺人、年份照电脑的（电脑认过，写得全；手机上没读过的歌只有目录名），
     /// 手机这份没有封面就用电脑那张的（封面的版本前面加 pc，要封面时凭它知道去问电脑）
     private func dress(_ d: inout [String: Any], _ a: PhoneAlbum, _ tw: Twins?) {
-        guard let b = tw?.like[a.id] else { return }
+        guard let b = tw?.like[a.id] else {
+            // 电脑不在：照上次记下的（封面那时已经存到手机上了）
+            guard let t = a.twin else { return }
+            if !t.title.isEmpty { d["title"] = t.part == true ? t.title + " · " + ((a.path ?? "") as NSString).lastPathComponent : t.title }
+            if !t.artist.isEmpty { d["artist"] = t.artist }
+            if !t.year.isEmpty { d["year"] = t.year }
+            return
+        }
         if let t = b["title"] as? String, !t.isEmpty {
             // 电脑把套装的几碟并成了一张：手机上还是一碟一张，名字后面带上这一碟的目录名
             d["title"] = tw?.part.contains(a.id) == true ? t + " · " + ((a.path ?? "") as NSString).lastPathComponent : t
@@ -934,8 +980,17 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             if theirs == nil, let t = a.tags, let x = try? JSONEncoder.snake.encode(t) { theirs = (try? JSONSerialization.jsonObject(with: x)) as? [String: Any] }
             if let t = theirs {
                 for k in fields where t[k] != nil && !(t[k] is NSNull) { d[k] = t[k] }
+                // 电脑记下的名字归在那边的艺人名下（电脑不在时这张专辑显示的也是那个名字）
+                if d["artist"] == nil || (d["artist"] as? String)?.isEmpty == true, let n = a.twin?.artist, !n.isEmpty { d["artist"] = n }
             } else {
-                if let l = a.label, !l.isEmpty { d["labels"] = [l] }
+                // 电脑里没有这张：照手机自己从歌里读出来的
+                if let o = a.own {
+                    if let l = o.composers { d["composers"] = l }
+                    if let l = o.conductors { d["conductors"] = l }
+                    if let l = o.performers { d["performers"] = l }
+                    if let l = o.labels { d["labels"] = l }
+                }
+                if d["labels"] == nil, let l = a.label, !l.isEmpty { d["labels"] = [l] }
                 if let g = Groups.genreKey(ofTag: a.genre) { d["genre"] = g }
             }
             count(&d, plays[a.id], theirs)
@@ -1325,6 +1380,11 @@ final class PhonePlays: @unchecked Sendable {
         for (k, v) in counts where v.count == 2 { if let id = Int64(k) { out[id] = (Int(v[0]), v[1]) } }
         return out
     }
+}
+
+extension JSONDecoder {
+    /// 字段名是 last_played 这种的（播放器回的）
+    static let snake: JSONDecoder = { let d = JSONDecoder(); d.keyDecodingStrategy = .convertFromSnakeCase; return d }()
 }
 
 extension JSONEncoder {
