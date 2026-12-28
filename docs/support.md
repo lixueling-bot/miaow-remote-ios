@@ -18,7 +18,7 @@ MIAOW for iPhone and iPad does two things. It is the remote for the MIAOW music 
 Good to know:
 
 - It reads FLAC, ALAC, WAV, AIFF, MP3, AAC, APE, WavPack, TTA and DSD. An album stored as one file with a CUE sheet is split into songs.
-- Songs that are still in iCloud are downloaded when they are played.
+- Songs that are still in iCloud are downloaded when they are played. Before you listen with the screen locked, download them to the device first (in the Files app): with the screen locked, a song that is still in iCloud may not start.
 - On Wi-Fi the app looks up missing covers and credits. For that it sends the album's title, artist and song lengths to MIAOW's identification service, with no account and no device ID. To stop it, turn off **Find covers and credits** on the same page.
 - With MIAOW player 1.8.0 or later on the computer you can also copy albums to the device: open an album and choose **Download to this device** in the menu at the top right.
 - To go back to being the computer's remote, open **More → Music on this device** and tap **Back to the player on the computer**.
@@ -63,7 +63,7 @@ iPhone 和 iPad 上的 MIAOW 有两种用法：给电脑上的 MIAOW 音乐播�
 另外：
 
 - 能读 FLAC、ALAC、WAV、AIFF、MP3、AAC、APE、WavPack、TTA 和 DSD。整张专辑存成一个文件、带 CUE 的，会分成一首一首。
-- 还在 iCloud 上没下载的歌，放到的时候才下载。
+- 还在 iCloud 上没下载的歌，放到的时候才下载。打算锁屏听的话，先在“文件”App 里把歌下载到手机上：锁着屏的时候，还在云上的歌可能接不上。
 - 连着 Wi-Fi 时，缺封面或缺作曲、指挥、出版社的专辑会到 MIAOW 识别去补，发过去的是专辑名、艺人和每首歌的长度，没有账号，也没有设备编号。不想要可以在同一页关掉“自动找封面和资料”。
 - 电脑上的 MIAOW 播放器是 1.8.0 或更新的版本时，还可以把电脑里的专辑拷到手机：点开专辑，在右上角的菜单里点“下载到手机”。
 - 想回去当电脑的遥控器：更多 → 手机里的歌，点“回到电脑上的播放器”。
