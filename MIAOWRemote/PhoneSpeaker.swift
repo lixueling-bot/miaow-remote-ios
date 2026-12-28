@@ -28,12 +28,15 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     private weak var provider: PCMProvider?
     private let queue = DispatchQueue(label: "miaow.phone.speaker")
     private let reader = DispatchQueue(label: "miaow.phone.speaker.read")     // 读歌（第一次要解码，会花几秒）不占着上面那条
+    /// 提前读下一首用的：第一次读要把整首转出来，高采样率的长歌可能十几秒。单独一条，不占读歌的那条：
+    /// 1.1.0 (188) 以前占着，下一首转多久，正在放的这首就有多久排不进去，排好的八秒放完就断了
+    private let warmer = DispatchQueue(label: "miaow.phone.speaker.warm", qos: .userInitiated)
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44100, channels: 2, interleaved: false)!
     private let rate = 44100
     private let chunk = 11025                // 一次排进去四分之一秒
-    private let ahead = 44100 * 8            // 排好的保持八秒：下一首第一次读要把整首转出来，趁这八秒转好，接上的时候不断
+    private let ahead = 44100 * 8            // 排好的保持八秒
 
     // ---- 下面这些只在 queue 上动 ----
     private var wired = false
@@ -59,6 +62,9 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     /// 自检用：每首歌排进去过多少帧（按歌的 key）
     private(set) var debugFrames: [String: Int] = [:]
     func debugScheduled(_ key: String) -> Int { queue.sync { debugFrames[key] ?? 0 } }
+    /// 自检用：放着放着排好的都响完了、后面的还没读出来（中途静下来）一共几回
+    private var debugDry = 0
+    func debugRanDry() -> Int { queue.sync { debugDry } }
     #endif
 
     init(provider: PCMProvider) { self.provider = provider }
@@ -155,6 +161,7 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         feedFrame = frame
         feedDone = false
         feedFailed = false
+        warmed = ""                         // 下一首再提前读一次：上回读出来的那份可能已经被腾掉了；还在的话一下就读完
         queued = 0
         at = frame
         mark = Date()
@@ -258,10 +265,10 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         })
     }
 
-    /// 排好的不到两秒就接着排：读下一块（在另一条队列上），读到了排进去
+    /// 排好的不到八秒就接着排：读下一块（在另一条队列上），读到了排进去
     private func fill() {
         guard !reading, !feedDone, phase == .playing || phase == .preparing else { return }
-        if queued >= ahead { warmNext(); return }
+        if queued >= ahead { return }
         // 这首排完了：接下一首；没有下一首就是这一串排完了
         while tracks.indices.contains(feedIndex), feedFrame >= tracks[feedIndex].frames { feedIndex += 1; feedFrame = 0 }
         guard tracks.indices.contains(feedIndex), let provider = provider else { feedDone = true; finishIfEmpty(); return }
@@ -293,25 +300,23 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
                     self.mark = Date()
                     self.publish()
                 }
+                self.warmNext()
                 self.fill()
             }
         }
     }
 
-    /// 排满了：趁这会儿把下一首先读一下（第一次读要把整首转成 16 位，可能花几秒），接上的时候就不会断
+    /// 这首一排进去，就在另一条队列上把下一首先读一下：第一次读要把整首转成 16 位，趁这首还在放的时候转好，
+    /// 接上的时候就不会断。正在放的这首照常一块一块排，不等它
     private func warmNext() {
         let k = feedIndex + 1
         guard tracks.indices.contains(k), tracks[k].key != warmed, let provider = provider else { return }
         let t = tracks[k]
         warmed = t.key
-        reading = true
-        reader.async { [weak self] in
+        warmer.async { [weak self] in
+            // 轮到的时候后面要放的已经换了别的：不白转这一首
+            guard let self, self.queue.sync(execute: { self.warmed == t.key }) else { return }
             _ = try? provider.read(track: t, from: 0, count: 1)
-            self?.queue.async {
-                guard let self else { return }
-                self.reading = false
-                self.fill()
-            }
         }
     }
 
@@ -327,6 +332,15 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         } else {
             index = i
             at = end
+        }
+        // 排好的都响完了、后面的还没读出来（多半是下一首第一次读、还在转）：这会儿没有声音，
+        // 照实说“正在准备”，位置不往前走；读到了排进去，又算在放
+        if queued <= 0, !feedDone, phase == .playing {
+            phase = .preparing
+            DirectLog.add("the phone's own sound ran dry: the next piece of sound is not ready yet")
+            #if DEBUG
+            debugDry += 1
+            #endif
         }
         publish()
         fill()

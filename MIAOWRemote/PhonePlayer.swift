@@ -111,6 +111,14 @@ enum PhoneMode {
         return 0
         #endif
     }
+    /// 自检用：手机自己出声时，中途静下来（排好的响完了、后面的还没读出来）一共几回
+    static func localDry() -> Int {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.shared.speakerDry()
+        #else
+        return 0
+        #endif
+    }
     #endif
 
     /// 驱动不了的原因是固件和板子对不上
@@ -388,7 +396,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }
         // 这一串放完了：按循环的设定再来，或者就停在这（正在等云上的歌时引擎也是停着的，那不算放完）
         if before == .playing, s.phase == .idle, !idle, fetching == nil, !old { ended() }
-        if moved, s.phase == .playing, fetching == nil, !old { prefetch() }
+        // （手机自己出声时，换歌的那一下要是正好在等下一首转出来，报来的是“正在准备”，等它响了再往前取）
+        if moved || before == .preparing, s.phase == .playing, fetching == nil, !old { prefetch() }
         // 放歌、写卡的时候屏幕别灭：手机一锁，App 就被系统停下，卡就写不下去了
         let busy = s.phase == .playing || s.phase == .preparing
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = busy }
@@ -481,6 +490,12 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let s = speaker
         lock.unlock()
         return s.debugScheduled(key)
+    }
+    func speakerDry() -> Int {
+        lock.lock()
+        let s = speaker
+        lock.unlock()
+        return s.debugRanDry()
     }
     #endif
 

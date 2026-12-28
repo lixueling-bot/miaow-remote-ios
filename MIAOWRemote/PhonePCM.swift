@@ -23,7 +23,11 @@ final class PhonePCM {
         var prepare: (() throws -> Void)? = nil     // 真要解的时候先做的事（文件还在云上的话先取下来）
     }
 
+    /// 管 handles、gates、腾地方、从解好的文件里读一段：都是一下就完的事
     private let lock = NSLock()
+    /// 每首歌一把锁：同一首只解一次。一首正在解（高采样率的长歌可能十几秒）只占着它自己的这把，
+    /// 别的已经解好的歌照常读：手机自己出声时，下一首在解，正在放的这首不能因此断
+    private var gates: [String: NSLock] = [:]
     private let dir: URL
     private var handles: [String: FileHandle] = [:]
     /// 缓存最多占这么多，超了先删最久没用的
@@ -35,6 +39,10 @@ final class PhonePCM {
         try? FileManager.default.removeItem(at: caches.appendingPathComponent("pcm", isDirectory: true))
         dir = caches.appendingPathComponent("pcm2", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // 上次解到一半就被关掉留下的半截文件：这会儿不可能有谁正在解，都删掉
+        for u in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where u.pathExtension == "part" {
+            try? FileManager.default.removeItem(at: u)
+        }
     }
 
     private func name(_ key: String) -> String {
@@ -47,29 +55,59 @@ final class PhonePCM {
         return Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1) == Int64(frames) * 4
     }
 
-    /// 从第 frame 帧起的 count 帧（每帧 4 字节：左右各 16 位，低字节在前）
+    /// 从第 frame 帧起的 count 帧（每帧 4 字节：左右各 16 位，低字节在前）。
+    /// 第一次读一首歌要把整首解出来，这段时间只占着这首歌自己的锁（见 gates）
     func read(key: String, source: () throws -> Source, from frame: Int, count: Int) throws -> [UInt8] {
+        let gate = self.gate(key)
+        gate.lock()
+        defer { gate.unlock() }
+        try ready(key, source)
         lock.lock()
         defer { lock.unlock() }
-        let h = try handle(key, source)
+        let h = try handle(key)
         try h.seek(toOffset: UInt64(max(0, frame)) * 4)
         var out = [UInt8](try h.read(upToCount: count * 4) ?? Data())
         if out.count < count * 4 { out.append(contentsOf: [UInt8](repeating: 0, count: count * 4 - out.count)) }
         return out
     }
 
-    private func handle(_ key: String, _ source: () throws -> Source) throws -> FileHandle {
-        if let h = handles[key] { return h }
+    private func gate(_ key: String) -> NSLock {
+        lock.lock()
+        defer { lock.unlock() }
+        if let g = gates[key] { return g }
+        let g = NSLock()
+        gates[key] = g
+        return g
+    }
+
+    /// 这首解好的那份要是不在，现在解出来。拿着这首歌自己的锁叫，不拿 lock：解一首可能要十几秒
+    private func ready(_ key: String, _ source: () throws -> Source) throws {
+        lock.lock()
+        let opened = handles[key] != nil
+        lock.unlock()
+        if opened { return }
         let file = dir.appendingPathComponent(name(key))
         let s = try source()
         let have = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1)
         if have != Int64(s.frames) * 4 {
+            lock.lock()
             trim(keeping: Int64(s.frames) * 4)
+            lock.unlock()
+            let started = Date()
             try s.prepare?()
+            let fetched = Date()
             try PhonePCM.decode(s, to: file)
+            // 记下解这首花了多久：真手机上转换要几秒，只有从这里看得到
+            DirectLog.add(String(format: "song ready: %.0f s of sound took %.1f s (%.1f s of them waiting for the file)",
+                                 Double(s.frames) / 44100, Date().timeIntervalSince(started), fetched.timeIntervalSince(started)))
         }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
-        let h = try FileHandle(forReadingFrom: file)
+    }
+
+    /// 打开解好的那份。拿着 lock 叫
+    private func handle(_ key: String) throws -> FileHandle {
+        if let h = handles[key] { return h }
+        let h = try FileHandle(forReadingFrom: dir.appendingPathComponent(name(key)))
         if handles.count > 8 {            // 开着的文件别攒太多
             for (_, old) in handles { try? old.close() }
             handles = [:]
@@ -81,6 +119,9 @@ final class PhonePCM {
     #if DEBUG
     /// 自检用：把这首解好的那份丢掉，下次读就得重新解（文件要是被收回云上了，就得先取回来）
     func forget(_ key: String) {
+        let gate = self.gate(key)
+        gate.lock()
+        defer { gate.unlock() }
         lock.lock()
         defer { lock.unlock() }
         try? handles[key]?.close()
@@ -89,7 +130,7 @@ final class PhonePCM {
     }
     #endif
 
-    /// 腾地方：缓存加上新的这首超过上限时，从最久没用的删起
+    /// 腾地方：缓存加上新的这首超过上限时，从最久没用的删起。拿着 lock 叫
     private func trim(keeping need: Int64) {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
         guard let list = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
@@ -99,7 +140,8 @@ final class PhonePCM {
         }
         var total = files.reduce(0) { $0 + $1.1 } + need
         files.sort { $0.2 < $1.2 }
-        for f in files where total > limit {
+        // 别的歌这会儿正在解的那份（.part）算进占的地方，但不删
+        for f in files where total > limit && f.0.pathExtension != "part" {
             for (_, h) in handles { try? h.close() }
             handles = [:]
             try? FileManager.default.removeItem(at: f.0)

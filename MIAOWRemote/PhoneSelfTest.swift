@@ -1157,6 +1157,37 @@ enum PhoneSelfTest {
         let sent = PhoneMode.localFrames(a.tracks[1])
         check(sent == a.tracks[1].frames, "every frame of the second song went to the output once (\(sent) of \(a.tracks[1].frames))")
         #endif
+        // 下一首第一次读得很慢（高采样率的长歌要把整首转出来；这里让它 12 秒才到手）：正在放的这首不能因此断，
+        // 下一首照样紧接着响。1.1.0 (188) 以前，这首会在排好的八秒放完以后静下来，一直等到下一首转完
+        if let al = lib.album(a.id), let u = lib.fileURL(al, a.tracks[1]), seconds[0] >= 16 {
+            PhonePCM.shared.forget(PhoneLibrary.pcmKey(a.tracks[1]))
+            PhoneLibrary.pretend(cloud: u.path, seconds: 12)
+            let dry = PhoneMode.localDry()
+            await store.playAlbum(a.id)
+            check(await wait(30) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "slow next song: the first song plays")
+            let first = Date()
+            check(await wait(seconds[0] + 25) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[1] }, "slow next song: the second song follows")
+            let took = Date().timeIntervalSince(first)
+            check(PhoneMode.localDry() == dry, "the first song never ran dry while the next one took 12 s to get ready (\(PhoneMode.localDry() - dry) times)")
+            check(abs(took - seconds[0]) < 2, "and the second song came right at the end of the first (\(f1(took)) s after its first sound, the song is \(f1(seconds[0])) s long)")
+            PhoneLibrary.pretend(cloud: u.path, seconds: nil)
+            await store.stopPlay()
+            check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+            // 反过来：下一首要 12 秒、正在放的这首只剩 4 秒。这回是真的来不及，要照实说“正在准备”，转好了自己接上
+            PhonePCM.shared.forget(PhoneLibrary.pcmKey(a.tracks[1]))
+            PhoneLibrary.pretend(cloud: u.path, seconds: 12)
+            await store.playTrack(ids[0], single: false)
+            check(await wait(30) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "next song too slow: the first song plays")
+            await store.seek(seconds[0] - 4)
+            check(await wait(12) { store.state?.preparing == true && store.state?.pending?.id == ids[1] }, "next song too slow: when the first song is over it says the second is being prepared")
+            check(await wait(20) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[1] }, "and plays it by itself once it is ready")
+            await sleep(1.5)
+            let p = store.position(at: Date())
+            check(p > 0.5 && p < 4, "its position starts when its sound starts (\(f1(p)) s)")
+            PhoneLibrary.pretend(cloud: u.path, seconds: nil)
+            await store.stopPlay()
+            check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        } else { log("slow next song: skipped (the first song is shorter than 16 s)") }
         // 下一首、上一首、停
         await store.playAlbum(a.id)
         check(await wait(30) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "play again")
