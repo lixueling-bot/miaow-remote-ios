@@ -73,6 +73,11 @@ struct PhoneSongsView: View {
     }
     #endif
 
+    /// 两段话接在一起：中文句号后面不用空格，英文的要
+    private func after(_ a: String, _ b: String) -> String {
+        b.isEmpty ? a : a + (a.hasSuffix("。") ? "" : " ") + b     // 不翻译
+    }
+
     // ---------- 手机直连 ----------
 
     private var direct: some View {
@@ -182,8 +187,8 @@ struct PhoneSongsView: View {
         } header: {
             Text("手机上的文件夹")
         } footer: {
-            Text(verbatim: L("只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在手机直连时出现在专辑墙上。")
-                 + (lib.folders.isEmpty || !PhoneMode.available ? "" : " " + L("封面先到 MIAOW 识别找；找不到的，用歌里带的或者专辑目录里的图片。作曲、指挥、演奏者、出版社，歌里没写的也到那里找。")))
+            Text(verbatim: after(L("只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在手机直连时出现在专辑墙上。"),
+                 lib.folders.isEmpty || !PhoneMode.available ? "" : L("封面先到 MIAOW 识别找；找不到的，用歌里带的或者专辑目录里的图片。作曲、指挥、演奏者、出版社，歌里没写的也到那里找。")))
         }
     }
 }
