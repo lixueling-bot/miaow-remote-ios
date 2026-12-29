@@ -1253,6 +1253,64 @@ enum PhoneSelfTest {
         check(await wait(5) { sounding(1) && PhoneMode.localFrames(t[1]) > 0 }, "pause in the silence: going on, the second song sounds")
         await store.stopPlay()
         check(await wait(5) { stopped() }, "stop")
+
+        // ---- 后面没有东西可排的时候，在静的那一秒里暂停再接着放：不能就此停住（1.1.1 (207) 会停住）----
+        /// 第 k 首放起来，拖到离结尾 2 秒，等到它后面那一秒无声开始
+        func intoSilence(_ k: Int, _ what: String) async {
+            await store.playTrack(ids[k], single: false)
+            check(await wait(30) { sounding(k) }, what + ": the song plays")
+            await store.seek(secs[k] - 2)
+            check(await wait(8) { PhoneMode.localSilence(t[k]) > 0 }, what + ": the silence after it begins")
+        }
+        /// 这首从头又响起来了：位置回到开头，声音也排进去了
+        func again(_ k: Int) -> Bool { sounding(k) && store.position(at: Date()) < 3 && PhoneMode.localFrames(t[k]) > 0 && PhoneMode.localSilence(t[k]) == 0 }
+        // 单曲循环：接着放，就是这首再来一遍
+        await store.setRepeat("track")
+        await intoSilence(0, "repeat one, pause in the silence")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "repeat one, pause in the silence: paused")
+        await store.toggle()
+        check(await wait(6) { again(0) }, "repeat one, pause in the silence: going on, the same song starts again")
+        // 单曲循环，谁也不碰：放完静一秒，再来一遍
+        await store.seek(secs[0] - 2)
+        check(await wait(8) { PhoneMode.localSilence(t[0]) > 0 }, "repeat one: the silence after the song begins")
+        check(await wait(6) { again(0) }, "repeat one: after the silence the same song starts again by itself")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        // 专辑循环，最后一首后面：接着放，回到第一首
+        await store.setRepeat("album")
+        await intoSilence(4, "repeat album, pause in the silence after the last song")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "repeat album, pause in the silence after the last song: paused")
+        await store.toggle()
+        check(await wait(6) { sounding(0) && PhoneMode.localFrames(t[0]) > 0 }, "repeat album, pause in the silence after the last song: going on, the first song sounds")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        // 不循环，静的那一秒里才打开单曲循环（后面那首已经排进去了，这下用不上了）：这首再来一遍
+        await store.setRepeat("off")
+        await intoSilence(0, "repeat one switched on in the silence")
+        await store.setRepeat("track")
+        check(await wait(6) { again(0) }, "repeat one switched on in the silence: that song starts again, the next one does not sound")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        // 最后一首后面静的那一秒里打开（后面没有排着别的）：静完这一秒，这首再来一遍
+        await store.setRepeat("off")
+        await intoSilence(4, "repeat one switched on in the silence after the last song")
+        await store.setRepeat("track")
+        check(await wait(6) { again(4) }, "repeat one switched on in the silence after the last song: that song starts again")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        // 不循环，最后一首后面：接着放，没有可放的了，好好停下；再点播放照常放
+        await store.setRepeat("off")
+        await intoSilence(4, "no repeat, pause in the silence after the last song")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "no repeat, pause in the silence after the last song: paused")
+        await store.toggle()
+        check(await wait(6) { stopped() }, "no repeat, pause in the silence after the last song: going on, nothing is left, it stops")
+        await store.playTrack(ids[3], single: false)
+        check(await wait(10) { sounding(3) && PhoneMode.localFrames(t[3]) > 0 }, "and a song picked after that plays as usual")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
         tidy()
     }
 

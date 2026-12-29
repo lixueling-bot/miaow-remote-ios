@@ -440,8 +440,11 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             // 放到“接着放这张”的那张了
             if let q = queuedAlbum, items.indices.contains(pos), items[pos].album == q { queuedAlbum = nil }
         }
-        // 这一串放完了：按循环的设定再来，或者就停在这（正在等云上的歌时引擎也是停着的，那不算放完）
-        if before == .playing, s.phase == .idle, !idle, fetching == nil, !old { ended() }
+        // 这一串放完了：按循环的设定再来，或者就停在这（正在等云上的歌时引擎也是停着的，那不算放完）。
+        // 手机自己出声时，从“正在准备”直接停下也算放完（读歌出错停下的不算）：歌尾后面静的那一秒里暂停再接着放
+        // （来电话、拔耳机、系统换了输出、这时候打开单曲循环也一样），是从歌尾重新排的；后面没有东西可排，
+        // 它不经过“在放”就停了。不认这一种的话，单曲循环、专辑循环、后面还在云上没取的歌，就都停在这里不动了
+        if before == .playing || (local && before == .preparing && s.error == nil), s.phase == .idle, !idle, fetching == nil, !old { ended() }
         // （手机自己出声时，换歌的那一下要是正好在等下一首转出来，报来的是“正在准备”，等它响了再往前取）
         // （手机自己出声时，暂停着不排“过一会儿再取”：接着放了再看）
         if moved || before == .preparing || (local && before == .paused), s.phase == .playing, fetching == nil, !old { prefetch() }
