@@ -39,6 +39,13 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     private let chunk = 11025                // 一次排进去四分之一秒
     private let ahead = 44100 * 8            // 排好的保持八秒
 
+    /// 两首歌之间静一秒，免得连在一起、听不出已经换了歌。只在歌尾收干净了的时候加：最后 0.05 秒的有效值不到 −60 分贝。
+    /// 歌尾还响着的（现场录音、一个乐章不停地接下一个乐章）照旧紧接着放。和电脑上的播放器一个规矩。
+    /// 这一秒是全零的数据，输出不停；不算进歌的长度，位置走到歌尾就停住；点下一首、点别的歌都不等它
+    static let gapFrames = 44100
+    static let tailFrames = 2205
+    static let quietDb = -60.0
+
     // ---- 下面这些只在 queue 上动 ----
     private var wired = false
     private var tracks: [DirectTrack] = []
@@ -51,6 +58,7 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     private var feedFrame = 0                // 哪一帧
     private var feedDone = false             // 这一串都排完了
     private var feedFailed = false           // 后面那首读不出来：放到那里就停下报错
+    private var gapLeft = 0                  // 刚排完的那首歌尾收干净了：它后面还要排多少帧无声
     private var reading: Int?               // 正在读的那一块是哪一回（gen）要的；没在读是 nil
     private var readingKey = ""              // 那一块是哪首歌的
     private var warmed = ""                  // 已经提前读过的下一首
@@ -67,6 +75,12 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     /// 自检用：放着放着排好的都响完了、后面的还没读出来（中途静下来）一共几回
     private var debugDry = 0
     func debugRanDry() -> Int { queue.sync { debugDry } }
+    /// 自检用：每首歌后面响过多少帧无声；它最后一块声音响完是什么时候；从那时到换成下一首隔了几秒
+    private var debugHush: [String: Int] = [:]
+    private var debugEnded: [String: Date] = [:]
+    private var debugTurn: [String: Double] = [:]
+    func debugSilence(_ key: String) -> Int { queue.sync { debugHush[key] ?? 0 } }
+    func debugGap(_ key: String) -> Double? { queue.sync { debugTurn[key] } }
     #endif
 
     init(provider: PCMProvider) { self.provider = provider }
@@ -156,13 +170,19 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         if wired { node.stop() }
         #if DEBUG
         // 自检数的是“每首歌一共排进去多少帧”：从这里重新排，这首算排到了这里，后面的算还没排
-        for k in tracks.indices where k >= i { debugFrames[tracks[k].key] = k == i ? frame : 0 }
+        for k in tracks.indices where k >= i {
+            debugFrames[tracks[k].key] = k == i ? frame : 0
+            debugHush[tracks[k].key] = nil
+            debugEnded[tracks[k].key] = nil
+            debugTurn[tracks[k].key] = nil
+        }
         #endif
         index = i
         feedIndex = i
         feedFrame = frame
         feedDone = false
         feedFailed = false
+        gapLeft = 0
         warmed = ""                         // 下一首再提前读一次：上回读出来的那份可能已经被腾掉了；还在的话一下就读完
         queued = 0
         at = frame
@@ -271,6 +291,8 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     private func fill() {
         guard reading != gen, !feedDone, phase == .playing || phase == .preparing else { return }
         if queued >= ahead { return }
+        // 刚排完的那首歌尾收干净了：先把它后面那一秒无声排上
+        if gapLeft > 0 { hush(); return }
         // 这首排完了：接下一首；没有下一首就是这一串排完了
         while tracks.indices.contains(feedIndex), feedFrame >= tracks[feedIndex].frames { feedIndex += 1; feedFrame = 0 }
         guard tracks.indices.contains(feedIndex), let provider = provider else { feedDone = true; finishIfEmpty(); return }
@@ -289,6 +311,7 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         readingKey = t.key
         reader.async { [weak self] in
             let pcm = try? provider.read(track: t, from: from, count: n)
+            let tail = PhoneSpeaker.tail(of: t, chunk: pcm, from: from, count: n, provider: provider)
             self?.queue.async {
                 guard let self else { return }
                 if self.reading == g { self.reading = nil }
@@ -303,7 +326,13 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
                 #if DEBUG
                 self.debugFrames[t.key, default: 0] += n
                 #endif
-                let last = from + n >= t.frames
+                // 歌尾收干净了：后面排一秒无声，这一秒响完才算换到下一首（last 留给那一秒的最后一块）
+                if from + n >= t.frames, let db = tail {
+                    let quiet = db < PhoneSpeaker.quietDb
+                    if quiet { self.gapLeft = PhoneSpeaker.gapFrames }
+                    DirectLog.add("song end " + String(format: "%.1f", db) + " dB: " + (quiet ? "it ends quietly, one second of silence follows" : "it still sounds, what comes next follows at once"))
+                }
+                let last = from + n >= t.frames && self.gapLeft == 0
                 self.node.scheduleBuffer(b, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                     self?.queue.async { guard let self else { return }; self.sounded(g, i + self.slide - s0, from + n, n, last) }
                 }
@@ -316,6 +345,50 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
                 self.fill()
             }
         }
+    }
+
+    /// 歌尾收干净了的那首后面：排一块无声（全是零，输出不停），算在这首歌头上。位置停在歌尾不往前走；
+    /// 这一秒都响完才换成下一首。这当中点下一首、点别的歌、拖进度都从 begin 重新来，不等它
+    private func hush() {
+        let n = min(chunk, gapLeft)
+        guard tracks.indices.contains(feedIndex), n > 0, let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)), let ch = b.floatChannelData else {
+            gapLeft = 0
+            fill()
+            return
+        }
+        b.frameLength = AVAudioFrameCount(n)
+        for c in 0..<Int(format.channelCount) { memset(ch[c], 0, n * MemoryLayout<Float>.size) }
+        gapLeft -= n
+        queued += n
+        let g = gen, i = feedIndex, s0 = slide, end = tracks[i].frames, last = gapLeft == 0
+        node.scheduleBuffer(b, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            self?.queue.async { guard let self else { return }; self.sounded(g, i + self.slide - s0, end, n, last, hush: true) }
+        }
+        fill()
+    }
+
+    /// 读到的要是这首的最后一块：歌尾（最后 0.05 秒）有多响。这一块不够 0.05 秒长的，把歌尾再读一次（已经转好了，很快）。
+    /// 不是最后一块、或者读不出来：nil
+    private static func tail(of t: DirectTrack, chunk pcm: [UInt8]?, from: Int, count n: Int, provider: PCMProvider) -> Double? {
+        guard let pcm = pcm, pcm.count == n * 4, from + n >= t.frames else { return nil }
+        let look = min(t.frames, tailFrames)
+        if n >= look { return level(pcm[(pcm.count - look * 4)...]) }
+        guard let end = try? provider.read(track: t, from: t.frames - look, count: look), end.count == look * 4 else { return nil }
+        return level(end[...])
+    }
+
+    /// 一段 16 位的声音有多响：每个样本平方的平均（两路一起算），换成相对满幅的分贝。全是零记作 −200；空的没法量
+    static func level(_ pcm: ArraySlice<UInt8>) -> Double? {
+        let n = pcm.count / 2
+        guard n > 0 else { return nil }
+        var sum = 0.0
+        var k = pcm.startIndex
+        for _ in 0..<n {
+            let v = Double(Int16(bitPattern: UInt16(pcm[k]) | UInt16(pcm[k + 1]) << 8)) / 32768
+            sum += v * v
+            k += 2
+        }
+        return sum == 0 ? -200 : 10 * log10(sum / Double(n))
     }
 
     /// 这首一排进去，就在另一条队列上把下一首先读一下：第一次读要把整首转成 16 位，趁这首还在放的时候转好，
@@ -333,12 +406,20 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     }
 
     /// 排进去的一块响完了
-    private func sounded(_ g: Int, _ i: Int, _ end: Int, _ n: Int, _ last: Bool) {
+    private func sounded(_ g: Int, _ i: Int, _ end: Int, _ n: Int, _ last: Bool, hush: Bool = false) {
         guard g == gen else { return }
         queued -= n
         mark = Date()
+        #if DEBUG
+        if tracks.indices.contains(i) {
+            if hush { debugHush[tracks[i].key, default: 0] += n } else if end >= tracks[i].frames { debugEnded[tracks[i].key] = mark }
+        }
+        #endif
         if last, tracks.indices.contains(i + 1), !(feedFailed && feedIndex == i + 1 && queued == 0) {
-            // 这首响完了，下一首接着响
+            // 这首响完了（歌尾收干净的，连后面那一秒无声也响完了），下一首接着响
+            #if DEBUG
+            if let e = debugEnded[tracks[i].key] { debugTurn[tracks[i].key] = mark.timeIntervalSince(e) }
+            #endif
             index = i + 1
             at = 0
         } else {

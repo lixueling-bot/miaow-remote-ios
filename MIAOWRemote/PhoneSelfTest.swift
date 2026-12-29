@@ -1114,6 +1114,148 @@ enum PhoneSelfTest {
 
     /// 第五种跑法（-selfTestLocal 1 -selfTestNoTransport 1：线上没有转盘）：手机用自己的声音输出放，和电脑上没接卡带库时走声卡一样。
     /// -selfTestMute 1：不出声（模拟器的声音会从电脑的喇叭出来）
+    /// 一段 44.1 kHz / 16 位两路的声音（两路一样）：sample(第几帧) 给出这一帧的值，−1 到 1
+    private static func tone(_ frames: Int, _ sample: (Int) -> Double) -> [UInt8] {
+        var d = [UInt8]()
+        d.reserveCapacity(frames * 4)
+        for k in 0..<frames {
+            let v = UInt16(bitPattern: Int16(max(-32767, min(32767, (sample(k) * 32767).rounded()))))
+            let lo = UInt8(v & 0xFF), hi = UInt8(v >> 8)
+            d.append(lo); d.append(hi); d.append(lo); d.append(hi)
+        }
+        return d
+    }
+
+    /// 把它存成一个 WAV 文件
+    private static func wav(_ url: URL, _ pcm: [UInt8]) -> Bool {
+        func le32(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)] }
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)] }
+        var d = [UInt8]()
+        d.reserveCapacity(44 + pcm.count)
+        d.append(contentsOf: "RIFF".utf8); d.append(contentsOf: le32(36 + pcm.count)); d.append(contentsOf: "WAVEfmt ".utf8)
+        for v in [le32(16), le16(1), le16(2), le32(44100), le32(176400), le16(4), le16(16)] { d.append(contentsOf: v) }
+        d.append(contentsOf: "data".utf8); d.append(contentsOf: le32(pcm.count)); d.append(contentsOf: pcm)
+        return (try? Data(d).write(to: url)) != nil
+    }
+
+    /// 手机自己出声时，两首歌之间静一秒，免得连在一起听不出换了歌。只在歌尾收干净了的后面加（最后 0.05 秒的有效值
+    /// 不到 −60 分贝），歌尾还响着的照旧紧接着放；这一秒不算进歌长，位置停在歌尾；点下一首不等它。
+    /// 文件夹里那两首歌尾都还响着（上面那些“紧接着响”的检查靠的就是这个），所以这里自己做一张五首的专辑：
+    /// 收干净的、歌尾只剩很轻的底噪的、歌尾还有很轻的弦乐的、响着结束的、最后再一首收干净的
+    private static func gap(_ store: Store, _ lib: PhoneLibrary) async {
+        let rate = 44100.0
+        func sine(_ hz: Double, _ k: Int) -> Double { sin(2 * Double.pi * hz * Double(k) / rate) }
+        // 不用系统的随机数：每回跑出来的歌都一样
+        var seed: UInt32 = 12345
+        func noise() -> Double { seed = seed &* 1664525 &+ 1013904223; return Double(seed >> 8) / Double(1 << 23) - 1 }
+        func said(_ r: (db: Double, quiet: Bool)?) -> String { r.map { String(format: "%.1f dB", $0.db) + ($0.quiet ? ", ended" : ", still sounding") } ?? "-" }
+
+        // ---- 歌尾怎么量 ----
+        let look = 2205
+        let zero = PhoneMode.tailLevel(tone(look) { _ in 0 })
+        check(zero?.quiet == true && zero?.db == -200, "song end: digital silence counts as ended (\(said(zero)))")
+        let hall = PhoneMode.tailLevel(tone(look) { _ in 0.0003 * noise() })
+        check(hall?.quiet == true, "song end: very soft hall noise counts as ended (\(said(hall)))")
+        let strings = PhoneMode.tailLevel(tone(look) { 0.004 * sine(660, $0) })
+        check(strings?.quiet == false, "song end: soft strings do not (\(said(strings)))")
+        let loud = PhoneMode.tailLevel(tone(look) { 0.25 * sine(330, $0) })
+        check(loud?.quiet == false, "song end: a song that ends loud does not (\(said(loud)))")
+        let under = PhoneMode.tailLevel(tone(look) { 0.0012 * sine(882, $0) }), over = PhoneMode.tailLevel(tone(look) { 0.0017 * sine(882, $0) })
+        check(under?.quiet == true && over?.quiet == false, "song end: the line is at -60 dB (\(said(under)) / \(said(over)))")
+        check(PhoneMode.tailLevel([]) == nil, "song end: nothing to measure is not taken for a quiet end")
+
+        // ---- 五首歌的专辑 ----
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Selftest Gap")
+        if let old = lib.folders.first(where: { $0.plainPath == dir.path }) { lib.removeFolder(old.id) }
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        /// 一个音，从 fade 秒前开始往下收，收到 rest（歌尾最后 0.3 秒就是 rest）
+        func song(_ seconds: Double, _ hz: Double, fade: Double, rest: (Int) -> Double) -> [UInt8] {
+            let n = Int(seconds * rate), down = n - Int((fade + 0.3) * rate), tail = n - Int(0.3 * rate)
+            return tone(n) { k in
+                if k >= tail { return rest(k) }
+                let a = k < down ? 1 : 1 - Double(k - down) / Double(tail - down)
+                return 0.25 * a * sine(hz, k)
+            }
+        }
+        let made = wav(dir.appendingPathComponent("01 faded.wav"), song(6, 440, fade: 0.5) { _ in 0 })
+            && wav(dir.appendingPathComponent("02 hall.wav"), song(5, 550, fade: 0.5) { _ in 0.0003 * noise() })
+            && wav(dir.appendingPathComponent("03 strings.wav"), song(5, 660, fade: 0.5) { 0.004 * sine(660, $0) })
+            && wav(dir.appendingPathComponent("04 loud.wav"), tone(Int(5 * rate)) { 0.25 * sine(330, $0) })
+            && wav(dir.appendingPathComponent("05 last.wav"), song(4, 495, fade: 0.5) { _ in 0 })
+        check(made, "silence between songs: the five test songs are written")
+        await lib.addFolder(path: dir.path)
+        let fid = lib.folders.first { $0.plainPath == dir.path }?.id ?? -1
+        func tidy() {
+            lib.removeFolder(fid)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        guard let g = lib.albums.first(where: { $0.folder == fid }), g.tracks.count == 5, g.tracks.allSatisfy({ $0.known }) else {
+            check(false, "silence between songs: the test album of five songs is read")
+            tidy()
+            return
+        }
+        let t = g.tracks, ids = t.map { $0.id }, secs = t.map { $0.seconds }
+        func sounding(_ k: Int) -> Bool { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[k] }
+        func stopped() -> Bool { store.state?.state == "stopped" && store.state?.preparing != true }
+        func f2(_ x: Double?) -> String { x.map { String(format: "%.2f", $0) } ?? "-" }
+
+        // ---- 从头放到尾，谁也不碰 ----
+        let dry = PhoneMode.localDry()
+        await store.playAlbum(g.id)
+        check(await wait(30) { sounding(0) }, "silence between songs: the faded song plays")
+        check(await wait(secs[0] + 5) { PhoneMode.localSilence(t[0]) > 0 }, "silence between songs: after the faded song a silence begins")
+        // 静的这一秒里：界面上还是这首歌，在放，不是“正在准备”；位置停在歌尾，不超过歌长
+        let p = store.position(at: Date())
+        check(store.state?.track?.id == ids[0] && store.state?.playing == true && store.state?.preparing != true,
+              "in the silence the faded song is still the one shown, playing, not being prepared")
+        check(p <= secs[0] + 0.001 && p > secs[0] - 1.5, "and its position stands at its end, never past it (\(f2(p)) of \(f2(secs[0])) s)")
+        check(await wait(5) { sounding(1) }, "silence between songs: the second song follows")
+        check(PhoneMode.localSilence(t[0]) == 44100, "exactly one second of silence went out after the faded song (\(PhoneMode.localSilence(t[0])) frames)")
+        check(abs((PhoneMode.localGap(t[0]) ?? 0) - 1) < 0.25, "and the second song began one second after the last sound of the first (\(f2(PhoneMode.localGap(t[0]))) s)")
+        check(await wait(secs[1] + 6) { sounding(2) }, "silence between songs: the third song follows the one that ends in very soft noise")
+        check(PhoneMode.localSilence(t[1]) == 44100 && abs((PhoneMode.localGap(t[1]) ?? 0) - 1) < 0.25,
+              "very soft noise at the end counts as ended: one second of silence (\(PhoneMode.localSilence(t[1])) frames, \(f2(PhoneMode.localGap(t[1]))) s)")
+        check(await wait(secs[2] + 6) { sounding(3) }, "silence between songs: the fourth song follows the one that ends with soft strings")
+        check(PhoneMode.localSilence(t[2]) == 0 && (PhoneMode.localGap(t[2]) ?? 9) < 0.1,
+              "soft strings at the end still sound: no silence, the next song joins (\(PhoneMode.localSilence(t[2])) frames, \(f2(PhoneMode.localGap(t[2]))) s)")
+        check(await wait(secs[3] + 6) { sounding(4) }, "silence between songs: the fifth song follows the one that ends loud")
+        check(PhoneMode.localSilence(t[3]) == 0 && (PhoneMode.localGap(t[3]) ?? 9) < 0.1,
+              "a song that ends loud: no silence, the next song joins (\(PhoneMode.localSilence(t[3])) frames, \(f2(PhoneMode.localGap(t[3]))) s)")
+        check(await wait(secs[4] + 8) { stopped() }, "silence between songs: the queue ends after the last song")
+        check(PhoneMode.localSilence(t[4]) == 44100, "the last song is faded too: its second of silence went out before the stop (\(PhoneMode.localSilence(t[4])) frames)")
+        let sent = t.map { PhoneMode.localFrames($0) }
+        check(sent == t.map { $0.frames }, "every frame of the five songs went to the output once, the silence is not counted as song (\(sent.map { String($0) }.joined(separator: ", ")))")
+        check(PhoneMode.localDry() == dry, "nothing ran dry on the way (\(PhoneMode.localDry() - dry) times)")
+
+        // ---- 静的那一秒里按下一首：不等它 ----
+        await store.playAlbum(g.id)
+        check(await wait(30) { sounding(0) }, "next in the silence: the faded song plays")
+        await store.seek(secs[0] - 2)
+        check(await wait(8) { PhoneMode.localSilence(t[0]) > 0 }, "next in the silence: the silence after it begins")
+        let pressed = Date()
+        await store.next()
+        check(await wait(4) { sounding(1) && PhoneMode.localFrames(t[1]) > 0 }, "next in the silence: the second song sounds (\(f2(Date().timeIntervalSince(pressed))) s after the press)")
+        check(PhoneMode.localSilence(t[0]) < 44100, "and the rest of the second was not waited for (\(PhoneMode.localSilence(t[0])) frames of silence had sounded)")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+
+        // ---- 静的那一秒里暂停：停在歌尾；接着放，就是下一首 ----
+        await store.playAlbum(g.id)
+        check(await wait(30) { sounding(0) }, "pause in the silence: the faded song plays")
+        await store.seek(secs[0] - 2)
+        check(await wait(8) { PhoneMode.localSilence(t[0]) > 0 }, "pause in the silence: the silence after it begins")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "pause in the silence: paused")
+        let q = store.position(at: Date())
+        check(store.state?.track?.id == ids[0] && abs(q - secs[0]) < 0.3, "pause in the silence: still the faded song, at its end (\(f2(q)) of \(f2(secs[0])) s)")
+        await store.toggle()
+        check(await wait(5) { sounding(1) && PhoneMode.localFrames(t[1]) > 0 }, "pause in the silence: going on, the second song sounds")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        tidy()
+    }
+
     private static func runLocal(_ store: Store, desktop: String) async {
         let lib = PhoneLibrary.shared
         log("start (the phone's own output), desktop \(desktop)")
@@ -1335,6 +1477,8 @@ enum PhoneSelfTest {
         check(await wait(10) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "previous again goes to the song before")
         await store.stopPlay()
         check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        // 两首歌之间静一秒（歌尾收干净了的才加）
+        await gap(store, lib)
         // 没有转盘时手机是遥控器还是播放机：自己点进来的（上面那样）留在手机这边；不是自己点的，认得电脑就回电脑
         store.followsCable = true
         await sleep(7)

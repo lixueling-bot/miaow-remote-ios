@@ -130,6 +130,31 @@ enum PhoneMode {
         return 0
         #endif
     }
+    /// 自检用：手机自己出声时，这首歌后面响过多少帧无声（歌尾收干净的后面静一秒）
+    static func localSilence(_ t: PhoneTrack) -> Int {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.shared.speakerSilence(PhoneLibrary.pcmKey(t))
+        #else
+        return 0
+        #endif
+    }
+    /// 自检用：这首歌最后一块声音响完，到换成下一首，隔了几秒（还没换是 nil）
+    static func localGap(_ t: PhoneTrack) -> Double? {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.shared.speakerGap(PhoneLibrary.pcmKey(t))
+        #else
+        return nil
+        #endif
+    }
+    /// 自检用：一段 44.1 kHz / 16 位的声音有多响（分贝），算不算收干净了
+    static func tailLevel(_ pcm: [UInt8]) -> (db: Double, quiet: Bool)? {
+        #if canImport(MiaowDirect)
+        guard let db = PhoneSpeaker.level(pcm[...]) else { return nil }
+        return (db, db < PhoneSpeaker.quietDb)
+        #else
+        return nil
+        #endif
+    }
     #endif
 
     /// 驱动不了的原因是固件和板子对不上
@@ -518,6 +543,18 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let s = speaker
         lock.unlock()
         return s.debugRanDry()
+    }
+    func speakerSilence(_ key: String) -> Int {
+        lock.lock()
+        let s = speaker
+        lock.unlock()
+        return s.debugSilence(key)
+    }
+    func speakerGap(_ key: String) -> Double? {
+        lock.lock()
+        let s = speaker
+        lock.unlock()
+        return s.debugGap(key)
     }
     #endif
 
