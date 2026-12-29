@@ -39,7 +39,7 @@ Good to know:
 
 ## Contact
 
-[Open an issue](https://github.com/lixueling-bot/miaow-remote-ios/issues). Please include your iPhone model, the iOS version and the message shown in the app.
+[Open an issue](https://github.com/lixueling-bot/miaow-player/issues). Please include your iPhone model, the iOS version and the message shown in the app.
 
 [Privacy policy](privacy.md)
 
@@ -84,6 +84,6 @@ iPhone 和 iPad 上的 MIAOW 有两种用法：给电脑上的 MIAOW 音乐播�
 
 ## 联系
 
-[在这里提问题](https://github.com/lixueling-bot/miaow-remote-ios/issues)，请写上 iPhone 型号、iOS 版本和 App 里显示的提示。
+[在这里提问题](https://github.com/lixueling-bot/miaow-player/issues)，请写上 iPhone 型号、iOS 版本和 App 里显示的提示。
 
 [隐私政策](privacy.md)
