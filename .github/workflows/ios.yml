@@ -489,8 +489,11 @@ jobs:
           brew install xcodegen > /dev/null
           xcodegen generate --spec project-direct.yml > "$T/gen.log" 2>&1
           xcodebuild -version
+          # 调试版，但开着优化编：云端的机器比 Mac 慢好几倍，不优化的调试版转换高规格的歌赶不上，
+          # 自检里掐时间的那几项会因为机器慢而不过（第一次试就是这样）。自检的代码照样在里面。
           xcodebuild -project MIAOWRemote.xcodeproj -scheme MIAOWRemote -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            SWIFT_OPTIMIZATION_LEVEL=-O GCC_OPTIMIZATION_LEVEL=s \
             CODE_SIGNING_ALLOWED=NO build > "$T/build.log" 2>&1 || true
           # 完整日志里有模块的文件名和编译输出：只印 App 自己文件里的错，模块里的错只说有几处
           grep -E "/MIAOWRemote/[^:]+:[0-9]+:[0-9]+: error:|^xcodebuild: error:|BUILD (SUCCEEDED|FAILED)" "$T/build.log" | sort -u | head -40 || true
@@ -516,7 +519,7 @@ jobs:
           [ "$RUNS" = all ] || export ONLY="$RUNS"
           code=0
           DEV_TYPE="$TYPE" bash "$rig" "$PWD/build/Build/Products/Debug-iphonesimulator/MIAOW.app" "$T/out" > "$T/console.txt" 2>&1 || code=$?
-          echo "---- 结果（脚本退出码 $code）----"
+          echo "---- 结果，脚本退出码 ${code} ----"
           bad=0; n=0
           for f in "$T"/out/selftest-*.log; do
             if [ ! -f "$f" ]; then continue; fi
