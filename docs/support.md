@@ -22,7 +22,7 @@ Good to know:
 - On Wi-Fi the app looks up missing covers and credits. For that it sends the album's title, artist and song lengths to MIAOW's identification service, with no account and no device ID. To stop it, turn off **Find covers and credits** on the same page.
 - With MIAOW player 1.8.0 or later on the computer you can also copy albums to the device: open an album and choose **Download to this device** in the menu at the top right.
 - To go back to being the computer's remote, open **More → Music on this device** and tap **Back to the player on the computer**.
-- Plug a MIAOW transport into the device with a USB-C cable and the device becomes the player: it plays the music stored on it through the transport. Unplug the transport and the device is the computer's remote again. The transport needs firmware 2.1.5 or later: plug it into the computer and the MIAOW player will update it for you.
+- Plug a MIAOW transport into the device with a USB-C cable and the device becomes the player: it plays the music stored on it through the transport. Unplug the transport and the device is the computer's remote again. For now this works with the R7.2 transport, with firmware 2.1.5 or later. To update the firmware, plug the transport into the computer and open the latest MIAOW player: the Windows version updates it by itself; on a Mac, open Settings, go to the cartridge library section and update the firmware there.
 
 ## Connect
 
@@ -67,7 +67,7 @@ iPhone 和 iPad 上的 MIAOW 有两种用法：给电脑上的 MIAOW 音乐播�
 - 连着 Wi-Fi 时，缺封面或缺作曲、指挥、出版社的专辑会到 MIAOW 识别去补，发过去的是专辑名、艺人和每首歌的长度，没有账号，也没有设备编号。不想要可以在同一页关掉“自动找封面和资料”。
 - 电脑上的 MIAOW 播放器是 1.8.0 或更新的版本时，还可以把电脑里的专辑拷到手机：点开专辑，在右上角的菜单里点“下载到手机”。
 - 想回去当电脑的遥控器：更多 → 手机里的歌，点“回到电脑上的播放器”。
-- 用 USB-C 线把 MIAOW 转盘接到手机上，手机就是播放机，从转盘放手机里的歌；拔下来，又回去当电脑的遥控器。转盘的固件要 2.1.5 或更新，把转盘接到电脑上，MIAOW 播放器会帮你更新。
+- 用 USB-C 线把 MIAOW 转盘接到手机上，手机就是播放机，从转盘放手机里的歌；拔下来，又回去当电脑的遥控器。现在能这样接的是 R7.2 转盘，固件要 2.1.5 或更新。更新固件：把转盘接到电脑上，打开最新版的 MIAOW 播放器，Windows 版会自动更新，Mac 版到 设置 → 卡带库 → 刷入固件 里点更新。
 
 ## 连接
 
