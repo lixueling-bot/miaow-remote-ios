@@ -977,6 +977,24 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
            let tw = twins(), tw.worse.contains(album), let f = tw.far[album] {
             album = -f
         }
+        // 点的是那一份里的某一首（“最近播放”里的、还没换过来的那一页上的）：换成电脑那张里的同一首，从电脑取。
+        // 首数一样、这一首的长度差不到两秒才换（套装的一碟不换）；对不准、电脑这会儿取不到，就照点的放手机这份
+        if track > 0, active.value, let at = shelf.computer, let tw = twins(), tw.worse.contains(track / 1000),
+           !tw.part.contains(track / 1000), let f = tw.far[track / 1000], let own = lib.album(track / 1000) {
+            let k = Int(track % 1000)
+            var copy = lib.downloaded(lib: at.lib, remote: f)
+            if copy == nil, let got = try? await lib.borrow(remote: f, lib: at.lib, api: at.api) {
+                copy = got
+                lib.trimBorrowed(keep: holding.union([got.id]))
+            }
+            guard let c = copy, c.tracks.count == own.tracks.count, k < c.tracks.count else { return handle(req) }
+            if let m = own.tracks[k].length, let t = c.tracks[k].length, abs(m - t) >= 2 { return handle(req) }
+            b["track"] = c.id * 1000 + Int64(k)
+            if b["album"] != nil { b["album"] = c.id }
+            var n = req
+            n.httpBody = try? JSONSerialization.data(withJSONObject: b)
+            return handle(n)
+        }
         guard album < 0 || track < 0 else { return handle(req) }
         // 点的是电脑里的专辑（或者其中一首）
         let remote = album < 0 ? -album : shelf.album(ofTrack: -track) ?? 0
@@ -1847,9 +1865,16 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             let on = wall()
             let al = sorted(on.filter { has($0, "title", s) || has($0, "artist", s) }, by: "title")
             let ar = artists(on).filter { has($0, "name", s) }
-            // 歌只搜墙上列着的那几份：手机里不列的（有损的那一份，电脑那张无损的由 answer 从电脑那边补进来；电脑不在时重复的那一份）不搜
-            let listed = Set(on.compactMap { ($0["id"] as? NSNumber)?.int64Value })
-            let tr = lib.albums.filter { listed.contains($0.id) }
+            // 歌：手机里每一份都搜（电脑出声时墙上不列的那几份也搜：电脑那边同一张的歌，answer 不再补进来），只有两种不搜，搜了就重复：
+            // 一、有损的那一份，电脑又在：电脑那张无损的歌由 answer 从电脑那边补进来（哪边出声都一样）；
+            // 二、电脑不在时墙上不列的取来的那一份（文件夹里另有同一张，或者一首都没取到）
+            var skip = Set<Int64>()
+            if PhoneShelf.shared.computer != nil, let tw = twins() { skip = tw.worse }
+            if PhoneShelf.shared.albums() == nil {
+                let listed = Set(on.compactMap { ($0["id"] as? NSNumber)?.int64Value })
+                for a in lib.albums where a.kind == .downloaded && a.auto == true && !listed.contains(a.id) { skip.insert(a.id) }
+            }
+            let tr = lib.albums.filter { !skip.contains($0.id) }
                 .flatMap { a in a.tracks.indices.filter { a.tracks[$0].title.localizedCaseInsensitiveContains(s) }.map { track(a, $0) } }
             var o: [String: Any] = ["q": s, "artists": ar, "albums": al, "tracks": Array(tr.prefix(50))]
             // 电脑不在：它那边对得上这几个字的专辑有几张（搜到的最后说一句）

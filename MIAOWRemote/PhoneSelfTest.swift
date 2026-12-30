@@ -1256,6 +1256,12 @@ enum PhoneSelfTest {
 
         // 7i. 电脑放的那张，手机文件夹里也有：对得准是第几首，就放手机自己的那一份；长度差得多的那一首，还是从电脑取
         guard let deep = lib.albums.first(where: { $0.kind == .folder && $0.path == "Deep Album" }), deep.tracks.count == 10 else { check(false, "7i the phone has the ten songs of Deep Album"); return }
+        // 电脑出声时搜歌：两边都有的这一张，墙上列的是电脑那张，它的歌照样搜得到（给的是手机这一份里的那一首）
+        if let api = store.api, let title = deep.tracks.first?.title, !title.isEmpty {
+            let hits: SearchPage? = try? await api.get("/v1/search", ["q": title])
+            let n = hits?.tracks.filter { $0.title == title }.count ?? 0
+            check(n >= 1, "7i with the computer as the player, a song of an album both sides have is found in the search (\(n) row(s) for '\(title)')")
+        }
         check(await computerPlays(1102), "7i the computer plays the third song of an album the phone has in a folder (\(state()))")
         await sleep(6)
         check(await plug(), "7i the transport goes to the phone (\(state()))")
@@ -1361,6 +1367,19 @@ enum PhoneSelfTest {
               "7l and the fetched copy sounds from the transport, not the phone's MP3 (\(state()), album \(store.state?.track?.albumId ?? 0), fetched \(flac.id), lossy copy \(mp3.id))")
         check(store.state?.track?.format == "flac" && store.state?.track?.lossless == true, "7l the play page says FLAC (\(store.state?.track?.formatText ?? "-"))")
         check(await wait(8) { onWall(flac.id) && !onWall(-farId) && !onWall(mp3.id) }, "7l on the wall the album is there once")
+        await store.stopPlay()
+        // 用手机那份里的旧曲目号点一首（“最近播放”里记着的、还没换过来的那一页上的）：换成电脑那张里的同一首。
+        // 替身电脑的那张要和手机这份首数一样（一首），那一首说的长度和手机这首差不到两秒
+        _ = await wait(5) { store.state?.playing != true }
+        await store.playTrack(mp3.id * 1000)
+        var swapped: Track?
+        check(await wait(60) {
+            guard store.state?.playing == true, store.state?.preparing != true, store.state?.output == "cart" else { return false }
+            swapped = store.state?.track
+            return true
+        }, "7l a song picked under the lossy copy's old number plays (\(state()))")
+        check(swapped?.albumId == flac.id && swapped?.format == "flac",
+              "7l and it is the computer's lossless song, not the MP3 (album \(swapped?.albumId ?? 0), fetched \(flac.id), \(swapped?.formatText ?? "-"))")
         await store.stopPlay()
         log("DESKTOP down")
         check(await wait(45) { PhoneShelf.shared.computer == nil }, "7l the computer goes away: the phone notices")
