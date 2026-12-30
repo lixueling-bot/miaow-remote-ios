@@ -1,6 +1,7 @@
-// 手机直连时，Wi-Fi 上那台电脑里的歌。
-// 转盘接在手机上、电脑也开着的时候，电脑里的专辑和手机里的放在同一面专辑墙上；点了就由手机边从电脑取边放
-// （电脑把歌转成要写进卡的那一份，手机一首一首取：PhoneLibrary.borrow / pull）。电脑关着，墙上就只有手机里的。
+// Wi-Fi 上那台电脑里的歌。
+// 专辑墙始终是同一面：手机里的专辑和电脑里的放在一起，不管现在哪边出声（PhonePlayer.swift 里的 wall）。
+// 转盘接在手机上时，点了电脑里的专辑就由手机边从电脑取边放（电脑把歌转成要写进卡的那一份，手机一首一首取：
+// PhoneLibrary.borrow / pull）；电脑出声时，播放这些事原样转给电脑。电脑关着，过一分钟墙上就只有手机里的。
 // 这里只管“电脑那边有什么”：每几秒看一眼电脑的曲库变了没有，把专辑清单留一份；专辑页、封面、搜歌现去问。
 import Foundation
 
@@ -24,6 +25,17 @@ final class PhoneShelf: @unchecked Sendable {
     private var others: [API] = []              // 这台电脑的其他地址（它换了 IP 时用）
     private var first: URL?                     // Store 给的那个地址
     private var loop: Task<Void, Never>?
+    private var infoDict: [String: Any]?        // 它的 /v1/info。这一轮见过它一面就有，它后来不在了也还留着
+    private var greeted = false                 // 这次连上以后问过 /v1/info 了（它中途不在过，回来要重问：可能升级过、换过曲库）
+    private var looked = false                  // 这一轮至少看过它一眼了（在不在都算）
+    private var offAt: Date?                    // 从什么时候起连不上的
+    private var lingered = false                // 连不上已经过了一分钟：它的专辑从墙上收起来了
+    private var hurry = false                   // 下一眼不管隔了多久，曲库变了就重取清单（刚在手机上改了它的资料、封面）
+    private var busy = false                    // 正在看它（不叠着看）
+    private var quick = true                    // 手机没在自己放歌（当遥控器）：它的曲库一变就重取清单；手机自己放歌时最多 30 秒一次
+
+    /// 连不上以后，它的专辑还在墙上留多久（Wi-Fi 晃一下不算）
+    static let linger: TimeInterval = 60
 
     /// 手机直连开始时 Store 来说 Wi-Fi 上那台电脑的地址（others：它的其他地址，换了 IP 时试）；结束时、没有电脑时给 nil
     func set(computer: String?, others list: [String] = []) {
@@ -46,7 +58,14 @@ final class PhoneShelf: @unchecked Sendable {
         tagsOK = false
         tagList = [:]
         tagsIn = false
-        if online { online = false; changes += 1 }
+        infoDict = nil
+        greeted = false
+        looked = false
+        offAt = nil
+        lingered = false
+        hurry = false
+        if online { online = false }
+        changes += 1
         guard api != nil else { return }
         let mine = round
         loop = Task.detached(priority: .utility) { [weak self] in
@@ -66,12 +85,58 @@ final class PhoneShelf: @unchecked Sendable {
     /// 墙上的东西因为电脑那边变过几次（电脑来了、走了、它的曲库变了）
     var revision: Int { lock.lock(); defer { lock.unlock() }; return changes }
 
-    /// 电脑在的时候：它的曲库号和专辑清单（专辑号还是电脑上的）。不在就是 nil
+    /// 电脑在的时候：它的曲库号和专辑清单（专辑号还是电脑上的）。不在就是 nil。
+    /// 刚连不上的头一分钟还照原样给：Wi-Fi 晃一下，墙不跟着忽多忽少
     func albums() -> (lib: String, list: [[String: Any]])? {
         lock.lock()
         defer { lock.unlock() }
-        guard online, let l = libId else { return nil }
+        guard let l = libId, online || (offAt != nil && !lingered) else { return nil }
         return (l, list)
+    }
+
+    /// Store 给过一台电脑（它现在在不在另说）
+    var configured: Bool { lock.lock(); defer { lock.unlock() }; return api != nil }
+
+    /// 那台电脑：在不在都给（要把话转给它的时候用，转不到再说）
+    var target: API? { lock.lock(); defer { lock.unlock() }; return api }
+
+    /// 它的 /v1/info（这一轮见过它一面就有）
+    var info: [String: Any]? { lock.lock(); defer { lock.unlock() }; return infoDict }
+
+    /// 它现在用的地址（它换过 IP 的话，是换了以后的）
+    var address: String? { lock.lock(); defer { lock.unlock() }; return api?.base.absoluteString }
+
+    /// 手机自己在不在放歌（PhonePlayer 说的）：不在放（当遥控器）时，电脑的曲库一变就重取清单
+    func set(quick q: Bool) { lock.lock(); quick = q; lock.unlock() }
+
+    /// 等它这一轮的头一眼看完（最多等这么久）。刚打开 App、刚连上时，专辑墙等这一下再取，头一面墙就是全的
+    func firstLook(within seconds: TimeInterval) async {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            lock.lock()
+            let done = api == nil || looked
+            lock.unlock()
+            if done || Task.isCancelled { return }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    /// 现在就看它一眼，曲库变了马上重取清单（刚在手机上改了它的资料、封面、识别结果；它的状态里曲库版本变了）
+    func refreshNow() async {
+        guard let (a, mine) = current() else { return }
+        lock.lock()
+        hurry = true
+        lock.unlock()
+        _ = await refresh(a, mine)
+    }
+
+    /// 电脑出声时，状态是每秒从它那里转回来的：里面的曲库版本和手上清单的不一样，就不等下一个 5 秒了
+    func noticed(rev: Int) {
+        lock.lock()
+        let stale = online && listRev != nil && listRev != rev && !busy && (quick || Date().timeIntervalSince(listAt) >= 30)
+        lock.unlock()
+        guard stale, let (a, mine) = current() else { return }
+        Task.detached(priority: .utility) { [weak self] in _ = await self?.refresh(a, mine) }
     }
 
     /// 电脑在的时候：怎么找它、它的曲库号
@@ -151,12 +216,24 @@ final class PhoneShelf: @unchecked Sendable {
         return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
     }
 
-    private func known() -> (lib: String?, rev: Int?, at: Date) { lock.lock(); defer { lock.unlock() }; return (libId, listRev, listAt) }
+    private func known() -> (lib: String?, rev: Int?, at: Date, greeted: Bool, gap: TimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        let gap: TimeInterval = hurry ? 0 : quick ? 3 : 30
+        hurry = false
+        return (libId, listRev, listAt, greeted, gap)
+    }
+
+    /// 开始看它一眼。已经有人在看就不叠着看（回 false）
+    private func begin() -> Bool { lock.lock(); defer { lock.unlock() }; if busy { return false }; busy = true; return true }
+    private func end() { lock.lock(); busy = false; lock.unlock() }
+    private func isOnline() -> Bool { lock.lock(); defer { lock.unlock() }; return online }
 
     private func canTags() -> Bool { lock.lock(); defer { lock.unlock() }; return tagsOK }
 
     /// 电脑给每张专辑归类用的字段（专辑号是电脑上的）。电脑不在、它不给（1.8.0 和更早）就是空的
-    func tags() -> [Int64: [String: Any]] { lock.lock(); defer { lock.unlock() }; return online ? tagList : [:] }
+    /// （刚连不上的头一分钟照原样给，和专辑清单一样）
+    func tags() -> [Int64: [String: Any]] { lock.lock(); defer { lock.unlock() }; return online || (offAt != nil && !lingered) ? tagList : [:] }
 
     private func tagSource() -> (API, Int)? { lock.lock(); defer { lock.unlock() }; return online && tagsOK ? api.map { ($0, round) } : nil }
 
@@ -189,13 +266,19 @@ final class PhoneShelf: @unchecked Sendable {
     }
 
     /// 这一眼看完了：记下来。mine 不是现在这一轮（换了电脑、停了）就不记
-    private func seen(_ mine: Int, ok: Bool, lib: String?, rev: Int?, fresh: [[String: Any]]?, canTag: Bool?, tags: [Int64: [String: Any]]?) {
+    private func seen(_ mine: Int, ok: Bool, lib: String?, rev: Int?, fresh: [[String: Any]]?, canTag: Bool?, tags: [Int64: [String: Any]]?, info: [String: Any]?) {
         lock.lock()
         defer { lock.unlock() }
         guard mine == round else { return }
+        looked = true
         if ok {
             fails = 0
+            // 换了曲库（同一个地址上换了一台、重装过）：上一个曲库的清单不能留
+            if let was = libId, was != lib { list = []; listRev = nil; tagList = [:]; tagsIn = false; trackAlbum = [:]; changes += 1 }
             libId = lib
+            if let i = info { infoDict = i; greeted = true }
+            // 它回来了：连不上的那一段到此为止（那一分钟里墙没动过，就当没断过）
+            if offAt != nil { offAt = nil; if lingered { lingered = false; changes += 1 } }
             if let c = canTag { tagsOK = c }
             if let t = tags { tagList = t; tagsIn = true }
             if let f = fresh {
@@ -207,33 +290,52 @@ final class PhoneShelf: @unchecked Sendable {
             if !online { online = true; changes += 1 }
         } else {
             fails += 1
-            // 一次没答上不算（它的界面正忙着）：连着两次才当它不在了
-            if fails >= 2, online { online = false; changes += 1 }
+            // 一次没答上不算（它的界面正忙着）：连着两次才当它不在了。
+            // 不在了，取歌、取封面马上就不找它；它的专辑在墙上再留一分钟（albums），过了才收
+            if fails >= 2, online { online = false; greeted = false; offAt = Date() }
+            // 一上来就连不上（刚打开 App，电脑关着）：没有清单可留，直接算收过了
+            if fails >= 2, !online, offAt == nil { offAt = Date(); lingered = true; changes += 1 }
+            if let t = offAt, !lingered, Date().timeIntervalSince(t) >= PhoneShelf.linger { lingered = true; changes += 1 }
         }
     }
 
+    /// 这一轮看过它了，它现在不在。每秒问一次的状态这时不去等它超时，它回来了（这里每 10 秒看一眼）再问
+    var gone: Bool { lock.lock(); defer { lock.unlock() }; return api != nil && looked && !online }
+
+    /// 连不上那台电脑已经过了一分钟（或者这一轮一上来就连不上）：墙上现在没有它的专辑
+    var away: Bool { lock.lock(); defer { lock.unlock() }; return api != nil && !online && lingered }
+
+    /// 它不在的时候，上次见到的专辑清单（专辑号还是电脑上的）。“电脑里的 N 张暂时不在墙上”用
+    func missed() -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return api != nil && !online && lingered ? list : [] }
+
     /// 看一眼电脑：在不在、曲库变了没有。变了就把专辑清单重取一份。回 true = 电脑在
     private func refresh(_ a: API, _ mine: Int) async -> Bool {
+        guard begin() else { return isOnline() }
+        defer { end() }
         let before = known()
         var lib = before.lib
-        let had = before.rev
+        var had = before.rev
         var fresh: [[String: Any]]?
         var rev: Int?
         var ok = false
         var canTag: Bool?
         var tags: [Int64: [String: Any]]?
+        var info: [String: Any]?
         check: do {
-            if lib == nil {
+            if !before.greeted {
                 guard let i = await ask(a, "/v1/info", timeout: 4) else { break check }
                 // 老版本的播放器不会给手机备歌：它的专辑上不了墙
                 guard (i["offline"] as? NSNumber)?.intValue == 1, let l = i["lib"] as? String, !l.isEmpty else { break check }
+                if l != lib { had = nil }       // 换了曲库：清单从头取
                 lib = l
+                info = i
                 canTag = (i["tags"] as? NSNumber)?.intValue == 1
             }
             guard let s = await ask(a, "/v1/state", timeout: 4) else { break check }
             rev = (s["rev"] as? NSNumber)?.intValue ?? 0
-            // 电脑在扫描、识别的时候，曲库几秒就变一次；专辑多的话清单不小，所以最多 30 秒重取一次
-            if rev != had, had == nil || Date().timeIntervalSince(before.at) >= 30 {
+            // 电脑在扫描、识别的时候，曲库几秒就变一次；专辑多的话清单不小。手机自己在放歌（要从电脑取歌）时最多 30 秒重取一次；
+            // 当遥控器时和原来直接连着电脑一样，变了就取（隔几秒）
+            if rev != had, had == nil || Date().timeIntervalSince(before.at) >= before.gap {
                 guard let p = await ask(a, "/v1/albums", ["sort": "title"], timeout: 20), let l = p["albums"] as? [[String: Any]] else { break check }
                 fresh = l
                 // 归类用的字段跟着清单一起取：里面有每张专辑在电脑上的目录，墙上去重要用。没取到不碍事，清单照用
@@ -241,7 +343,7 @@ final class PhoneShelf: @unchecked Sendable {
             }
             ok = true
         }
-        seen(mine, ok: ok, lib: lib, rev: rev, fresh: fresh, canTag: canTag, tags: tags)
+        seen(mine, ok: ok, lib: lib, rev: rev, fresh: fresh, canTag: canTag, tags: tags, info: info)
         return ok
     }
 

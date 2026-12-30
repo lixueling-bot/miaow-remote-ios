@@ -192,10 +192,15 @@ struct NowPlayingControls: View {
                     Label("卡带库没连上", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warn)
                 } else if store.isPhone, s?.output == "local" {
                     // 手机直连时没接转盘：说一声声音是从手机自己出的
-                    Label("手机自己的声音", systemImage: "iphone").foregroundStyle(.secondary)
+                    Label("从手机出声", systemImage: "iphone").foregroundStyle(.secondary)
                 } else if store.isPhone, s?.output == "cart" {
                     // 转盘接在手机上：说一声声音是从它出的（不是电脑那边）
                     Label("从手机上的转盘出声", systemImage: "cable.connector").foregroundStyle(.secondary)
+                } else if store.joined, s?.track != nil, s?.output == "cart" {
+                    // 走一面墙、电脑在出声：也说一声是从哪里出的（墙是同一面，出声的地方会换）
+                    Label("从电脑上的转盘出声", systemImage: "cable.connector").foregroundStyle(.secondary)
+                } else if store.joined, s?.track != nil, s?.output == "local" {
+                    Label("从电脑的声卡出声", systemImage: "desktopcomputer").foregroundStyle(.secondary)
                 }
             }
             .font(.footnote)

@@ -156,7 +156,10 @@ struct PhoneSongsView: View {
         if store.isPhone {
             path.wrappedValue.append(AlbumRoute(id: a.id))
         } else if let r = a.remoteId, a.lib != nil, a.lib == store.info?.lib {
-            path.wrappedValue.append(AlbumRoute(id: r))
+            path.wrappedValue.append(AlbumRoute(id: store.joined ? -r : r))
+        } else if store.joined {
+            // 走一面墙：只是打开这一张，不换出声的地方。点了放再说由哪边出声
+            path.wrappedValue.append(AlbumRoute(id: a.id))
         } else {
             store.openOnPhone(a.id)
         }
@@ -216,7 +219,7 @@ struct PhoneFolderView: View {
     }
 
     /// 连着的这台电脑收不收手机传来的文件夹
-    private var canSend: Bool { !store.isPhone && !store.isDemo && store.info?.import == 1 }
+    private var canSend: Bool { (store.joined || !store.isPhone) && !store.isDemo && store.info?.import == 1 }
 
     var body: some View {
         let _ = lib.rev
@@ -246,7 +249,8 @@ struct PhoneFolderView: View {
                     Text("“存到电脑”把原文件原样传给电脑上的播放器，它收齐以后放进曲库、照常识别。手机上的文件不动。")
                 } else if store.api == nil {
                     Text("连上电脑上的播放器以后，可以把这里的专辑存到电脑。")
-                } else if !store.isPhone, !store.isDemo {
+                } else if !store.isPhone, !store.isDemo, !store.joined || store.info?.lib != nil {
+                    // （走一面墙、这次还没见到电脑的时候不说这句：它只是没开，不是版本旧）
                     Text("这台电脑上的播放器还不能收手机传来的专辑，请先把它更新到新版。")
                 }
             }
@@ -321,20 +325,22 @@ struct PhoneFolderView: View {
 
     @ViewBuilder private func row(_ a: PhoneAlbum) -> some View {
         let sent = a.sentLib != nil
-        if store.isPhone {
+        if store.isPhone, !store.joined {
             Button { path.wrappedValue.append(AlbumRoute(id: a.id)) } label: { PhoneAlbumRow(album: a, note: nil) }.foregroundStyle(.primary)
         } else {
             HStack(spacing: 8) {
                 if PhoneMode.available {
-                    // 点这张专辑 = 让手机自己放它。一行里有两个按钮时各自都要写明样式，不然点哪儿都算两个一起点
-                    Button { store.openOnPhone(a.id) } label: { PhoneAlbumRow(album: a, note: sent ? L("已存到电脑") : nil) }
+                    // 点这张专辑 = 打开它（老办法里是先让手机自己放，再打开）。一行里有两个按钮时各自都要写明样式，不然点哪儿都算两个一起点
+                    Button {
+                        if store.joined { path.wrappedValue.append(AlbumRoute(id: a.id)) } else { store.openOnPhone(a.id) }
+                    } label: { PhoneAlbumRow(album: a, note: sent ? L("已存到电脑") : nil) }
                         .buttonStyle(.plain)
                 } else {
                     PhoneAlbumRow(album: a, note: sent ? L("已存到电脑") : nil)
                 }
                 if canSend {
                     Button(sent ? "再存一次" : "存到电脑") {
-                        guard let api = store.api else { return }
+                        guard let api = store.computerAPI else { return }
                         let to = store.info?.lib
                         Task { await lib.send(album: a.id, api: api, lib: to) }
                     }

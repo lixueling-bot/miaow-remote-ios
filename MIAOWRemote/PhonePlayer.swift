@@ -30,16 +30,31 @@ enum PhoneMode {
         #endif
     }
 
+    /// 手机这边回话的那一个。拿到它不等于手机就开始放了：手机自己放要另外说一声（enter）。
+    /// 连着电脑、电脑在出声的时候，App 也是问它，它把播放这些事转给电脑（PhonePlayer 里的 relay）
     static func backend() -> LocalBackend? {
         #if canImport(MiaowDirect)
-        PhonePlayer.shared.start()
         return PhonePlayer.shared
         #else
         return nil
         #endif
     }
 
-    /// 离开手机直连：停下，放开转盘
+    /// 手机自己开始放：去找转盘，找不到就走手机自己的声音
+    static func enter() {
+        #if canImport(MiaowDirect)
+        PhonePlayer.shared.start()
+        #endif
+    }
+
+    /// 连着一台电脑、走“一面墙”的时候 Store 来说一声：从这时起，电脑出声时播放这些事转给它，管它曲库的事也转给它
+    static func set(joined: Bool) {
+        #if canImport(MiaowDirect)
+        PhonePlayer.shared.set(joined: joined)
+        #endif
+    }
+
+    /// 手机不再自己放（回到电脑出声，或者整个退出）：停下，放开转盘
     static func leave() {
         #if canImport(MiaowDirect)
         PhonePlayer.shared.shutdown()
@@ -170,6 +185,18 @@ enum PhoneMode {
 #if canImport(MiaowDirect)
 import MiaowDirect
 
+/// 一个别的线程也能读写的开关，变过几次也记着
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    private var n = 0
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return on }
+        set { lock.lock(); if on != newValue { on = newValue; n += 1 }; lock.unlock() }
+    }
+    var changes: Int { lock.lock(); defer { lock.unlock() }; return n }
+}
+
 /// 一句别的线程也能读写的话
 private final class Note: @unchecked Sendable {
     private let lock = NSLock()
@@ -200,6 +227,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         s.onState = { [weak self] st in self?.gotLocal(st) }
         return s
     }()
+    /// 手机自己在放（引擎开着，或者只是连接测试时暂时放开了转盘）。专辑墙那几样不占播放的锁，所以另外记一份
+    private let active = Flag()
+    /// 连着一台电脑、走“一面墙”（Store 说的）
+    private let joinedFlag = Flag()
     private var local = true                // 现在走的是手机自己的输出
     private var localOnlyFlag = false       // 插着转盘也用手机自己的输出（只管这一次）
     private var waitingCart = false         // 线插着、转盘还没连上：点了播放，在等它（fetching 里记着要放哪首）
@@ -294,9 +325,13 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         lost = nil
         st = PhonePlayer.atRest
         stopAt = nil
+        active.value = true
+        PhoneShelf.shared.set(quick: false)
         DirectLog.add("phone mode on: " + appAndDeviceLine())
         e.start()
     }
+
+    func set(joined: Bool) { joinedFlag.value = joined }
 
     func shutdown() {
         lock.lock()
@@ -305,6 +340,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         engine?.stop()
         engine?.shutdown()
         if engine != nil { DirectLog.add(suspended ? "phone mode paused for the connection test" : "phone mode off") }
+        if !suspended { active.value = false; PhoneShelf.shared.set(quick: true) }
         engine = nil
         cart = DirectState()
         local = true
@@ -817,9 +853,15 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             n.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
             return handle(URLRequest(url: n.url ?? url))
         }
+        // 连着电脑、走一面墙：该转给电脑的先转（电脑出声时的播放、状态、排队；哪边出声都算的：管它曲库的事）
+        if let r = await relay(req, c.path, q) { return r }
         if req.httpMethod != "POST" {
             switch c.path {
             case "/v1/cover":
+                // 识别候选的封面（按唱片号要的）只有电脑有
+                if q["release"] != nil, joinedFlag.value, let at = shelf.target {
+                    return await forward(req, to: at, c.path, q, raw: true)
+                }
                 guard let n = Int64(q["album"] ?? "") else { break }
                 if n > 0 {
                     // 手机这份没有封面、电脑里有同一张：用电脑那张的封面
@@ -895,23 +937,221 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         return handle(n)
     }
 
+    // ---------- 连着电脑、走一面墙：把话转给电脑 ----------
+
+    /// 管电脑曲库的事（改资料、换封面、识别）：只看这张专辑是不是电脑的，不看现在哪边出声
+    private static let manage: Set<String> = ["/v1/album/edit", "/v1/album/cover", "/v1/album/cover_reset", "/v1/album/candidates",
+                                              "/v1/identify", "/v1/identify/run", "/v1/identify/search", "/v1/identify/apply",
+                                              "/v1/identify/reject", "/v1/identify/revert", "/v1/library/scan"]
+    private static let controls: Set<String> = ["/v1/toggle", "/v1/pause", "/v1/resume", "/v1/next", "/v1/prev", "/v1/stop", "/v1/seek", "/v1/repeat"]
+    /// 电脑回的东西里，这几个名字底下的数是专辑号、曲目号
+    private static let farKeys: Set<String> = ["id", "album_id", "playing_track", "cover_album"]
+    private static var unreachable: String { L("连不上播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi") }
+
+    /// 电脑回的东西里，专辑号、曲目号换成墙上的写法（负的）
+    private static func flip(_ o: Any) -> Any {
+        if let d = o as? [String: Any] {
+            var out: [String: Any] = [:]
+            for (k, v) in d {
+                if farKeys.contains(k), let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { out[k] = -n.int64Value } else { out[k] = flip(v) }
+            }
+            return out
+        }
+        if let l = o as? [Any] { return l.map { flip($0) } }
+        return o
+    }
+
+    /// 把这一问转给电脑，回来的专辑号、曲目号换成墙上的写法（raw：原样交回，封面用）。连不上回 502 和一句话
+    private func forward(_ req: URLRequest, to at: API, _ path: String, _ query: [String: String], body: [String: Any]? = nil, raw: Bool = false) async -> (Data, Int) {
+        var r = URLRequest(url: at.url(path, query.mapValues { v -> String? in v }))
+        r.httpMethod = req.httpMethod ?? "GET"
+        r.timeoutInterval = req.timeoutInterval
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        for h in ["X-MIAOW-Remote", "Content-Type"] { if let v = req.value(forHTTPHeaderField: h) { r.setValue(v, forHTTPHeaderField: h) } }
+        r.httpBody = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? req.httpBody
+        do {
+            let (d, resp) = try await at.session.data(for: r)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard !raw, let o = try? JSONSerialization.jsonObject(with: d), o is [String: Any] || o is [Any],
+                  let back = try? JSONSerialization.data(withJSONObject: PhonePlayer.flip(o)) else { return (d, code) }
+            return (back, code)
+        } catch {
+            return fail(502, (error as? URLError)?.code == .timedOut ? L("播放器没有回应（超时）") : PhonePlayer.unreachable)
+        }
+    }
+
+    /// 照手机这边的办法答这一问（换个路径、换几个参数）
+    private func own(_ path: String, _ query: [String: String], like req: URLRequest) -> (Data, Int) {
+        guard let u = req.url, var c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return fail(400, "bad request") }
+        c.path = path
+        c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        return handle(URLRequest(url: c.url ?? u))
+    }
+
+    /// 电脑回的状态里，曲库的版本换成这面墙的版本：界面凭它知道墙变了没有，电脑自己的版本号和墙的不是一回事
+    private func stamp(_ r: (Data, Int)) -> (Data, Int) {
+        guard r.1 == 200, var o = (try? JSONSerialization.jsonObject(with: r.0)) as? [String: Any], var s = o["state"] as? [String: Any] else { return r }
+        s["rev"] = rev
+        o["state"] = s
+        return json(o)
+    }
+
+    /// 这一问该不该转给电脑。转了，就把回答交回来；不该转是 nil，照手机这边的办
+    private func relay(_ req: URLRequest, _ path: String, _ q: [String: String]) async -> (Data, Int)? {
+        let shelf = PhoneShelf.shared
+        guard joinedFlag.value, let at = shelf.target else { return nil }
+        let post = req.httpMethod == "POST"
+        var query = q
+        var body: [String: Any]?
+        if post, (req.value(forHTTPHeaderField: "Content-Type") ?? "").hasPrefix("application/json") {
+            body = req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        }
+        func num(_ v: Any?) -> Int64 { (v as? NSNumber)?.int64Value ?? 0 }
+
+        // 一、连着一台电脑时，“播放器”就是它，哪边出声都是。它这会儿没答上，照这次见过的那一面说；一面都没见过，只说有这么一台
+        if path == "/v1/info", !post {
+            let (d, code) = await forward(req, to: at, path, [:])
+            let fresh = code == 200 ? (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] : nil
+            var i: [String: Any] = fresh ?? shelf.info ?? ["name": "MIAOW", "api": 1, "urls": [String](), "pairing": false]
+            i["tags"] = 1       // 归类用的字段这边自己拼（手机里的加上电脑给的），所以总是有
+            return json(i)
+        }
+
+        // 二、管电脑曲库的事：哪边出声都转给它
+        if PhonePlayer.manage.contains(path) {
+            if let n = Int64(query["id"] ?? "") {
+                guard n < 0 else { return fail(404, L("手机里的专辑没有这一项")) }
+                query["id"] = String(-n)
+            }
+            if body?["id"] != nil {
+                let n = num(body?["id"])
+                guard n < 0 else { return fail(404, L("手机里的专辑没有这一项")) }
+                body?["id"] = -n
+            }
+            let r = await forward(req, to: at, path, query, body: body)
+            // 改过了：电脑的专辑清单马上重取一份，墙跟着变
+            if post, r.1 == 200 { Task.detached(priority: .utility) { await shelf.refreshNow() } }
+            return r
+        }
+
+        // 三、播放、状态、排队：电脑出声的时候才转给它
+        guard !active.value else { return nil }
+        switch path {
+        case "/v1/state":
+            guard !post else { return nil }
+            // 它不在的时候不每秒去等它超时（线插没插也是这一圈里看的，不能被它拖住）
+            if shelf.gone { return fail(502, PhonePlayer.unreachable) }
+            let (d, code) = await forward(req, to: at, path, query)
+            guard code == 200, var s = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return (d, code) }
+            if let r = s["rev"] as? NSNumber { shelf.noticed(rev: r.intValue) }
+            s["rev"] = rev
+            return json(s)
+        case "/v1/queue", "/v1/history", "/v1/cards":
+            return post ? nil : await forward(req, to: at, path, query)
+        case "/v1/albums":
+            // 刚打开、刚连上：等电脑的清单到了再给，头一面墙就是全的
+            if !post { await shelf.firstLook(within: 3) }
+            return nil
+        case "/v1/album":
+            guard !post, let n = Int64(query["id"] ?? "") else { return nil }
+            var there: Int64? = n < 0 ? -n : nil
+            // 手机里这张电脑里也有：电脑出声时，这一页是电脑的那张（墙上列的也是它）
+            if n > 0, shelf.computer != nil, let a = lib.album(n), let s = shelf.albums() { there = farTwin(a, lib: s.lib, twins(), farIds(s)) }
+            guard let f = there else { return nil }
+            query["id"] = String(f)
+            let r = await forward(req, to: at, path, query)
+            if r.1 == 200 { return r }
+            if n > 0 { return nil }
+            // 电脑这会儿没答上：手机里有这张的（下载过的、文件夹里是同一张的），先给手机这份
+            if let l = shelf.lib, let a = lib.downloaded(lib: l, remote: -n) { return own(path, ["id": String(a.id)], like: req) }
+            if let a = twins()?.near[-n] { return own(path, ["id": String(a)], like: req) }
+            return r
+        case "/v1/search":
+            return post ? nil : await farSearch(req, at, query)
+        case "/v1/play":
+            guard post else { return nil }
+            let a = num(body?["album"]), t = num(body?["track"])
+            // 只在手机里的专辑电脑放不了。Store 在点的那一下就拦下来了，这里是最后一道
+            guard a < 0 || t < 0 else { return fail(409, L("这张专辑只在手机里，电脑那边放不了")) }
+            if a < 0 { body?["album"] = -a }
+            if t < 0 { body?["track"] = -t }
+            return stamp(await forward(req, to: at, path, query, body: body))
+        case "/v1/queue_album":
+            guard post else { return nil }
+            let a = num(body?["album"])
+            guard a < 0 else { return fail(409, L("这张专辑只在手机里，电脑那边放不了")) }
+            body?["album"] = -a
+            return stamp(await forward(req, to: at, path, query, body: body))
+        case "/v1/open_album":
+            guard post else { return nil }
+            let a = num(body?["album"])
+            guard a < 0 else { return json(["ok": true]) }
+            body?["album"] = -a
+            return await forward(req, to: at, path, query, body: body)
+        default:
+            guard post, PhonePlayer.controls.contains(path) else { return nil }
+            return stamp(await forward(req, to: at, path, query, body: body))
+        }
+    }
+
+    /// 电脑出声时的搜索：电脑里的照它自己的搜法（比按名字筛细），只在手机里的专辑和歌加在后面。电脑没答上是 nil（照墙上有的搜）
+    private func farSearch(_ req: URLRequest, _ at: API, _ query: [String: String]) async -> (Data, Int)? {
+        let (d, code) = await forward(req, to: at, "/v1/search", query)
+        guard code == 200, var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        let s = (query["q"] ?? "").trimmingCharacters(in: .whitespaces)
+        let there = PhoneShelf.shared.albums()
+        let all = lib.albums
+        let tw = there.map { twins($0.list, lib: $0.lib, phone: all) }
+        let ids = farIds(there)
+        let only = all.filter { a in
+            if a.kind == .downloaded, a.auto == true, a.lib != there?.lib, !a.tracks.contains(where: { $0.known }) { return false }
+            if let t = there, farTwin(a, lib: t.lib, tw, ids) != nil { return false }
+            return true
+        }
+        guard !only.isEmpty, !s.isEmpty else { return json(o) }
+        let briefs = only.map { a -> [String: Any] in
+            var b = brief(a)
+            dress(&b, a, tw)
+            return b
+        }
+        var albums = o["albums"] as? [[String: Any]] ?? []
+        albums += sorted(briefs.filter { has($0, "title", s) || has($0, "artist", s) }, by: "title")
+        var people = o["artists"] as? [[String: Any]] ?? []
+        var names = Set(people.compactMap { $0["name"] as? String })
+        for a in artists(briefs) where has(a, "name", s) {
+            if let n = a["name"] as? String, names.insert(n).inserted { people.append(a) }
+        }
+        var tracks = o["tracks"] as? [[String: Any]] ?? []
+        for a in only {
+            for k in a.tracks.indices where a.tracks[k].title.localizedCaseInsensitiveContains(s) { tracks.append(track(a, k)) }
+        }
+        o["albums"] = albums
+        o["artists"] = people
+        o["tracks"] = Array(tracks.prefix(50))
+        return json(o)
+    }
+
     /// 正在放、排着队的是哪几张专辑
     private var holding: Set<Int64> { lock.lock(); defer { lock.unlock() }; return Set(items.map { $0.album }) }
 
     func clearBorrowed() { lib.clearBorrowed(keep: holding) }
 
     /// 歌库加上电脑那边，一共变过几次（界面看它变了就重拉专辑墙）
-    private var rev: Int { lib.revision + PhoneShelf.shared.revision }
+    private var rev: Int { lib.revision + PhoneShelf.shared.revision + active.changes }
 
-    /// 墙上的专辑：手机里的，加上 Wi-Fi 上那台电脑里的（已经在手机里的那几张不重复列）
+    /// 墙上的专辑：手机里的，加上 Wi-Fi 上那台电脑里的。两边都有的同一张只列一份，列出声那一边的：
+    /// 手机自己在放，列手机这份（放的也是它）；电脑在放，列电脑那份
     private func wall() -> [[String: Any]] {
         let there = PhoneShelf.shared.albums()
         let all = lib.albums
         let tw = there.map { twins($0.list, lib: $0.lib, phone: all) }
+        let mineFirst = active.value
+        let ids = farIds(there)
         var out: [[String: Any]] = []
         for a in all {
             // 边放边取、一首都还没取到的：电脑在就照常列，电脑不在就放不了，不列
             if a.kind == .downloaded, a.auto == true, a.lib != there?.lib, !a.tracks.contains(where: { $0.known }) { continue }
+            if !mineFirst, let s = there, farTwin(a, lib: s.lib, tw, ids) != nil { continue }
             var d = brief(a)
             dress(&d, a, tw)
             out.append(d)
@@ -919,13 +1159,27 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         guard let s = there else { return out }
         let mine = Set(all.filter { $0.kind == .downloaded && $0.lib == s.lib }.compactMap { $0.remoteId })
         for var b in s.list {
-            // 手机里另有一份的（下载过的、手机文件夹里是同一张的）不重复列
-            guard let id = (b["id"] as? NSNumber)?.int64Value, !mine.contains(id), tw?.hidden.contains(id) != true else { continue }
+            guard let id = (b["id"] as? NSNumber)?.int64Value else { continue }
+            if mineFirst {
+                // 手机里另有一份的（下载过的、手机文件夹里是同一张的）不重复列
+                guard !mine.contains(id), tw?.hidden.contains(id) != true else { continue }
+                b["id_state"] = "matched"       // 手机自己放的时候，墙上不标“还没识别”
+            }
             b["id"] = -id
-            b["id_state"] = "matched"       // 手机直连时没有“识别”这回事
             out.append(b)
         }
         return out
+    }
+
+    private func farIds(_ there: (lib: String, list: [[String: Any]])?) -> Set<Int64> {
+        Set((there?.list ?? []).compactMap { ($0["id"] as? NSNumber)?.int64Value })
+    }
+
+    /// 手机里这张专辑，电脑里也有的话（从这台电脑下载的、边放边取的、认出来是同一张的），是电脑上的哪一张。
+    /// 电脑出声的时候墙上列电脑那份，手机这份就不列了。ids：电脑清单里现在有的专辑号
+    private func farTwin(_ a: PhoneAlbum, lib s: String, _ tw: Twins?, _ ids: Set<Int64>) -> Int64? {
+        if a.kind == .downloaded, a.lib == s { return a.remoteId.flatMap { ids.contains($0) ? $0 : nil } }
+        return tw?.far[a.id]
     }
 
     /// 手机和电脑里的同一张专辑配成的对。墙上只留手机这一份，转盘接在手机上，放的也是手机这一份
@@ -1085,8 +1339,15 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             d["plays"] = n
             d["last_played"] = max(mine?.last ?? 0, (theirs?["last_played"] as? NSNumber)?.int64Value ?? 0)
         }
+        let mineFirst = active.value
+        let ids = farIds(there)
+        var behind: [Int64: (n: Int, last: Int64)] = [:]       // 电脑出声时不列的手机那几份：听过的次数算到电脑那张头上
         var out: [[String: Any]] = []
         for a in lib.albums {
+            if !mineFirst, let s = there, let r = farTwin(a, lib: s.lib, tw, ids) {
+                if let p = plays[a.id] { behind[r] = ((behind[r]?.n ?? 0) + p.n, max(behind[r]?.last ?? 0, p.last)) }
+                continue
+            }
             var d: [String: Any] = ["id": a.id, "artist": a.artist]
             var theirs: [String: Any]?
             if a.kind == .downloaded, let r = a.remoteId, a.lib == there?.lib { theirs = far[r] }
@@ -1111,12 +1372,13 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         guard let s = there else { return out }
         let here = Set(lib.albums.filter { $0.kind == .downloaded && $0.lib == s.lib }.compactMap { $0.remoteId })
         for b in s.list {
-            // 手机里另有一份的不在墙上（见 wall），这里也不列
-            guard let id = (b["id"] as? NSNumber)?.int64Value, !here.contains(id), tw?.hidden.contains(id) != true else { continue }
+            guard let id = (b["id"] as? NSNumber)?.int64Value else { continue }
+            // 手机自己在放：手机里另有一份的不在墙上（见 wall），这里也不列
+            if mineFirst, here.contains(id) || tw?.hidden.contains(id) == true { continue }
             var d: [String: Any] = ["id": -id, "artist": b["artist"] as? String ?? ""]
             let t = far[id]
             for k in fields where t?[k] != nil && !(t?[k] is NSNull) { d[k] = t?[k] }
-            count(&d, nil, t)
+            count(&d, behind[id], t)
             out.append(d)
         }
         return out

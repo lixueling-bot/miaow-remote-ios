@@ -11,7 +11,7 @@ final class Store: ObservableObject {
     }
     @Published private(set) var api: API?
     @Published var info: ServerInfo? {
-        didSet { PhoneLibrary.shared.setComputer(api?.isLocal == false ? info?.lib : nil) }
+        didSet { PhoneLibrary.shared.setComputer(isDemo || (api?.isPhone == true && !joined) ? nil : info?.lib, front: joined) }
     }
     /// 除了播放位置都在这里。每秒问一次，没变就不发通知：每发一次，开着的页面都要重画，
     /// 正打开的菜单会跟着重做，刚好点在那一下就没反应
@@ -67,7 +67,19 @@ final class Store: ObservableObject {
             server = computer ?? ""
             UserDefaults.standard.set(server, forKey: "server")
         }
-        if let u = API.normalize(server) { api = API(base: u) }
+        if let u = API.normalize(server) {
+            if u.host != API.demoURL.host, Store.oneWall, PhoneMode.available, UserDefaults.standard.bool(forKey: "joined") {
+                // 上次连着的那台电脑走的是一面墙：照旧。它现在开没开，前台自己去看
+                computer = server
+                joined = true
+                PhoneMode.set(joined: true)
+                PhoneShelf.shared.set(computer: server, others: alternates)
+                api = API(base: PhoneMode.url)
+            } else {
+                if UserDefaults.standard.bool(forKey: "joined") { UserDefaults.standard.set(false, forKey: "joined") }
+                api = API(base: u)
+            }
+        }
         watchCable()
     }
 
@@ -85,8 +97,37 @@ final class Store: ObservableObject {
 
     var connected: Bool { api != nil && info != nil }
     var isDemo: Bool { api?.isDemo == true }
-    /// 手机直连：转盘接在手机上，放的是“手机里的歌”
-    var isPhone: Bool { api?.isPhone == true }
+    /// 手机自己在放：转盘接在手机上，或者手动选了手机自己的声音
+    var isPhone: Bool { api?.isPhone == true && phoneOn }
+
+    // ---------- 一面墙 ----------
+    // 直连模块在、电脑上的播放器够新（会给手机备歌，1.8.0 起）时，连上电脑以后 App 始终只问手机这边的“前台”（PhonePlayer）：
+    // 专辑墙是手机里的加电脑里的，专辑号始终是同一套（电脑的是负号）；电脑出声时，前台把播放这些事原样转给电脑。
+    // 换出声的地方（插上、拔掉转盘）只是 phoneOn 变一下：不换 api，墙不清，开着的专辑页、搜的字都还在。
+    // 老版本的电脑、没有直连模块的包照旧直接连电脑，手机直连时再换到手机那边（下面带“老办法”字样的几处）
+
+    /// 手机自己在放（见 isPhone）。走一面墙时只有它在变；老办法里和 api 一起变
+    @Published private(set) var phoneOn = false
+    /// 连着一台电脑，走的是一面墙
+    @Published private(set) var joined = false
+    /// “一面墙”的总开关。自检要测老办法时关掉（-oneWall NO，或者 oneWallForced）
+    static var oneWall: Bool { oneWallForced ?? (UserDefaults.standard.object(forKey: "oneWall") as? Bool ?? true) }
+    static var oneWallForced: Bool?
+    /// 连着一台电脑（直接连着，或者走一面墙）：“更多”里写它的名字和版本
+    var hasComputer: Bool { joined || (api != nil && api?.isLocal == false) }
+    /// 找那台电脑说话用的（下载到手机、存到电脑这些不经过前台）。走一面墙时它在不在都给，说不通再报错
+    var computerAPI: API? { joined ? PhoneShelf.shared.target : (api?.isLocal == false ? api : nil) }
+    private var farOn = false               // 走一面墙时：上一秒电脑在不在（它回来了要重新问它是谁）
+
+    private static func joinable(_ i: ServerInfo) -> Bool {
+        oneWall && PhoneMode.available && i.offline == 1 && i.lib?.isEmpty == false
+    }
+
+    private func setJoined(_ on: Bool) {
+        if joined != on { joined = on }
+        UserDefaults.standard.set(on, forKey: "joined")
+        PhoneMode.set(joined: on)
+    }
 
     /// 进手机直连之前连着的那台电脑：退出手机直连就回到它
     private(set) var computer: String? {
@@ -100,6 +141,19 @@ final class Store: ObservableObject {
     /// 手机直连：转盘用 USB-C 线接在这台手机上，手机自己放（PhonePlayer.swift）。电脑的地址留着，回头还用
     func startPhone(byCable: Bool = false) {
         guard PhoneMode.available, !isPhone, !switching else { return }
+        if joined {
+            // 一面墙：墙和 api 都不动，只是从现在起手机自己放
+            cameByCable = byCable
+            hushed = false
+            localByHand = !byCable && !PhoneMode.plugged
+            sawCable = false
+            unplugged = 0
+            PhoneMode.enter()
+            phoneOn = true
+            Task { await refreshState(cable: false) }
+            return
+        }
+        // 老办法：换到手机那边
         if let a = api, !a.isLocal { computer = server }
         PhoneShelf.shared.set(computer: computer, others: alternates)       // 那台电脑还在 Wi-Fi 上的话，它的专辑也上手机的专辑墙
         cameByCable = byCable
@@ -109,8 +163,11 @@ final class Store: ObservableObject {
         sawCable = false
         unplugged = 0
         Task {
+            PhoneMode.enter()
+            phoneOn = true
             try? await connect(PhoneMode.url.absoluteString)
             switching = false
+            if api?.isPhone != true { phoneOn = false; PhoneMode.leave() }
             if !isPhone { albumToOpen = nil }       // 没换成：别留着，免得下回插线时凭空打开一张专辑
         }
     }
@@ -129,6 +186,17 @@ final class Store: ObservableObject {
         guard isPhone else { return }
         DirectLog.add("leaving phone mode: " + (byHand ? "asked on a page, or the transport cannot be driven" : "no transport")
                       + (PhoneMode.plugged ? ", transport plugged in" : ", no transport plugged in"))
+        if joined {
+            // 一面墙：墙和 api 都不动，只是手机不再自己放，回到电脑出声
+            albumToOpen = nil
+            localByHand = false
+            stayRemote = byHand && PhoneMode.plugged
+            PhoneMode.leave()
+            phoneOn = false
+            Task { await refreshState(cable: false) }
+            return
+        }
+        // 老办法：换回电脑那边
         PhoneShelf.shared.set(computer: nil)
         albumToOpen = nil
         localByHand = false
@@ -136,6 +204,7 @@ final class Store: ObservableObject {
         let back = computer
         stop()
         PhoneMode.leave()
+        phoneOn = false
         api = nil
         info = nil
         state = nil
@@ -159,6 +228,34 @@ final class Store: ObservableObject {
         let i: ServerInfo
         do { i = try await a.get("/v1/info", timeout: 6) } catch let e as APIError where e.unreachable {
             throw APIError(message: await ConnectDiagnosis.explain([u], scanned: false), unreachable: true)
+        }
+        if !a.isLocal, Store.joinable(i) {
+            // 一面墙：记下这台电脑，App 从此问手机这边的前台。手机要是正在自己放（转盘插着），照放不误
+            let same = joined && computer == u.absoluteString
+            server = u.absoluteString
+            UserDefaults.standard.set(server, forKey: "server")
+            computer = server
+            remember(i, base: u)
+            setJoined(true)
+            PhoneShelf.shared.set(computer: server, others: alternates)
+            if api?.isPhone != true { api = API(base: PhoneMode.url) }
+            var mine = i
+            mine.tags = 1           // 归类用的字段前台自己拼，总是有
+            info = mine
+            if !same { albums = []; albumsRev = -1 }
+            linkError = nil
+            lostNote = nil
+            fails = 0
+            start()
+            return
+        }
+        // 老办法（老版本的电脑、没有直连模块的包），还有演示、手机自己放
+        if joined {
+            setJoined(false)
+            if !a.isPhone {
+                PhoneShelf.shared.set(computer: nil)
+                if phoneOn { PhoneMode.leave(); phoneOn = false }
+            }
         }
         api = a
         info = i
@@ -195,7 +292,8 @@ final class Store: ObservableObject {
     func forget() {
         stop()
         PhoneShelf.shared.set(computer: nil)
-        if isPhone { PhoneMode.leave() }
+        if phoneOn { PhoneMode.leave(); phoneOn = false }
+        setJoined(false)
         computer = nil
         api = nil
         info = nil
@@ -273,12 +371,28 @@ final class Store: ObservableObject {
         if cable { followCable() }
         guard let api = api else { return }
         do {
-            if info == nil {
+            var again = false
+            if joined {
+                // 走一面墙：那台电脑刚回来（或者头一回见到它），它是谁重新问一遍（中间可能升级过）
+                let on = PhoneShelf.shared.computer != nil
+                if on != farOn { farOn = on; again = on }
+            }
+            if info == nil || again {
+                let from = server
                 let i: ServerInfo = try await api.get("/v1/info", timeout: 5)
                 // 等回答的时候换了播放器（换到另一台电脑、手机直连、演示）：这是上一台的回答，不能记到新的这台头上
-                guard self.api === api else { return }
+                guard self.api === api, from == server else { return }
                 info = i
-                remember(i, base: api.base)
+                if !joined {
+                    remember(i, base: api.base)
+                    // 电脑上的播放器升级过了，会给手机备歌了：改走一面墙
+                    if !api.isLocal, Store.joinable(i) { Task { try? await connect(server) }; return }
+                } else if i.lib != nil, let u = API.normalize(server) {
+                    // 前台转回来的是电脑自己的回答才记（它没答上时前台只给个名字，不能拿去冲掉记下的地址）
+                    remember(i, base: u)
+                    // 电脑换成了老版本（不会给手机备歌了）：一面墙走不成，退回老办法直接连它
+                    if !Store.joinable(i) { Task { try? await connect(server) }; return }
+                }
             }
             let s: PlayerState = try await api.get("/v1/state", timeout: 5)
             guard self.api === api else { return }
@@ -300,7 +414,7 @@ final class Store: ObservableObject {
 
     /// 记下这台播放器的全部地址和电脑名
     private func remember(_ i: ServerInfo, base: URL) {
-        if api?.isLocal == true { return }     // 演示、手机直连的“电脑名”别拿去找真播放器
+        if base.host == API.demoURL.host || base.host == PhoneMode.url.host { return }     // 演示、手机直连的“电脑名”别拿去找真播放器
         let port = base.port ?? API.defaultPort
         var list = (i.urls ?? []).compactMap { API.normalize($0)?.absoluteString }
         if let h = i.host, !h.isEmpty, let u = API.normalize("\(h.lowercased()).local:\(port)") { list.append(u.absoluteString) }
@@ -316,7 +430,7 @@ final class Store: ObservableObject {
 
     /// 原来的地址连不上：先试记下的其他地址，再扫一遍 Wi-Fi 网段，找到原来那台（电脑名相同）就换过去
     func relocate() async {
-        guard let cur = api?.base, api?.isLocal != true, !relocating else { return }
+        guard !relocating, !isDemo, let cur = joined ? API.normalize(server) : (api?.isLocal == true ? nil : api?.base) else { return }
         relocating = true
         lastRelocate = Date()
         defer { relocating = false }
@@ -346,11 +460,23 @@ final class Store: ObservableObject {
     private func switchTo(_ f: FoundPlayer) async {
         let a = API(base: f.url)
         guard let i: ServerInfo = try? await a.get("/v1/info", timeout: 5) else { return }
-        api = a
-        info = i
-        server = f.url.absoluteString
-        UserDefaults.standard.set(server, forKey: "server")
-        remember(i, base: f.url)
+        if joined {
+            // 一面墙：api 不动，告诉前台电脑换了地址
+            server = f.url.absoluteString
+            UserDefaults.standard.set(server, forKey: "server")
+            computer = server
+            remember(i, base: f.url)
+            PhoneShelf.shared.set(computer: server, others: alternates)
+            var mine = i
+            mine.tags = 1
+            info = mine
+        } else {
+            api = a
+            info = i
+            server = f.url.absoluteString
+            UserDefaults.standard.set(server, forKey: "server")
+            remember(i, base: f.url)
+        }
         fails = 0
         linkError = nil
         lostNote = nil
@@ -438,6 +564,7 @@ final class Store: ObservableObject {
     // ---------- 控制 ----------
     func control(_ path: String, _ body: [String: Any] = [:]) async {
         guard let api = api else { return }
+        if joined, path == "/v1/play", !route(body) { return }
         if isPhone, path == "/v1/play" || path == "/v1/resume" || (path == "/v1/toggle" && state?.playing != true) { hushComputer() }
         do {
             let r: ControlResult = try await api.post(path, body)
@@ -457,11 +584,76 @@ final class Store: ObservableObject {
         }
     }
 
+    // ---------- 一面墙：点了放，由哪边出声 ----------
+    // 转盘接在手机上：手机放，点哪张都是（电脑里的边取边放）。没接在手机上：电脑放；手机自己的声音只在手动选了以后才用。
+    // 所以要拿主意的只有两种情形：电脑在出声时点了只在手机里的专辑；手动选了手机自己出声以后又点了电脑里的专辑
+
+    /// 电脑在出声时点了只在手机里的专辑：等着问一句
+    struct PhoneOnlyPick: Identifiable {
+        let id = UUID()
+        let album: Int64
+        let title: String
+        let index: Int              // 从第几首放起（从 0 起）
+        let body: [String: Any]     // 点的那一下原来要说的话
+        let canSend: Bool           // 这张能存到电脑（手机文件夹里的，电脑也肯收）
+    }
+    @Published var phoneOnly: PhoneOnlyPick?
+
+    /// 回 false = 这一下先不放（问了一句，等回答）
+    private func route(_ body: [String: Any]) -> Bool {
+        let album = (body["album"] as? Int64) ?? 0, track = (body["track"] as? Int64) ?? 0
+        let id = album != 0 ? album : track
+        if id > 0, !isPhone {
+            // 只在手机里的专辑，转盘又没接在手机上：电脑放不了它。
+            // 电脑不在：只有手机能放，不用问。电脑在：问一句，用手机自己的声音放，还是存到电脑、由电脑放
+            guard PhoneShelf.shared.computer != nil else { startPhone(); return true }
+            let a = album != 0 ? album : track / 1000
+            let p = PhoneLibrary.shared.album(a)
+            phoneOnly = PhoneOnlyPick(album: a, title: p?.title ?? "", index: album != 0 ? (body["index"] as? Int ?? 0) : Int(track % 1000),
+                                      body: body, canSend: p?.kind == .folder && info?.import == 1)
+            return false
+        }
+        if id < 0, isPhone, localByHand, !PhoneMode.plugged, PhoneShelf.shared.computer != nil {
+            // 手动选了手机自己出声，现在点的是电脑里的专辑：回到电脑出声（转盘没接在手机上，手机的声音只管手动选的那几张）
+            leavePhone()
+        }
+        return true
+    }
+
+    /// 那一问答了“用手机放”：手机自己的声音，算手动选的
+    func playOnPhone(_ p: PhoneOnlyPick) {
+        startPhone()
+        guard isPhone else { return }
+        Task { await control("/v1/play", p.body) }
+    }
+
+    /// 那一问答了“存到电脑再放”：原文件传给电脑，它收进曲库以后由它放。App 要留在前台
+    func sendThenPlay(_ p: PhoneOnlyPick) {
+        guard let to = computerAPI else { return }
+        say(L("正在存到电脑，存好就放。请让 MIAOW 留在前台"))
+        let lib = info?.lib
+        Task {
+            guard let there = await PhoneLibrary.shared.send(album: p.album, api: to, lib: lib) else {
+                // 出了错的，原因留在“手机里的歌”那张专辑的一行上，这里也说一遍；没出错只是电脑两分钟还没收好的，请人过一会儿自己点
+                let why = PhoneLibrary.shared.jobs[PhoneLibrary.sendKey(p.album)]?.error
+                say(why ?? L("已经传给电脑，它还在收。过一会儿在专辑墙上点这张"))
+                return
+            }
+            // 电脑的专辑清单马上重取一份，墙上就有这张了
+            await PhoneShelf.shared.refreshNow()
+            await reloadAlbums()
+            guard joined, !isPhone else { say(L("已存到电脑")); return }
+            await playAlbum(-there, from: p.index)
+        }
+    }
+
     /// 同一时间只从一个地方出声：转盘接在手机上、在手机上点了放，电脑那边要是还在放，请它暂停。
     /// 问到了回答（在放、没在放都算）、暂停也请成了，这次手机直连就不再问：之后有人在电脑上又点了播放，那是他要听。
     /// 没问到（刚插上线网络正在换、电脑没开）或者暂停没请动：不记，下一次点放再来。另起一条线做，不耽误手机这边放
     private func hushComputer() {
-        guard !hushed, !hushing, PhoneMode.plugged, !PhoneMode.localOnly, let c = computer, let u = API.normalize(c) else { return }
+        // 走一面墙时，手动选了手机自己的声音（没插转盘）也一样：同一时间只从一个地方出声
+        guard !hushed, !hushing, joined ? !PhoneMode.localOnly || !PhoneMode.plugged : PhoneMode.plugged && !PhoneMode.localOnly,
+              let c = computer, let u = API.normalize(c) else { return }
         hushing = true
         if hushAPI?.base != u { hushAPI = API(base: u) }
         guard let a = hushAPI else { hushing = false; return }

@@ -121,6 +121,16 @@ struct MainView: View {
                 .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $showNowPlaying) { NowPlayingView().environmentObject(store) }
+        // 电脑在出声时点了只在手机里的专辑：电脑放不了它，问一句
+        .confirmationDialog("这张专辑只在手机里", isPresented: Binding(get: { store.phoneOnly != nil }, set: { if !$0 { store.phoneOnly = nil } }),
+                            titleVisibility: .visible, presenting: store.phoneOnly) { p in
+            Button("用手机放") { store.playOnPhone(p) }
+            if p.canSend { Button("存到电脑再放") { store.sendThenPlay(p) } }
+            Button("取消", role: .cancel) {}
+        } message: { p in
+            Text(verbatim: p.canSend ? L("转盘没有接在手机上。可以用手机自己的声音放；也可以先存到电脑，存好由电脑放。")
+                 : L("转盘没有接在手机上。可以用手机自己的声音放。"))
+        }
         .onAppear { openWanted() }
         .onChange(of: store.albumToOpen) { _ in openWanted() }
         .onChange(of: store.isPhone) { _ in openWanted() }

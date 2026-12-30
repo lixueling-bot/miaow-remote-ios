@@ -24,6 +24,13 @@ enum PhoneSelfTest {
         guard let desktop = UserDefaults.standard.string(forKey: "phoneSelfTest") else { return }
         try? FileManager.default.removeItem(at: logURL)
         store.followsCable = false
+        // 原来的这些跑法测的是老办法（直接连电脑，手机直连时换到手机那边）：老版本的电脑还走这条路。
+        // “一面墙”有自己的一种跑法（-selfTestJoined 1）
+        let joined = UserDefaults.standard.bool(forKey: "selfTestJoined")
+        if !joined {
+            Store.oneWallForced = false
+            if store.joined { store.forget() }      // 上一次跑的是一面墙，留着那台电脑：从头来
+        }
         let cable = UserDefaults.standard.bool(forKey: "selfTestCable")
         let cloud = UserDefaults.standard.bool(forKey: "selfTestCloud")
         let local = UserDefaults.standard.bool(forKey: "selfTestLocal")

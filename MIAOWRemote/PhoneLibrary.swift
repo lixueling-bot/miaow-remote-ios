@@ -255,11 +255,18 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     static func jobKey(lib: String, remote: Int64) -> String { "\(lib)|\(remote)" }
     static func sendKey(_ album: Int64) -> String { "send|\(album)" }
 
-    /// Store 连上、换了、断开播放器时告诉这里
-    func setComputer(_ lib: String?) { if computerLib != lib { computerLib = lib } }
+    /// Store 连上、换了、断开播放器时告诉这里。front：走的是“一面墙”，墙上电脑的专辑号是负的
+    func setComputer(_ lib: String?, front: Bool = false) {
+        if computerFront != front { computerFront = front }
+        if computerLib != lib { computerLib = lib }
+    }
+    private var computerFront = false
 
-    /// 现在连着的电脑上的这张专辑，手机里有没有
-    func inPhone(_ remote: Int64) -> Bool { has(lib: computerLib, remote: remote) }
+    /// 墙上的这张专辑是现在连着的那台电脑的，手机里也下载了一份
+    func inPhone(_ album: Int64) -> Bool {
+        if computerFront { return album < 0 && has(lib: computerLib, remote: -album) }
+        return has(lib: computerLib, remote: album)
+    }
 
     /// 电脑上的这张专辑在不在手机里（专辑墙上每张都要问，所以单独记了一份）
     func has(lib: String?, remote: Int64) -> Bool {
@@ -1187,10 +1194,12 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
 
     /// 把手机文件夹里的一张专辑存到电脑：原文件原样传过去，电脑收齐以后放进曲库、照常识别。
     /// 手机上的文件不动。App 要留在前台
-    func send(album id: Int64, api: API, lib: String?) async {
-        guard let a = album(id), a.kind == .folder, let f = a.folder, let base = open(folder: f) else { return }
+    /// 回电脑上收成的那张专辑的号（没存成、电脑两分钟还没收好是 nil）
+    @discardableResult
+    func send(album id: Int64, api: API, lib: String?) async -> Int64? {
+        guard let a = album(id), a.kind == .folder, let f = a.folder, let base = open(folder: f) else { return nil }
         let key = PhoneLibrary.sendKey(id)
-        if await MainActor.run(body: { jobs[key] != nil && jobs[key]?.error == nil }) { return }
+        if await MainActor.run(body: { jobs[key] != nil && jobs[key]?.error == nil }) { return nil }
         setJob(key, Job(title: a.title))
         await MainActor.run { UIApplication.shared.isIdleTimerDisabled = true }
         defer { Task { @MainActor in if self.jobs.values.allSatisfy({ $0.error != nil }) { UIApplication.shared.isIdleTimerDisabled = false } } }
@@ -1226,9 +1235,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             setJob(key, Job(title: a.title, done: files.count, total: files.count))
             let _: OkResult = try await api.post("/v1/import/end", ["token": begin.token])
             // 电脑在扫描：等它放进曲库（最多等 2 分钟；识别在后面自己跑，不等）
+            var there: Int64?
             for _ in 0..<60 {
                 let s: ImportState = try await api.get("/v1/import", ["token": begin.token])
-                if s.state == "done" { break }
+                if s.state == "done" { there = s.albums?.first; break }
                 if s.state == "error" { throw APIError(message: s.error ?? L("电脑没有收好这张专辑")) }
                 try await Task.sleep(nanoseconds: 2_000_000_000)
             }
@@ -1236,8 +1246,10 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 if let k = i.albums.firstIndex(where: { $0.id == id }) { i.albums[k].sentLib = lib ?? "" }
             }
             setJob(key, nil)
+            return there
         } catch {
             setJob(key, Job(title: a.title, error: (error as? APIError)?.message ?? error.localizedDescription))
+            return nil
         }
     }
 

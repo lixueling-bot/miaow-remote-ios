@@ -223,7 +223,7 @@ struct MoreView: View {
             } else {
                 LabeledContent("地址", value: store.server)
             }
-            if let i = store.info, store.api?.isLocal == false {
+            if let i = store.info, store.hasComputer {
                 if let h = i.host { LabeledContent("电脑", value: h) }
                 if let b = i.build { LabeledContent("播放器版本", value: b) }
             }
