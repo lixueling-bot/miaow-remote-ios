@@ -18,9 +18,6 @@ PLAY ON THE DEVICE
 • Reads FLAC, ALAC, WAV, AIFF, MP3, AAC, APE, WavPack, TTA and DSD, and splits single-file albums with a CUE sheet
 • Missing covers, composers, conductors and labels are filled in while on Wi-Fi
 
-CARTRIDGE LIBRARY
-• If you use the MIAOW cartridge hardware, the player looks after the cartridges for you. To see each slot, open More → Cartridges
-
 KEEP YOUR LIBRARY TIDY
 • Edit album details and replace covers with a picture from Photos
 • Compare possible matches track by track when an album was not recognized

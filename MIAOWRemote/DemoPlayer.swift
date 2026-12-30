@@ -225,8 +225,6 @@ final class DemoPlayer: LocalBackend {
             return json(["rev": rev, "albums": albums.map { tags($0) }] as [String: Any])
         case "/v1/artist":
             return json(["name": q["name"] ?? "", "albums": albums.filter { $0.showArtist == q["name"] }.map { brief($0) }] as [String: Any])
-        case "/v1/cards":
-            return json(cards())
         case "/v1/queue":
             guard let a = find(album) else { return fail(404, L("没有这张专辑")) }
             let next = !single && index + 1 < a.tracks.count ? track(a, index + 1) : nil
@@ -287,28 +285,6 @@ final class DemoPlayer: LocalBackend {
         Dictionary(grouping: albums) { $0.showArtist }.map { name, l in
             ["name": name, "albums": l.count, "tracks": l.reduce(0) { $0 + $1.tracks.count }, "cover_album": l[0].id] as [String: Any]
         }.sorted { ($0["name"] as? String ?? "").localizedStandardCompare($1["name"] as? String ?? "") == .orderedAscending }
-    }
-
-    private func cards() -> [String: Any] {
-        guard let a = find(album) else { return ["connected": false, "slots": [Any](), "ready": [Any]()] }
-        func slot(_ n: Int, _ st: String, _ t: [String: Any]? = nil, port: String? = nil, current: Bool = false, pct: Int? = nil, erase: Double? = nil, title: String? = nil) -> [String: Any] {
-            ["n": n, "group": n <= 3 ? "A" : "B", "state": st, "routed_to": opt(port), "title": opt(title ?? (t?["title"] as? String)), "track": opt(t), "part": t == nil ? -1 : 0,
-             "current": current, "protected": port != nil, "writing_pct": opt(pct), "erasing_s": opt(erase)]
-        }
-        let cur = track(a, index)
-        let next = index + 1 < a.tracks.count ? track(a, index + 1) : nil
-        let third = index + 2 < a.tracks.count ? a.tracks[index + 2] : nil
-        let extra = albums.filter { $0.id != album }.prefix(2).map { track($0, 0) }
-        let slots = [
-            slot(1, "READY", cur, port: "A", current: true),
-            next == nil ? slot(2, "BLANK") : slot(2, "READY", next, port: "B"),
-            third == nil ? slot(3, "BLANK") : slot(3, "WRITING", pct: writingPct, title: third),
-            slot(4, "READY", extra[0]),
-            slot(5, "READY", extra[1]),
-            slot(6, "ERASING", erase: Double(60 - Int(position) % 60)),
-        ]
-        return ["connected": true, "firmware": "1.0.6", "writing": opt(third == nil ? nil : L("卡位 3：写入 \(writingPct)%")),
-                "slots": slots, "ready": [cur] + (next.map { [$0] } ?? []) + extra]
     }
 
     private func candidatesPage(_ a: Album, _ c: [[String: Any]]) -> [String: Any] {

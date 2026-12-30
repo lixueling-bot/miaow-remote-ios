@@ -10,6 +10,7 @@ import MiaowDirect
 
 @MainActor
 enum PhoneSelfTest {
+    private struct Transport: Codable { var connected: Bool; var firmware: String? }      // 转盘接没接上
     private static var failures: [String] = []
     private static var logURL: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("selftest.log") }
     private static let t0 = Date()
@@ -803,7 +804,7 @@ enum PhoneSelfTest {
         check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
         guard let papi = store.api else { check(false, "phone mode answers"); return }
         func connected() async -> Bool {
-            let c: CardsPage? = try? await papi.get("/v1/cards")
+            let c: Transport? = try? await papi.get("/v1/cards")
             return c?.connected == true
         }
         func status() -> String { store.state?.status ?? "-" }
@@ -1707,16 +1708,17 @@ enum PhoneSelfTest {
             check(await wait(5) { store.state?.state == "stopped" }, "stop")
         }
 
-        // 最近播放、卡带库页用的接口
+        // 最近播放用的接口，转盘接没接上
         if let papi = store.api {
             let h: [HistoryItem]? = try? await papi.get("/v1/history", ["n": "50"])
             check((h?.count ?? 0) >= 3, "history has \(h?.count ?? 0) plays")
-            let c: CardsPage? = try? await papi.get("/v1/cards")
-            check(c?.connected == true && (c?.slots.count ?? 0) > 0, "cards page: connected, \(c?.slots.count ?? 0) slots, firmware \(c?.firmware ?? "-")")
+            let c: Transport? = try? await papi.get("/v1/cards")
+            check(c?.connected == true, "transport connected, firmware \(c?.firmware ?? "-")")
             let q: QueuePage? = try? await papi.get("/v1/queue")
             check(q != nil, "queue page answers")
         }
         await shot("10-phone-more", page: "more")
+        await shot("10b-phone-about", page: "about")
 
         // ---- 4. 回到电脑；线在谁手上谁放 ----
         store.leavePhone()

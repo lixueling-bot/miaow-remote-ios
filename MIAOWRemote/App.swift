@@ -60,7 +60,7 @@ enum Theme {
     static let card = Color(white: 0.11)
 }
 
-/// 四个大板块。卡带库不在这里：卡里存了什么，一般人不用知道，放在“更多”里
+/// 四个大板块
 enum AppSection: Int, CaseIterable, Identifiable {
     case albums, artists, search, more
     var id: Int { rawValue }
@@ -143,7 +143,7 @@ struct MainView: View {
     }
 
     #if DEBUG
-    /// 自检截图用：让主界面走到某一页（"albums" / "album 12" / "groups" / "groups label" / "group composer 某某" / "songs" / "songs end" / "folder" / "folder 7" / "more" / "now"）
+    /// 自检截图用：让主界面走到某一页（"albums" / "album 12" / "groups" / "groups label" / "group composer 某某" / "songs" / "songs end" / "folder" / "folder 7" / "more" / "about" / "now"）
     private func show(_ what: String) {
         let p = what.split(separator: " ")
         showNowPlaying = false
@@ -179,6 +179,9 @@ struct MainView: View {
             }
         case "more":
             tab = AppSection.more.rawValue; paths[tab] = NavigationPath()
+        case "about":
+            tab = AppSection.more.rawValue
+            var np = NavigationPath(); np.append(AboutRoute()); paths[tab] = np
         case "now":
             showNowPlaying = true
         default:
@@ -247,6 +250,7 @@ extension View {
         navigationDestination(for: AlbumRoute.self) { AlbumDetailView(albumId: $0.id) }
             .navigationDestination(for: GroupRoute.self) { GroupDetailView(route: $0) }
             .navigationDestination(for: PhoneSongsRoute.self) { _ in PhoneSongsView() }
+            .navigationDestination(for: AboutRoute.self) { _ in AboutView() }
             .navigationDestination(for: PhoneFolderRoute.self) { PhoneFolderView(folderId: $0.id) }
     }
 }

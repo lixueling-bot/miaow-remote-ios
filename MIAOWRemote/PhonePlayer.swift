@@ -1299,18 +1299,6 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }.sorted { ($0["name"] as? String ?? "").localizedStandardCompare($1["name"] as? String ?? "") == .orderedAscending }
     }
 
-    private func cards() -> [String: Any] {
-        var writing: String?
-        let slots = cart.slots.map { s -> [String: Any] in
-            let pct = s.progress.map { Int($0 * 100) }
-            if let p = pct, writing == nil { writing = L("卡位 \(s.n)：写入 \(p)%") }
-            return ["n": s.n, "group": cart.group(ofSlot: s.n) ?? "", "state": s.state,
-                    "routed_to": opt(s.port == "A" || s.port == "B" ? s.port : nil), "title": opt(s.title), "track": NSNull(), "part": -1,
-                    "current": false, "protected": s.port == "A" || s.port == "B", "writing_pct": opt(pct), "erasing_s": NSNull()]
-        }
-        return ["connected": cart.phase != .disconnected, "firmware": opt(cart.firmware), "writing": opt(writing), "slots": slots, "ready": [Any]()]
-    }
-
     // ---------- 读 ----------
 
     /// 专辑墙、艺人、搜索：只看歌库和电脑那边的清单，不看正在放什么。不是这几样就回 nil
@@ -1347,7 +1335,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             guard let a = lib.album(id(q["id"])) else { return fail(404, L("没有这张专辑")) }
             return json(detail(a))
         case "/v1/cards":
-            return json(cards())
+            return json(["connected": cart.phase != .disconnected, "firmware": opt(cart.firmware)] as [String: Any])      // 自检用：转盘接没接上
         case "/v1/queue":
             let next = repeatMode != "track" && !single && items.indices.contains(pos + 1) ? track(items[pos + 1]) : nil
             return json(["index": pos, "single": single, "count": items.count, "tracks": items.compactMap { track($0) },

@@ -206,30 +206,6 @@ struct SearchPage: Codable {
     var tracks: [Track]
 }
 
-struct Slot: Codable, Identifiable {
-    var n: Int
-    var group: String?
-    var state: String?          // BLANK / READY / ……（卡带库报的原样）
-    var routedTo: String?       // A / B = 接在播放机的哪个口
-    var title: String?
-    var track: Track?
-    var part: Int?
-    var current: Bool?
-    var protected: Bool?
-    var writingPct: Int?
-    var erasingS: Double?
-    var id: Int { n }
-}
-
-struct CardsPage: Codable {
-    var connected: Bool
-    var wanted: Bool?
-    var firmware: String?
-    var writing: String?
-    var slots: [Slot]
-    var ready: [Track]
-}
-
 struct QueuePage: Codable {
     var index: Int?
     var single: Bool?
