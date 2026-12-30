@@ -37,8 +37,14 @@ enum Discovery {
         return FoundPlayer(url: base, name: info.name ?? "MIAOW", host: info.host ?? base.host ?? "")
     }
 
-    /// 自检时关掉：不听广播、不扫网段，免得在真的 Wi-Fi 上碰到别的播放器
-    static var searches = true
+    /// 自检时关掉：不听广播、不扫网段，免得在真的 Wi-Fi 上碰到别的播放器。
+    /// 调试版还认启动参数 -noSearch 1（自检前后照常打开 App 截连接页的图时用）
+    static var searches: Bool = {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "noSearch") { return false }
+        #endif
+        return true
+    }()
 
     /// 听局域网里的 Bonjour 广播（播放器自己报地址），听 seconds 秒。每找到一台就回调一次
     static func browse(seconds: Double = 4,

@@ -143,10 +143,12 @@ struct NowPlayingControls: View {
 
     var body: some View {
         let s = store.state
-        let t = s?.track
+        // 没有正在放的、有一首正在准备：歌名这里就写它（它正在准备，下面那一行说了）。原来只写“正在准备…”：
+        // 换边以后点了接着放，刚才还摆着的歌名、艺人、专辑会空掉几秒再回来，整页跳一下
+        let t = s?.track ?? s?.pending
         VStack(spacing: 18) {
             VStack(spacing: 6) {
-                Text(t?.name ?? (s?.pending != nil ? L("正在准备…") : L("没有在放"))).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                Text(t?.name ?? L("没有在放")).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
                 Text(t?.artist ?? "").font(.body).foregroundStyle(Theme.accentText).multilineTextAlignment(.center)
                 Text(t?.album ?? "").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let f = t?.formatText, !f.isEmpty { Text(f).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.top, 2) }
