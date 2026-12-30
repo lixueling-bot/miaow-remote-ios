@@ -1,7 +1,10 @@
 MIAOW is a companion app for the MIAOW music player, a free desktop app for Windows and macOS (https://github.com/lixueling-bot/miaow-player/releases). From version 1.1.0 it can also play music on the iPhone or iPad itself.
 
 NEW IN 1.1.1
-When the device plays by itself, one second of silence now follows a song that ends quietly, so that the listener hears the song change. Nothing else changed since 1.1.0. The privacy policy and the help page moved to a new address (the links in the app and on the store page point there).
+- When the device plays by itself, one second of silence now follows a song that ends quietly, so that the listener hears the song change.
+- The app now has two clearly separated uses. With no MIAOW transport plugged into the device, it is the remote control for the computer and shows the computer's albums. With a transport plugged in, it is the player and shows only the music stored on the device. Without the hardware nothing changes for the review: the demo and "Play through this device's own sound" work as in 1.1.0.
+- On the page "Music on this device" the button "Copy direct play record" was removed, and "Connection test" became a small link below the explanation.
+- The privacy policy and the help page moved to a new address (the links in the app and on the store page point there).
 
 HOW TO REVIEW WITHOUT THE PLAYER (remote control)
 1. Open the app. At the very bottom of the first screen, below "Enter address" and "How to connect", tap the small gray word "Demo".
@@ -16,7 +19,7 @@ NEW IN 1.1.0: PLAYING ON THE DEVICE (this is what the audio background mode is f
 4. Lock the screen or switch to another app: the music carries on, and the Lock Screen shows the title with pause, next and previous.
 
 MIAOW TRANSPORT OVER USB-C ("Direct mode")
-The MIAOW transport is the user's own audio hardware (a digital transport that plays from flash-memory cartridges). With firmware that supports it, the transport can be plugged into the iPhone or iPad with a USB-C cable. It appears as a standard USB network adapter (no MFi accessory protocol), and the app sends the music to it over that link. In this mode the sound comes out of the transport, not out of the phone. The app keeps its audio session active meanwhile, without producing sound of its own, so that it can go on sending the next songs and show the Lock Screen controls when the screen is locked. This mode cannot be tried without the hardware; "Connection test" and "Copy direct play record" on the same page are for users who need support.
+The MIAOW transport is the user's own audio hardware (a digital transport that plays from flash-memory cartridges). With firmware that supports it, the transport can be plugged into the iPhone or iPad with a USB-C cable. It appears as a standard USB network adapter (no MFi accessory protocol), and the app sends the music to it over that link. In this mode the sound comes out of the transport, not out of the phone. The app keeps its audio session active meanwhile, without producing sound of its own, so that it can go on sending the next songs and show the Lock Screen controls when the screen is locked. This mode cannot be tried without the hardware; the small link "Connection test" on the same page is for users who need support.
 
 NETWORK
 - Local Network: to find and connect to the player on the same Wi-Fi (Bonjour service _miaow._tcp, HTTP to a private address), and to talk to a transport plugged into the device.
