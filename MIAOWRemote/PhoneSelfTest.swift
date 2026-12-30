@@ -1336,6 +1336,9 @@ enum PhoneSelfTest {
         check(await wait(20) { lossyCopy()?.tracks.allSatisfy { $0.known } == true }, "7l the phone has read its MP3 album (\(lossyCopy()?.tracks.count ?? 0) songs)")
         guard let mp3 = lossyCopy() else { check(false, "7l the phone has the MP3 album"); return }
         check(mp3.allLossy, "7l it knows that copy is lossy (\(mp3.tracks.map { $0.shownFormat }.joined(separator: " ")))")
+        if let t = lib.albums.first(where: { $0.folder == cf && $0.path == "M4A Album" })?.tracks.first {
+            check(t.shownFormat == "ALAC" && !t.isLossy && t.bits == 16, "7l the M4A album next to it is Apple Lossless, and the phone says so (\(t.shownFormat), \(t.bits ?? 0) bit)")
+        }
         await store.loadTags()
         await store.reloadAlbums()
         check(await wait(20) { lib.album(mp3.id)?.twin != nil }, "7l the computer has the same album (in the same folder, with as many files)")
@@ -1363,8 +1366,14 @@ enum PhoneSelfTest {
         check(await wait(45) { PhoneShelf.shared.computer == nil }, "7l the computer goes away: the phone notices")
         check(await wait(60) { onWall(mp3.id) && !onWall(-farId) && !onWall(flac.id) }, "7l its albums leave the wall: now the phone's own copy is listed, once")
         await store.playAlbum(mp3.id)
-        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.albumId == mp3.id }, "7l with the computer away the phone's copy plays (\(state()))")
-        check(store.state?.track?.format == "mp3" && store.state?.track?.lossless == false, "7l and the play page says truthfully that it is MP3 (\(store.state?.track?.formatText ?? "-"))")
+        // 这首只有两秒：响起来的那一刻就把它记下来
+        var heard: Track?
+        check(await wait(60) {
+            guard store.state?.playing == true, store.state?.preparing != true, store.state?.track?.albumId == mp3.id else { return false }
+            heard = store.state?.track
+            return true
+        }, "7l with the computer away the phone's copy plays (\(state()))")
+        check(heard?.format == "mp3" && heard?.lossless == false, "7l and the play page says truthfully that it is MP3 (\(heard?.formatText ?? "-"))")
         await store.stopPlay()
         log("DESKTOP up")
         check(await wait(45) { onWall(flac.id) && !onWall(mp3.id) }, "7l the computer is back: the wall lists the lossless copy again")
