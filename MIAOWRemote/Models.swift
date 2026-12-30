@@ -158,6 +158,7 @@ struct PlayerState: Codable, Hashable {
 struct ServerInfo: Codable {
     var name: String?
     var api: Int?
+    var version: String?        // “1.8.5”；老版本的播放器只给编译时间（build）
     var build: String?
     var host: String?
     var urls: [String]?

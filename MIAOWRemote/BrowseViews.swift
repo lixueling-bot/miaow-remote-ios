@@ -130,7 +130,7 @@ struct MoreView: View {
                     Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
                 }
             } else {
-                Button("换一台播放器", role: .destructive) { confirmForget = true }
+                Button("换一台播放器") { confirmForget = true }
             }
         }
     }
@@ -162,8 +162,8 @@ struct AboutView: View {
             Section {
                 LabeledContent("App 版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                 if store.api?.isLocal == false {
-                    if let b = store.info?.build { LabeledContent("播放器版本", value: b) }
-                    LabeledContent("地址", value: store.server)
+                    if let b = store.info?.version ?? store.info?.build { LabeledContent("播放器版本", value: b) }
+                    LabeledContent("电脑地址", value: store.server)
                 }
             }
             Section {

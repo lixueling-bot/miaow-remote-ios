@@ -59,7 +59,7 @@
 "最近播放" = "Recently played";
 "播放器" = "Player";
 "演示模式：专辑都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。" = "Demo mode: the albums are made up, and no sound plays. When you have the MIAOW player running, leave the demo here and connect to it.";
-"地址" = "Address";
+"电脑地址" = "Computer address";
 "电脑" = "Computer";
 "播放器版本" = "Player version";
 "关于 MIAOW" = "About MIAOW";
