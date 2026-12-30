@@ -259,6 +259,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var suspended = false           // 连接测试期间放开了转盘
     // 还在云上、没读过的歌不知道长度，不能交给引擎：引擎手里只有 items 里连着的、读过的一段（从 base 起 given 首）
     private var given = 0
+    // 换边以后接着放留下来的那一首：要从这一秒起放（/v1/play 带着 position_s 来的）。等转盘连上、等歌从云上取到的时候先记着；
+    // 交给引擎的那一下紧跟着告诉它（它还在准备，只写一次卡、从那里写起：先放再跳的话，开头那几秒会先响出来）。
+    // told：已经告诉过引擎了，留着只为它还在准备时界面上的位置摆在这里；它一响、点了别的，就不要了
+    private var startAt: (album: Int64, k: Int, s: Double, told: Bool)?
     private var fetching: Int?              // 正在从云上取 items 里的第几首，取到了就放它
     private var fetchRound = 0              // 每次重新安排要放什么就加一：过时的“取到了”不算数
     private var fetchNote: String?          // 取不下来时给人看的话
@@ -467,6 +471,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         stAt = Date()
         // （正在等云上的歌时，引擎那边还在路上的旧状态不算数）
         if fetching == nil, !old, s.phase == .playing || s.phase == .paused || s.phase == .preparing, s.index >= 0 { pos = min(base + s.index, max(0, items.count - 1)) }
+        if fetching == nil, !old, s.phase == .playing || s.phase == .paused, startAt?.told == true { startAt = nil }
         if fetching == nil, !old, s.phase == .playing, let t = s.track, t.key != lastPlayed {
             lastPlayed = t.key
             if let e = items.first(where: { $0.track.key == t.key }) { remember(e) }
@@ -566,6 +571,14 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             base = lo
             given = list.count
             e.play(list, at: at - lo)
+        }
+        if let w = startAt {
+            if !w.told, w.album == items[at].album, w.k == items[at].k {
+                e.seek(to: w.s)
+                startAt?.told = true
+            } else {
+                startAt = nil           // 放的是别的歌，或者这一首又从头来了一遍（单曲循环、转盘断了又接上）
+            }
         }
         prefetch()
     }
@@ -957,10 +970,16 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let remote = album < 0 ? -album : shelf.album(ofTrack: -track) ?? 0
         guard remote > 0 else { return fail(404, L("没有这首歌")) }
         let a: PhoneAlbum
+        var row: Int?               // 点的是电脑上的某一首、手机文件夹里另有同一张：它在手机这一份里排第几
+        let tw = twins()
         if let l = shelf.lib, let have = lib.downloaded(lib: l, remote: remote) {
             a = have                // 手机里已经记过这张了（页面上还是电脑上的号）
-        } else if track >= 0, let near = twins()?.near[remote], let have = lib.album(near) {
+        } else if track >= 0, let near = tw?.near[remote], let have = lib.album(near) {
             a = have                // 手机文件夹里另有同一张：放手机里这一份，不从电脑取
+        } else if track < 0, let near = tw?.near[remote], tw?.part.contains(near) != true, let have = lib.album(near),
+                  let k = await farRow(-track, of: remote, in: have) {
+            a = have                // 同上，点的是其中一首（换边接着放电脑刚才那首）：对得准是第几首才用手机这一份
+            row = k
         } else {
             guard let at = shelf.computer, let got = try? await lib.borrow(remote: remote, lib: at.lib, api: at.api) else {
                 return fail(503, L("电脑上的这张专辑现在取不到"))
@@ -970,12 +989,30 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }
         if album < 0 { b["album"] = a.id }
         if track < 0 {
-            guard let k = a.tracks.firstIndex(where: { $0.file == "\(-track).flac" }) else { return fail(404, L("没有这首歌")) }
+            guard let k = row ?? a.tracks.firstIndex(where: { $0.file == "\(-track).flac" }) else { return fail(404, L("没有这首歌")) }
             b["track"] = a.id * 1000 + Int64(k)
         }
         var n = req
         n.httpBody = try? JSONSerialization.data(withJSONObject: b)
         return handle(n)
+    }
+
+    /// 问电脑要这张专辑的曲目，照专辑页的次序（号是墙上的写法，负的）。没答上是 nil
+    private func farTracks(_ album: Int64) async -> [[String: Any]]? {
+        guard let at = PhoneShelf.shared.target else { return nil }
+        var ask = URLRequest(url: PhoneMode.url)
+        ask.timeoutInterval = 4
+        let (d, code) = await forward(ask, to: at, "/v1/album", ["id": String(album)])
+        guard code == 200, let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        return o["tracks"] as? [[String: Any]]
+    }
+
+    /// 电脑上的这一首，在手机文件夹里的同一张专辑里是第几首：首数一样、长度差不到两秒才认（/v1/across 反过来的那一边，一个规矩）
+    private func farRow(_ track: Int64, of album: Int64, in a: PhoneAlbum) async -> Int? {
+        guard let rows = await farTracks(album), rows.count == a.tracks.count,
+              let k = rows.firstIndex(where: { ($0["id"] as? NSNumber)?.int64Value == -track }),
+              let mine = a.tracks[k].length, let theirs = (rows[k]["duration_s"] as? NSNumber)?.doubleValue, abs(mine - theirs) < 2 else { return nil }
+        return k
     }
 
     // ---------- 连着电脑、走一面墙：把话转给电脑 ----------
@@ -1149,8 +1186,26 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 await shelf.refreshNow()
                 if shelf.gone { return fail(502, PhonePlayer.unreachable) }
             }
-            if a < 0 { body?["album"] = -a }
-            if t < 0 { body?["track"] = -t }
+            // 从哪一秒起放只有手机自己放时才认；电脑那边由 Store 等它响了再跳过去
+            body?["position_s"] = nil
+            let step = Int(num(body?["step"]))
+            body?["step"] = nil
+            if t < 0 {
+                // 换边接着放时专辑号、曲目号都带着（手机那边要凭专辑号找到这张）：给电脑只说哪一首
+                body?["album"] = nil
+                var want = t
+                if step != 0 {
+                    // 播放栏上摆着换边留下来的那首时按了下一首 / 上一首：问电脑这张专辑的曲目，放它后面 / 前面的那一首。
+                    // 它是最后一首：没有可放的，回 none，界面上照旧摆着它
+                    guard a < 0, let ids = await farTracks(-a)?.compactMap({ ($0["id"] as? NSNumber)?.int64Value }),
+                          let k = ids.firstIndex(of: t) else { return fail(404, L("没有这首歌")) }
+                    guard step < 0 || ids.indices.contains(k + step) else { return json(["ok": true, "result": "none"] as [String: Any]) }
+                    want = ids[max(0, k + step)]
+                }
+                body?["track"] = -want
+            } else {
+                body?["album"] = -a
+            }
             return stamp(await forward(req, to: at, path, query, body: body))
         case "/v1/queue_album":
             guard post else { return nil }
@@ -1694,6 +1749,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         var position = 0.0
         if let t = st.track, st.phase == .playing || st.phase == .paused {
             position = min(st.position + (st.phase == .playing ? Date().timeIntervalSince(stAt) : 0), t.seconds)
+        } else if let w = startAt, let c = cur, c.album == w.album, c.k == w.k {
+            position = w.s          // 换边接着放、还没响起来（在准备，或者引擎还没来得及报）：位置先摆在要接的地方，不先跳回 0:00
         }
         let next = repeatMode != "track" && !single && items.indices.contains(pos + 1) && cur != nil ? track(items[pos + 1]) : nil
         return [
@@ -1805,6 +1862,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         func num(_ k: String) -> Int64 { (b[k] as? NSNumber)?.int64Value ?? 0 }
         guard engine != nil, let e = out else { return fail(503, L("手机直连没有打开")) }
         if path != "/v1/open_album", path != "/v1/repeat" { lost = nil; skipNote = nil }      // 人点了别的：转盘接回来也不自己接着放了
+        if path == "/v1/next" || path == "/v1/prev" || path == "/v1/stop" { startAt = nil }
         defer { settle() }
         switch path {
         case "/v1/play":
@@ -1812,11 +1870,22 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             let one = b["single"] as? Bool ?? false
             if b["track"] != nil { a = num("track") / 1000; k = Int(num("track") % 1000) }
             guard let al = lib.album(a), al.tracks.indices.contains(k) else { return fail(404, L("没有这首歌")) }
+            // 换边以后，播放栏上摆着留下来的那首时按了下一首 / 上一首（step 1 / -1）：放它后面 / 前面的那一首。
+            // 它是最后一首、又不是整张循环：没有可放的，回 none，界面上照旧摆着它；它是第一首，上一首就是它自己从头来
+            let step = Int(num("step"))
+            if step > 0, !al.tracks.indices.contains(k + step) {
+                guard repeatMode == "album" else { return json(["ok": true, "result": "none", "state": state()] as [String: Any]) }
+                k = 0
+            } else if step != 0 {
+                k = max(0, k + step)
+            }
             let all = entries(al)
             single = one
             items = one ? [all[k]] : all
             queuedAlbum = nil
             lastPlayed = ""
+            startAt = nil
+            if step == 0, let from = (b["position_s"] as? NSNumber)?.doubleValue { startAt = (al.id, k, max(0, from), false) }
             give(e, play: one ? 0 : k)
         case "/v1/toggle":
             if fetching != nil { dropFetch(); idle = true; break }
@@ -1862,7 +1931,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             e.stop()
             idle = true
         case "/v1/seek":
-            if fetching == nil, let s = (b["position_s"] as? NSNumber)?.doubleValue { e.seek(to: max(0, s)) }
+            if let s = (b["position_s"] as? NSNumber)?.doubleValue {
+                // 还在等转盘连上、等歌取到：只有换边接着放的那一首认（改的是从哪里接）
+                if fetching == nil { e.seek(to: max(0, s)) } else if startAt?.told == false { startAt?.s = max(0, s) }
+            }
         case "/v1/repeat":
             repeatMode = b["mode"] as? String ?? "off"
             regive()

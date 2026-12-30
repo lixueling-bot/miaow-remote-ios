@@ -1022,16 +1022,60 @@ enum PhoneSelfTest {
         store.followsCable = true
         check(await wait(8) { store.isPhone && store.carry != nil }, "the transport goes to the phone: the computer's song is kept (\(state()))")
         let farId = store.carry?.track.id ?? 0
+        let farBefore = (await farState())?.positionS ?? 0
         await store.toggle()
-        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.output == "cart" && store.state?.track?.albumId == mine.id },
-              "one tap on play: the phone plays it from the transport (\(state()), the computer's song was \(farId))")
+        // 点了以后马上看：位置摆在电脑放到的地方（还在写卡也是），不是 0:00
+        check(store.position(at: Date()) >= farBefore - 1,
+              "one tap on play: at once the position shown is where the computer had got to, not 0:00 (\(f1(store.position(at: Date()))) s shown, the computer was at \(f1(farBefore)) s)")
+        // 头一声就得是从那里起的：响起来的那一刻就看位置（先从头响几秒再跳过去的话，这里是零点几秒）
+        var first = -1.0
+        check(await wait(60) {
+            guard store.state?.playing == true, store.state?.preparing != true, store.state?.output == "cart", store.state?.track?.albumId == mine.id else { return false }
+            first = store.position(at: Date())
+            return true
+        }, "the phone plays it from the transport (\(state()), the computer's song was \(farId))")
         fs = await farState()
         check(fs?.playing != true, "and the computer was asked to pause (\(fs?.state ?? "-"))")
         let farAt = fs?.positionS ?? 0
-        check(await wait(30) { store.position(at: Date()) >= farAt - 1 }, "it goes on from where the computer had got to (\(f1(store.position(at: Date()))) s on the phone, the computer stopped at \(f1(farAt)) s)")
+        check(first >= farAt - 1, "its first sound is from where the computer had got to, not from the beginning of the song (\(f1(first)) s on the phone at its first sound, the computer stopped at \(f1(farAt)) s)")
         store.followsCable = false
         store.leavePhone(byHand: false)
         check(await wait(8) { !store.isPhone && store.state != nil }, "unplugged again: the computer is the player")
+
+        // ---- 7c. 播放栏上摆着留下来的那首时按“下一首”：电脑接着它放后面的那一首（不是去动电脑原来排着的） ----
+        check(await wait(8) { store.carry?.track.albumId == -one.id && store.state?.state == "paused" }, "the song the phone was playing is kept again (\(state()), kept at \(f1(store.carry?.position ?? -1)) s)")
+        let keptRow = t1.firstIndex { $0.id == store.carry?.track.id } ?? -1
+        await store.next()
+        check(await wait(10) { store.carry == nil && store.state?.playing == true && t1.indices.contains(keptRow + 1) && store.state?.track?.id == t1[keptRow + 1].id },
+              "'next' while a kept song is shown: the computer plays the song after it (\(state()), the kept one was number \(keptRow + 1) of the album)")
+        fs = await farState()
+        check(fs?.playing == true && !store.isPhone, "and it is the computer that plays (\(fs?.state ?? "-"))")
+
+        // ---- 7d. 反过来：电脑放着，转盘插到手机上，按“下一首”：手机从转盘放它后面的那一首，从头放；电脑停下 ----
+        let nowRow = t1.firstIndex { $0.id == store.state?.track?.id } ?? -1
+        store.forgetCableChoice()
+        store.followsCable = true
+        check(await wait(8) { store.isPhone && store.carry != nil }, "the transport goes to the phone again: the computer's song is kept (\(state()))")
+        await store.next()
+        let wantRow = min(nowRow + 1, t1.count - 1)
+        var firstNext = -1.0
+        check(await wait(60) {
+            guard store.state?.playing == true, store.state?.preparing != true, store.state?.output == "cart",
+                  store.state?.track?.id == mine.id * 1000 + Int64(wantRow) else { return false }
+            firstNext = store.position(at: Date())
+            return true
+        }, "'next' while the computer's song is shown: the phone plays the song after it from the transport (\(state()), row \(wantRow + 1); the computer was on row \(nowRow + 1))")
+        check(firstNext >= 0 && firstNext < 4, "from its beginning (\(f1(firstNext)) s at its first sound)")
+        var hush2 = false
+        for _ in 0..<16 where !hush2 {
+            fs = await farState()
+            hush2 = fs != nil && fs?.playing != true
+            if !hush2 { await sleep(0.5) }
+        }
+        check(hush2, "and the computer was asked to pause (\(fs?.state ?? "-"))")
+        store.followsCable = false
+        store.leavePhone(byHand: false)
+        check(await wait(8) { !store.isPhone && store.state != nil }, "unplugged once more: the computer is the player")
 
         // ---- 8. 那一问答“用手机放” ----
         await store.playAlbum(own.id)

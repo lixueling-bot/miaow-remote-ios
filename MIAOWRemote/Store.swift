@@ -150,7 +150,8 @@ final class Store: ObservableObject {
 
     // ---------- 一面墙：换边的时候，刚才那首留着 ----------
     // 转盘挪到另一边（或者手动换了边），不自己响；可是刚才那首和放到的位置留着，播放栏上照样是它（停着），
-    // 在新的一边点一下播放，就从那里接着放。点了别的歌、按了停止、新的一边自己放起来了，留着的就不算了
+    // 在新的一边点一下播放，就从那里接着放；按下一首、上一首，就接着它往下、往上放。
+    // 点了别的歌、按了停止、新的一边自己放起来了，留着的就不算了
 
     /// 某一边正放着（或者暂停着）的那一首
     struct Heard {
@@ -196,12 +197,15 @@ final class Store: ObservableObject {
     private func shown(_ s: PlayerState) -> PlayerState {
         guard let c = carry else { return s }
         if s.playing || s.preparing == true { carry = nil; return s }      // 新的一边自己放起来了
+        // 能不能从原来的位置接：手机这边都能；电脑用转盘放的时候只能从头放、不能拖（电脑版现在这样），用声卡放才能。
+        // 接不了的就照实摆在 0:00，不摆一个点了以后做不到的位置
+        let from = isPhone || s.output == "local"
         var x = s
         x.track = c.track
         x.state = "paused"
-        x.positionS = c.position
+        x.positionS = from ? c.position : 0
         x.durationS = c.duration
-        x.canSeek = true
+        x.canSeek = from
         x.pending = nil
         x.nextPick = nil
         x.nextText = nil
@@ -224,35 +228,57 @@ final class Store: ObservableObject {
         await refreshState(cable: false)
     }
 
-    /// 在新的一边点了播放：接着放留下来的那一首，响起来以后跳到原来的位置
-    private func resumeCarry() async {
-        guard let c = carry, let api = api else { return }
-        carry = nil
+    private var resuming = false            // 正在请新的一边接着放（等它回话的这一会儿，播放栏上还摆着留着的那首）
+
+    /// 留着的那一首，现在该照哪一首、哪个位置接。电脑那边要是一直没停（转盘拔走以后它改用声卡接着放）：照它现在放到的地方
+    private func carried(_ c: Heard) async -> (track: Int64, album: Int64?, position: Double) {
+        if isPhone, !c.onPhone, let far = computerAPI, let s: PlayerState = try? await far.get("/v1/state", timeout: 3), let t = s.track,
+           s.state == "playing" || s.state == "paused" {
+            return (-t.id, t.albumId.map { -$0 }, s.positionS ?? c.position)
+        }
+        return (c.track.id, c.track.albumId, c.position)
+    }
+
+    /// 在新的一边点了播放：从原来的位置接着放留下来的那一首。
+    /// step：按的是下一首（1）、上一首（-1），那就接着它往下、往上放，不去动新的一边原来排着的那些
+    private func resumeCarry(step: Int = 0) async {
+        guard let c = carry, let api = api, !resuming else { return }
+        resuming = true
+        defer { resuming = false }
         picks += 1
         let mine = picks
-        var track = c.track.id, position = c.position
-        if isPhone {
-            // 电脑那边要是一直没停（转盘拔走以后它改用声卡接着放）：照它现在放到的地方接
-            if !c.onPhone, let far = computerAPI, let s: PlayerState = try? await far.get("/v1/state", timeout: 3), let t = s.track,
-               s.state == "playing" || s.state == "paused" {
-                track = -t.id
-                position = s.positionS ?? position
-            }
-            hushComputer()      // 同一时间只从一个地方出声
-        }
-        DirectLog.add("picking up the song kept from the other side at \(Int(position)) s")
+        let here = isPhone
+        let now = await carried(c)
+        guard mine == picks, joined, here == isPhone, carry != nil else { return }      // 等的时候点了别的、又换了边
+        // 上一首：留着的那首已经放过开头了，就是它自己从头来
+        let by = step < 0 && now.position > 3 ? 0 : step
+        let position = step == 0 ? now.position : 0
+        var body: [String: Any] = ["track": now.track]
+        if let a = now.album { body["album"] = a }      // 手机那边凭专辑号找到这张（这首歌它可能从没见过）
+        if by != 0 { body["step"] = by }
+        // 手机这边：从哪一秒起放跟着这一下一起说，转盘只写一次卡、从那里写起（先放再跳的话，开头那几秒会先响出来）。
+        // 才开头几秒的，从头放就是了
+        if here, position > 5 { body["position_s"] = position }
+        if here, by <= 0 { hushComputer() }      // 同一时间只从一个地方出声
+        DirectLog.add(step == 0 ? "picking up the song kept from the other side at \(Int(position)) s" : "a song was kept from the other side: going on \(step > 0 ? "after" : "before") it")
         do {
-            let r: ControlResult = try await api.post("/v1/play", ["track": track])
+            let r: ControlResult = try await api.post("/v1/play", body)
+            guard mine == picks else { return }
+            if r.result == "none" { return }        // 它是这张的最后一首，后面没有可放的：照旧摆着它
+            carry = nil
+            if here, by > 0 { hushComputer() }
             if let s = r.state { apply(s) }
         } catch {
-            say(error.localizedDescription)
+            say(error.localizedDescription)         // 没接成：留着的那首还摆着，可以再点
             return
         }
-        guard position > 5 else { return }       // 才开头几秒：从头放就是了
+        // 电脑那边：它的 /v1/play 不带位置，等它响了再跳过去（它说不能拖的时候，就是从头放）
+        guard position > 5, !here else { return }
         for _ in 0..<360 {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard mine == picks, joined else { return }      // 其间点了别的
             if let s = state, s.playing, s.preparing != true {
+                guard s.canSeek != false else { return }
                 do { let r: ControlResult = try await api.post("/v1/seek", ["position_s": position]); if let s = r.state { apply(s) } } catch {}
                 return
             }
@@ -748,13 +774,17 @@ final class Store: ObservableObject {
             case "/v1/toggle", "/v1/resume":
                 await resumeCarry()
                 return
+            case "/v1/next", "/v1/prev":
+                // 接着留下来的那首往下、往上放（不是去动这一边原来排着的：那可能是很久以前放的东西）
+                await resumeCarry(step: path == "/v1/next" ? 1 : -1)
+                return
             case "/v1/pause":
                 return
             case "/v1/seek":
                 // 拖了进度条：还没放，只是改了从哪里接
-                if let p = (body["position_s"] as? NSNumber)?.doubleValue { carry?.position = p; positionS = p; stateTime = Date() }
+                if !resuming, let p = (body["position_s"] as? NSNumber)?.doubleValue { carry?.position = p; positionS = p; stateTime = Date() }
                 return
-            case "/v1/play", "/v1/stop", "/v1/next", "/v1/prev":
+            case "/v1/play", "/v1/stop":
                 carry = nil         // 点了别的：留着的不算了
             default:
                 break
