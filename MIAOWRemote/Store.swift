@@ -123,6 +123,8 @@ final class Store: ObservableObject {
     /// byHand：自己点的。线还插着的话，拔掉之前不再自动切回手机直连（比如想回电脑那边再下载几张）
     func leavePhone(byHand: Bool = true) {
         guard isPhone else { return }
+        DirectLog.add("leaving phone mode: " + (byHand ? "asked on a page, or the transport cannot be driven" : "no transport")
+                      + (PhoneMode.plugged ? ", transport plugged in" : ", no transport plugged in"))
         PhoneShelf.shared.set(computer: nil)
         albumToOpen = nil
         localByHand = false
