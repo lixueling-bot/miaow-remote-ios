@@ -231,9 +231,11 @@ struct MoreView: View {
             if store.isDemo {
                 Button("退出演示，连接播放器") { store.forget() }
             } else if store.isPhone {
-                // 线在谁手上谁放：转盘接在手机上（手机又驱动得了它）时没有“回电脑”这一项，想让电脑放就把转盘接到电脑上
+                // 线在谁手上谁放：转盘接在手机上（手机又驱动得了它）时没有“回电脑”这一项，想让电脑放就先把转盘从手机上拔下来
                 if PhoneMode.plugged && !PhoneMode.refused {
-                    Text("转盘接在手机上，歌就从转盘出声。想让电脑放，把转盘接到电脑上。").font(.footnote).foregroundStyle(.secondary)
+                    // 插着转盘也选了“这次用手机自己的声音放”的，照实说
+                    Text(verbatim: PhoneMode.localOnly ? L("现在用手机自己的声音放，在“手机里的歌”里可以改回转盘。")
+                         : L("转盘接在手机上，歌就从转盘出声。想让电脑放，先把转盘从手机上拔下来。")).font(.footnote).foregroundStyle(.secondary)
                 } else {
                     Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
                 }

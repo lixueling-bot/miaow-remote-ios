@@ -195,7 +195,7 @@ struct NowPlayingControls: View {
                     Label("手机自己的声音", systemImage: "iphone").foregroundStyle(.secondary)
                 } else if store.isPhone, s?.output == "cart" {
                     // 转盘接在手机上：说一声声音是从它出的（不是电脑那边）
-                    Label("由手机上的转盘放", systemImage: "cable.connector").foregroundStyle(.secondary)
+                    Label("从手机上的转盘出声", systemImage: "cable.connector").foregroundStyle(.secondary)
                 }
             }
             .font(.footnote)

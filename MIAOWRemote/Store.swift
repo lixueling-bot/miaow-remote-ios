@@ -50,6 +50,7 @@ final class Store: ObservableObject {
     private var cameByCable = false         // 这次手机直连是插线时自动切过来的（不是自己点的）
     private var localByHand = false         // 没插转盘时自己点进来的（要手机自己出声），或者插着也选了手机自己的声音：不自动回电脑
     private var cableSeen = false           // 上一秒转盘是不是接着（只为了记一笔）
+    private var hushed = false              // 这次手机直连里，已经请电脑那边暂停过了
     var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
     private var poll: Task<Void, Never>?
@@ -100,6 +101,7 @@ final class Store: ObservableObject {
         if let a = api, !a.isLocal { computer = server }
         PhoneShelf.shared.set(computer: computer, others: alternates)       // 那台电脑还在 Wi-Fi 上的话，它的专辑也上手机的专辑墙
         cameByCable = byCable
+        hushed = false
         localByHand = !byCable && !PhoneMode.plugged
         switching = true
         sawCable = false
@@ -434,6 +436,7 @@ final class Store: ObservableObject {
     // ---------- 控制 ----------
     func control(_ path: String, _ body: [String: Any] = [:]) async {
         guard let api = api else { return }
+        if isPhone, path == "/v1/play" || path == "/v1/resume" || (path == "/v1/toggle" && state?.playing != true) { hushComputer() }
         do {
             let r: ControlResult = try await api.post(path, body)
             if let s = r.state { apply(s) }
@@ -449,6 +452,25 @@ final class Store: ObservableObject {
             }
         } catch {
             say(error.localizedDescription)
+        }
+    }
+
+    /// 同一时间只从一个地方出声：转盘接在手机上、在手机上点了放，电脑那边要是还在放，请它暂停。
+    /// 每次手机直连只请一次；电脑连不上、没在放，就什么也不做，不耽误手机这边放
+    private func hushComputer() {
+        guard !hushed, PhoneMode.plugged, !PhoneMode.localOnly, let c = computer, let u = API.normalize(c) else { return }
+        hushed = true
+        Task { [weak self] in
+            let a = API(base: u)
+            guard let s: PlayerState = try? await a.get("/v1/state", timeout: 3), s.playing else { return }
+            do {
+                let _: ControlResult = try await a.post("/v1/pause", timeout: 5)
+                DirectLog.add("the computer was playing: asked it to pause")
+                self?.say(L("电脑那边已暂停"))
+            } catch {
+                DirectLog.add("the computer was playing and could not be paused")
+                self?.say(L("电脑那边还在放"))
+            }
         }
     }
 
