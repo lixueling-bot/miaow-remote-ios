@@ -113,8 +113,8 @@ struct MoreView: View {
             if store.isDemo {
                 Text("演示模式：专辑都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
             } else if store.isPhone {
-                Text(verbatim: PhoneMode.plugged ? L("转盘用 USB-C 线接在这台手机上，不用开电脑也能放。")
-                     : L("手机自己放：没有接转盘，“手机里的歌”从手机自己出声。")).font(.footnote).foregroundStyle(.secondary)
+                // 插着转盘的那一句在下面；插着却驱动不了的，“手机里的歌”那一页说原因
+                if !PhoneMode.plugged { Text("手机自己放：没有接转盘，“手机里的歌”从手机自己出声。").font(.footnote).foregroundStyle(.secondary) }
             } else {
                 LabeledContent("电脑", value: store.info?.host ?? store.server)      // 版本、地址在“关于 MIAOW”里
             }
