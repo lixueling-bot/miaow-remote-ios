@@ -43,8 +43,11 @@ enum PhoneSelfTest {
         let wall = UserDefaults.standard.bool(forKey: "selfTestWall")
         let groups = UserDefaults.standard.bool(forKey: "selfTestGroups")
         let background = UserDefaults.standard.bool(forKey: "selfTestBackground")
+        let cold = joined && UserDefaults.standard.bool(forKey: "selfTestCold")
+        let opened = Date()
         Task {
-            if joined { await runJoined(store, desktop: desktop) }
+            if cold { await runCold(store, desktop: desktop, opened: opened) }
+            else if joined { await runJoined(store, desktop: desktop) }
             else if background { await runBackground(store) }
             else if groups { await runGroups(store, desktop: desktop) }
             else if wall { await runWall(store, desktop: desktop) }
@@ -842,6 +845,35 @@ enum PhoneSelfTest {
         lib.remove(album: other.id)
     }
 
+    /// 刚打开 App、上次连着的那台电脑关着（-selfTestJoined 1 -selfTestCold 1，同样的参数开两次）。
+    /// 头一次：连上假电脑、走一面墙，就停在那里（日志里写 COLD prepared）。外面的脚本把假电脑关掉，再开一次 App。
+    /// 第二次：手机里的歌多久出现在墙上（要在 5 秒内），墙顶那一行说不说得出电脑里还有几张。量完不再连这台
+    private static func runCold(_ store: Store, desktop: String, opened: Date) async {
+        let lib = PhoneLibrary.shared
+        guard PhoneMode.available else { log("this build has no direct module: skipped"); return }
+        if !store.joined {
+            log("start (cold start, first launch: connect and stay), desktop \(desktop)")
+            guard await ownAlbum(lib) != nil else { return }
+            do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
+            check(store.joined && store.api?.isPhone == true, "one wall with this computer")
+            await store.reloadAlbums()
+            check(await wait(15) { store.albums.contains { $0.id < 0 } && store.albums.contains { $0.id > 0 } },
+                  "the wall has the computer's albums and the phone's own (\(store.albums.count))")
+            log("COLD prepared: \(store.albums.filter { $0.id < 0 }.count) of the computer's albums are on the wall. Stop the computer, then start the app again with the same arguments")
+            return
+        }
+        log("start (cold start, second launch: the computer is off), server \(store.server)")
+        // 不替界面去要墙：量的就是人打开 App 以后看到的
+        let ok = await wait(20) { store.albums.contains { $0.id > 0 } }
+        let took = Date().timeIntervalSince(opened)
+        check(ok && took < 5, "the phone's own albums are on the wall \(f1(took)) s after the app opened (\(store.albums.count) on the wall; the limit is 5 s)")
+        check(!store.albums.contains { $0.id < 0 }, "none of the computer's albums is listed as if it could play")
+        let told = await wait(20) { !store.away.isEmpty }
+        check(told, "the line on top says how many of the computer's albums are not on the wall, \(f1(Date().timeIntervalSince(opened))) s after the app opened: \(store.awayLine)")
+        await shot("39-cold-start-computer-off", page: "albums")
+        store.forget()
+    }
+
     /// 第十三种跑法（-selfTestJoined 1；电脑的替身和 -selfTestWall 那次一样有两张专辑，外面的脚本看到 DESKTOP down / DESKTOP up 就关、开它。
     /// 这次它还要会放歌：/v1/play、/v1/toggle、/v1/pause、/v1/stop 照实回在 /v1/state 里；会改资料：/v1/album/edit，改了曲库版本要加一）：
     /// 一面墙。连着电脑时 App 始终问手机这边：当遥控器时墙上也有手机里的专辑，电脑的专辑照旧由电脑放；
@@ -899,6 +931,36 @@ enum PhoneSelfTest {
         check(mineToo?.albums.contains(where: { $0.id == own.id }) == true, "and the phone's own album (\(mineToo?.albums.count ?? -1) albums for its name)")
         check(await wait(6) { store.state != nil && store.linkError == nil }, "the state comes from the computer (\(state()))")
         await shot("30-joined-wall", page: "albums")
+        // 量一下（质检要看的）：当遥控器时多转的这一道（App 问手机这边，手机这边再问电脑）慢多少；整面墙取一次要多久。
+        // 状态各问 20 次、暂停键各按 10 次（电脑这会儿没在放，按了什么都不变），取中间的那个数
+        func median(_ l: [Double]) -> Double { l.isEmpty ? -1 : l.sorted()[l.count / 2] }
+        var viaFront: [Double] = [], straight: [Double] = [], keyFront: [Double] = [], keyStraight: [Double] = []
+        for _ in 0..<20 {
+            var t = Date()
+            let a: PlayerState? = try? await front.get("/v1/state", timeout: 4)
+            if a != nil { viaFront.append(Date().timeIntervalSince(t) * 1000) }
+            t = Date()
+            let b: PlayerState? = try? await far.get("/v1/state", timeout: 4)
+            if b != nil { straight.append(Date().timeIntervalSince(t) * 1000) }
+        }
+        for _ in 0..<10 {
+            var t = Date()
+            let a: ControlResult? = try? await front.post("/v1/pause", timeout: 5)
+            if a != nil { keyFront.append(Date().timeIntervalSince(t) * 1000) }
+            t = Date()
+            let b: ControlResult? = try? await far.post("/v1/pause", timeout: 5)
+            if b != nil { keyStraight.append(Date().timeIntervalSince(t) * 1000) }
+        }
+        log(String(format: "as a remote, asking the state: %.1f ms through the phone-side front, %.1f ms straight from the computer (median of %d and %d)",
+                   median(viaFront), median(straight), viaFront.count, straight.count))
+        log(String(format: "as a remote, a key (pause): %.1f ms through the front, %.1f ms straight (median of %d and %d)",
+                   median(keyFront), median(keyStraight), keyFront.count, keyStraight.count))
+        check(viaFront.count == 20 && keyFront.count == 10 && median(viaFront) - median(straight) < 50 && median(keyFront) - median(keyStraight) < 50,
+              "the extra hop costs under 50 ms, for the state and for a key")
+        let reload = Date()
+        await store.reloadAlbums()
+        log(String(format: "the wall of %d albums (%d of them the computer's) loads in %.0f ms", store.albums.count, store.albums.filter { $0.id < 0 }.count,
+                   Date().timeIntervalSince(reload) * 1000))
 
         // ---- 3. 点电脑的专辑：电脑放 ----
         await store.playAlbum(-one.id)
