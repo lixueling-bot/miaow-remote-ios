@@ -1,1 +1,3 @@
+There are now just two ways to use MIAOW, depending on where the transport is plugged in. Not plugged into this device: it is the remote control for your computer. Plugged into this device with a USB-C cable: it is the player, and plays the music stored here. To play an album from the computer here, first choose “Download to this device” on its page. The transport needs firmware 2.1.5 or later.
+
 When this device plays by itself, there is now one second of silence between songs, so you can hear that the song has changed. A song that is still sounding at its end (a live recording, movements played without a break) is followed at once, as before.
