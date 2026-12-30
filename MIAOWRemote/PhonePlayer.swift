@@ -897,6 +897,31 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                     return fail(404, L("电脑上的这张专辑现在取不到"))
                 }
                 return await withFar(r)
+            case "/v1/across":
+                // 手机里的这首歌，电脑里是哪一首（转盘从手机上拔走、回到电脑出声时，接着放刚才那首用）。
+                // 电脑里没有这张专辑、对不准是哪一首、电脑没答上：404，那就不接
+                guard joinedFlag.value, let at = shelf.target, let n = Int64(q["track"] ?? ""), n > 0, let a = lib.album(n / 1000),
+                      a.tracks.indices.contains(Int(n % 1000)), let l = shelf.albums(),
+                      let f = farTwin(a, lib: l.lib, twins(), farIds(l)) else { return fail(404, L("没有这首歌")) }
+                let k = Int(n % 1000)
+                var ask = URLRequest(url: PhoneMode.url)
+                ask.timeoutInterval = 4
+                let (d, code) = await forward(ask, to: at, "/v1/album", ["id": String(f)])
+                guard code == 200, let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                      let rows = o["tracks"] as? [[String: Any]] else { return fail(404, L("没有这首歌")) }
+                var hit: [String: Any]?
+                if a.kind == .downloaded {
+                    // 从电脑取来的：文件名就是电脑上的曲目号
+                    if let want = Int64((a.tracks[k].file as NSString).deletingPathExtension) {
+                        hit = rows.first { ($0["id"] as? NSNumber)?.int64Value == -want }
+                    }
+                } else if twins()?.part.contains(a.id) != true, rows.count == a.tracks.count {
+                    // 手机文件夹里的同一张：首数一样，第几首就是第几首；长度差出两秒就不认
+                    let far = (rows[k]["duration_s"] as? NSNumber)?.doubleValue
+                    if let mine = a.tracks[k].length, let theirs = far, abs(mine - theirs) < 2 { hit = rows[k] }
+                }
+                guard let t = hit else { return fail(404, L("没有这首歌")) }
+                return json(["track": t])
             case "/v1/albums/tags":
                 // 听过几次要现问电脑（放歌不改它曲库的版本号）；问完照常在 handle 里拼
                 await shelf.loadTags()

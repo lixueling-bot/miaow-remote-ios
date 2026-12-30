@@ -147,6 +147,117 @@ final class Store: ObservableObject {
         if open { pages.insert(key) } else { pages.remove(key) }
         PhoneShelf.shared.hold(!pages.isEmpty)
     }
+
+    // ---------- 一面墙：换边的时候，刚才那首留着 ----------
+    // 转盘挪到另一边（或者手动换了边），不自己响；可是刚才那首和放到的位置留着，播放栏上照样是它（停着），
+    // 在新的一边点一下播放，就从那里接着放。点了别的歌、按了停止、新的一边自己放起来了，留着的就不算了
+
+    /// 某一边正放着（或者暂停着）的那一首
+    struct Heard {
+        var track: Track
+        var position: Double
+        var duration: Double?
+        var onPhone: Bool           // 是手机放的，还是电脑放的
+        var live: Bool              // 现在还放着 / 暂停着；false = 已经停了（at 是停下的时候）
+        var at: Date
+        var home: Track? = nil      // 留到另一边以后：它在原来那一边的写法（换回去还用得上）
+    }
+    private var heard: Heard?               // 现在出声的这一边最近放的
+    private(set) var carry: Heard?          // 换边时留下来的，等着在新的一边接着放
+    private var picks = 0                   // 每点一次歌、按一次停止加一：等着跳到原来位置的那条线凭它知道该不该作罢
+
+    /// 每次拿到真的状态记一笔
+    private func note(_ s: PlayerState) {
+        if let t = s.track, s.state == "playing" || s.state == "paused" {
+            heard = Heard(track: t, position: s.positionS ?? 0, duration: s.durationS ?? t.durationS, onPhone: isPhone, live: true, at: Date())
+        } else if heard?.live == true {
+            heard?.live = false
+            heard?.at = Date()
+        }
+    }
+
+    /// 要换到另一边了（fromPhone：现在是手机在出声）：有没有一首该留到那一边去。
+    /// 这一边刚才放的那首：还放着、暂停着，或者停下不到一分钟（转盘一拔它就停了）才留；快放完的（剩不到 5 秒）不留
+    private func leftover(fromPhone: Bool) -> Heard? {
+        if var c = carry {
+            // 上一次留下来的还没接着放（播放栏上一直摆着它），又换边了
+            if c.onPhone, !fromPhone {              // 回到手机：还是它，用手机这边的号
+                if let t = c.home { c.track = t }
+                return c
+            }
+            if !c.onPhone, fromPhone { return nil } // 回到电脑：电脑自己的状态作数
+        }
+        guard let h = heard, h.onPhone == fromPhone, h.live || Date().timeIntervalSince(h.at) < 60 else { return nil }
+        if let d = h.duration, d > 0, h.position > d - 5 { return nil }
+        return h
+    }
+
+    /// 留着的那首摆到播放栏上：新的一边没在放，就显示它停在原来的位置
+    private func shown(_ s: PlayerState) -> PlayerState {
+        guard let c = carry else { return s }
+        if s.playing || s.preparing == true { carry = nil; return s }      // 新的一边自己放起来了
+        var x = s
+        x.track = c.track
+        x.state = "paused"
+        x.positionS = c.position
+        x.durationS = c.duration
+        x.canSeek = true
+        x.pending = nil
+        x.nextPick = nil
+        x.nextText = nil
+        x.queuedAlbum = nil
+        x.queueIndex = nil
+        x.queueCount = nil
+        return x
+    }
+
+    /// 手机 → 电脑：手机里的那首在电脑上是哪一首，问前台；电脑里没有（只在手机里的专辑）就不留
+    private func carryToComputer(_ h: Heard) async {
+        let mine = picks
+        guard let api = api, let r: AcrossResult = try? await api.get("/v1/across", ["track": String(h.track.id)], timeout: 6),
+              mine == picks, joined, !isPhone else { return }
+        var c = h
+        c.home = h.home ?? h.track
+        c.track = r.track
+        carry = c
+        DirectLog.add("the transport left the phone: keeping the song at \(Int(h.position)) s for the computer")
+        await refreshState(cable: false)
+    }
+
+    /// 在新的一边点了播放：接着放留下来的那一首，响起来以后跳到原来的位置
+    private func resumeCarry() async {
+        guard let c = carry, let api = api else { return }
+        carry = nil
+        picks += 1
+        let mine = picks
+        var track = c.track.id, position = c.position
+        if isPhone {
+            // 电脑那边要是一直没停（转盘拔走以后它改用声卡接着放）：照它现在放到的地方接
+            if !c.onPhone, let far = computerAPI, let s: PlayerState = try? await far.get("/v1/state", timeout: 3), let t = s.track,
+               s.state == "playing" || s.state == "paused" {
+                track = -t.id
+                position = s.positionS ?? position
+            }
+            hushComputer()      // 同一时间只从一个地方出声
+        }
+        DirectLog.add("picking up the song kept from the other side at \(Int(position)) s")
+        do {
+            let r: ControlResult = try await api.post("/v1/play", ["track": track])
+            if let s = r.state { apply(s) }
+        } catch {
+            say(error.localizedDescription)
+            return
+        }
+        guard position > 5 else { return }       // 才开头几秒：从头放就是了
+        for _ in 0..<360 {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard mine == picks, joined else { return }      // 其间点了别的
+            if let s = state, s.playing, s.preparing != true {
+                do { let r: ControlResult = try await api.post("/v1/seek", ["position_s": position]); if let s = r.state { apply(s) } } catch {}
+                return
+            }
+        }
+    }
     private var awayRev = -1                // 走一面墙、状态问不到的时候：上次照哪一版重取的墙
 
     private static func joinable(_ i: ServerInfo) -> Bool {
@@ -179,8 +290,12 @@ final class Store: ObservableObject {
             localByHand = !byCable && !PhoneMode.plugged
             sawCable = false
             unplugged = 0
+            let keep = leftover(fromPhone: false)       // 电脑刚才放的那首：留着，点一下播放就在手机这边接着放
             PhoneMode.enter()
             phoneOn = true
+            heard = nil
+            carry = keep
+            if let k = keep { DirectLog.add("the phone takes over: keeping the computer's song at \(Int(k.position)) s") }
             Task { await refreshState(cable: false) }
             return
         }
@@ -213,7 +328,8 @@ final class Store: ObservableObject {
 
     /// 退出手机直连：放开转盘，回到原来那台电脑（没有就回连接页）。
     /// byHand：自己点的。线还插着的话，拔掉之前不再自动切回手机直连（比如想回电脑那边再下载几张）
-    func leavePhone(byHand: Bool = true) {
+    /// keep：手机刚才放的那首要不要留给电脑接着放（点了电脑里的另一张专辑才换回去的，不留）
+    func leavePhone(byHand: Bool = true, keep wanted: Bool = true) {
         guard isPhone else { return }
         DirectLog.add("leaving phone mode: " + (byHand ? "asked on a page, or the transport cannot be driven" : "no transport")
                       + (PhoneMode.plugged ? ", transport plugged in" : ", no transport plugged in"))
@@ -222,9 +338,15 @@ final class Store: ObservableObject {
             albumToOpen = nil
             localByHand = false
             stayRemote = byHand && PhoneMode.plugged
+            let keep = wanted ? leftover(fromPhone: true) : nil     // 手机刚才放的那首：电脑里也有的话留着，点一下播放就在电脑那边接着放
             PhoneMode.leave()
             phoneOn = false
-            Task { await refreshState(cable: false) }
+            heard = nil
+            carry = nil
+            Task {
+                if let k = keep { await carryToComputer(k) }
+                await refreshState(cable: false)
+            }
             return
         }
         // 老办法：换回电脑那边
@@ -324,6 +446,8 @@ final class Store: ObservableObject {
         stop()
         PhoneShelf.shared.set(computer: nil)
         PhoneShelf.dropSaved()
+        heard = nil
+        carry = nil
         if phoneOn { PhoneMode.leave(); phoneOn = false }
         setJoined(false)
         computer = nil
@@ -426,8 +550,10 @@ final class Store: ObservableObject {
                     if !Store.joinable(i) { Task { try? await connect(server) }; return }
                 }
             }
+            let side = phoneOn
             let s: PlayerState = try await api.get("/v1/state", timeout: 5)
             guard self.api === api else { return }
+            guard side == phoneOn else { return }       // 问的时候还是那一边出声，答回来已经换了边：这一份不算
             apply(s)
             if linkError != nil { linkError = nil }
             lostNote = nil
@@ -522,7 +648,12 @@ final class Store: ObservableObject {
         await refreshState()
     }
 
-    private func apply(_ s: PlayerState) {
+    private func apply(_ real: PlayerState) {
+        var s = real
+        if joined {
+            note(real)
+            s = shown(real)
+        }
         positionS = s.positionS
         stateTime = Date()
         var rest = s
@@ -603,6 +734,26 @@ final class Store: ObservableObject {
     // ---------- 控制 ----------
     func control(_ path: String, _ body: [String: Any] = [:]) async {
         guard let api = api else { return }
+        if joined, carry != nil {
+            // 播放栏上摆着换边时留下来的那一首（停着）
+            switch path {
+            case "/v1/toggle", "/v1/resume":
+                await resumeCarry()
+                return
+            case "/v1/pause":
+                return
+            case "/v1/seek":
+                // 拖了进度条：还没放，只是改了从哪里接
+                if let p = (body["position_s"] as? NSNumber)?.doubleValue { carry?.position = p; positionS = p; stateTime = Date() }
+                return
+            case "/v1/play", "/v1/stop", "/v1/next", "/v1/prev":
+                carry = nil         // 点了别的：留着的不算了
+            default:
+                break
+            }
+        }
+        if joined, path == "/v1/play" || path == "/v1/stop" || path == "/v1/next" || path == "/v1/prev" { picks += 1 }
+        if joined, path == "/v1/stop" { heard = nil }
         if joined, path == "/v1/play", !route(body) { return }
         if isPhone, path == "/v1/play" || path == "/v1/resume" || (path == "/v1/toggle" && state?.playing != true) { hushComputer() }
         do {
@@ -654,7 +805,7 @@ final class Store: ObservableObject {
         }
         if id < 0, isPhone, localByHand, !PhoneMode.plugged, PhoneShelf.shared.computer != nil {
             // 手动选了手机自己出声，现在点的是电脑里的专辑：回到电脑出声（转盘没接在手机上，手机的声音只管手动选的那几张）
-            leavePhone()
+            leavePhone(keep: false)
         }
         return true
     }

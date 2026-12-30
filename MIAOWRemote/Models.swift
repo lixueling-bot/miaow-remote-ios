@@ -178,6 +178,7 @@ struct ControlResult: Codable {
 }
 
 struct AlbumResult: Codable { var ok: Bool?; var album: AlbumDetail? }
+struct AcrossResult: Codable { var track: Track }      // 手机里的一首歌在电脑上是哪一首（/v1/across）
 struct OkResult: Codable { var ok: Bool? }
 struct JobResult: Codable { var ok: Bool?; var job: Int }
 

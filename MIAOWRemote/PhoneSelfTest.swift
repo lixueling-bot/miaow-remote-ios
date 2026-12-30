@@ -935,8 +935,11 @@ enum PhoneSelfTest {
         check(await wait(8) { onWall(-one.id) && onWall(-two.id) && onWall(own.id) }, "the wall is the same as before")
         let p2 = await page(-one.id)
         check(p2?.tracks.count == t1.count, "an album page opened before still answers under the same number")
+        check(await wait(5) { store.carry?.track.albumId == -one.id && store.state?.state == "paused" && store.state?.track?.id == store.carry?.track.id },
+              "nothing starts by itself, but the song the computer was playing stays on the play bar, paused (\(state()), kept at \(f1(store.carry?.position ?? -1)) s)")
         var asked = Date()
         await store.playAlbum(-one.id)
+        check(store.carry == nil, "picking something else drops the kept song")
         guard let mine = lib.downloaded(lib: libId, remote: one.id) else { check(false, "a pick of the computer's album is now fetched by the phone"); return }
         check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.output == "cart" && store.state?.track?.albumId == mine.id },
               "the pick sounds from the transport on the phone (\(state()))")
@@ -984,18 +987,50 @@ enum PhoneSelfTest {
         _ = await editOne(one.title ?? "")
         check(await wait(20) { store.album(mine.id)?.title == one.title }, "put back")
 
-        // ---- 7. 拔掉转盘：回到电脑出声，墙不动，什么都不自己响 ----
+        // ---- 7. 拔掉转盘：回到电脑出声，墙不动，什么都不自己响；刚才那首留着，点一下接着放 ----
+        check(await wait(40) { store.state?.playing == true && store.state?.preparing != true && store.position(at: Date()) >= 8 }, "the phone is 8 s into a song (\(f1(store.position(at: Date()))) s of \(f1(store.state?.durationS ?? 0)) s)")
         store.followsCable = false
         store.leavePhone(byHand: false)
         check(!store.isPhone && store.api === front && store.joined, "the transport is unplugged: the computer is the player again, the same front")
         check(await wait(8) { store.state != nil && store.state?.playing != true && store.state?.output != nil }, "nothing starts by itself (\(state()))")
         check(await wait(10) { onWall(-one.id) && !onWall(mine.id) && onWall(-two.id) && onWall(own.id) }, "the album fetched meanwhile is on the wall once, as the computer's")
+        check(await wait(8) { store.carry?.track.albumId == -one.id && store.state?.state == "paused" && store.state?.track?.albumId == -one.id },
+              "the song the phone was playing stays on the play bar, paused, under the computer's numbers (\(state()), kept at \(f1(store.carry?.position ?? -1)) s)")
+        let keptAt = store.carry?.position ?? 0, keptId = store.carry?.track.id ?? 0
+        await store.toggle()
+        check(await wait(10) { store.state?.playing == true && store.state?.track?.id == keptId }, "one tap on play: the computer goes on with that song (\(state()))")
+        var there = 0.0
+        for _ in 0..<12 where there < keptAt - 2 {
+            await sleep(0.5)
+            fs = await farState()
+            there = fs?.positionS ?? 0
+        }
+        check(fs?.playing == true && fs?.track?.id == -keptId && there >= keptAt - 2, "from where the phone had got to (\(f1(there)) s on the computer, \(f1(keptAt)) s kept)")
         let p3 = await page(mine.id)
         check(p3?.id == -one.id, "its page opened under the phone's number shows the computer's album (\(p3?.id ?? 0))")
         await store.playAlbum(-one.id)
         check(await wait(8) { store.state?.playing == true && store.state?.track?.albumId == -one.id }, "a pick now plays on the computer again (\(state()))")
         fs = await farState()
         check(fs?.playing == true && !store.isPhone, "the computer plays, the phone does not (\(fs?.state ?? "-"))")
+
+        // ---- 7b. 电脑放着，转盘插到手机上：不自己响；点一下播放，手机从转盘接着放电脑那首，电脑停下 ----
+        await sleep(6)       // 让电脑那首走出几秒，接过来时才看得出是不是从那里接的
+        fs = await farState()
+        check(fs?.playing == true, "the computer is playing (\(f1(fs?.positionS ?? 0)) s into its song)")
+        store.forgetCableChoice()
+        store.followsCable = true
+        check(await wait(8) { store.isPhone && store.carry != nil }, "the transport goes to the phone: the computer's song is kept (\(state()))")
+        let farId = store.carry?.track.id ?? 0
+        await store.toggle()
+        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.output == "cart" && store.state?.track?.albumId == mine.id },
+              "one tap on play: the phone plays it from the transport (\(state()), the computer's song was \(farId))")
+        fs = await farState()
+        check(fs?.playing != true, "and the computer was asked to pause (\(fs?.state ?? "-"))")
+        let farAt = fs?.positionS ?? 0
+        check(await wait(30) { store.position(at: Date()) >= farAt - 1 }, "it goes on from where the computer had got to (\(f1(store.position(at: Date()))) s on the phone, the computer stopped at \(f1(farAt)) s)")
+        store.followsCable = false
+        store.leavePhone(byHand: false)
+        check(await wait(8) { !store.isPhone && store.state != nil }, "unplugged again: the computer is the player")
 
         // ---- 8. 那一问答“用手机放” ----
         await store.playAlbum(own.id)
