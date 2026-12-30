@@ -864,23 +864,39 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 }
                 guard let n = Int64(q["album"] ?? "") else { break }
                 if n > 0 {
-                    // 手机这份没有封面、电脑里有同一张：用电脑那张的封面
-                    guard let a = lib.album(n), !a.hasCover, let there = twins()?.far[n] else { break }
-                    let r = q["rev"] ?? ""
-                    guard let d = await shelf.cover(album: there, size: Int(q["size"] ?? "") ?? 0, rev: r.hasPrefix("pc") ? String(r.dropFirst(2)) : nil) else { return fail(404, L("没有封面")) }
-                    return (d, 200)
+                    guard let a = lib.album(n) else { break }
+                    let r = q["rev"] ?? "", pc = r.hasPrefix("pc")
+                    // 墙上给的版本前面带 pc：封面照电脑现在的那张（从这台电脑下载的、边放边取的；走一面墙时和电脑里是同一张的）。
+                    // 不带 pc、手机这份又没有封面：电脑里有同一张就用它的。别的都是手机这份自己的
+                    var there: Int64?
+                    if a.kind == .downloaded { if pc, a.lib != nil, a.lib == shelf.lib { there = a.remoteId } }
+                    else if pc || !a.hasCover { there = twins()?.far[n] }
+                    guard let f = there else { break }
+                    if let d = await shelf.cover(album: f, size: Int(q["size"] ?? "") ?? 0, rev: pc ? String(r.dropFirst(2)) : nil) { return (d, 200) }
+                    // 电脑没给上：手机这份自己有封面（下载时存的、文件夹里带的）就用它
+                    if a.hasCover { break }
+                    return fail(404, L("没有封面"))
                 }
                 guard let d = await shelf.cover(album: -n, size: Int(q["size"] ?? "") ?? 0, rev: q["rev"]) else { return fail(404, L("没有封面")) }
                 return (d, 200)
             case "/v1/album":
-                guard let n = Int64(q["id"] ?? ""), n < 0 else { break }
-                // 已经在手机里记过一笔的（点过播放）：就是手机里的那张
-                // （电脑这会儿不在也一样：从墙上点进来的那一页还在用电脑上的号）
-                if let l = shelf.lib, let a = lib.downloaded(lib: l, remote: -n) { return local("/v1/album", ["id": String(a.id)]) }
-                // 手机文件夹里另有同一张的：也是手机里的那张
-                if let a = twins()?.near[-n] { return local("/v1/album", ["id": String(a)]) }
-                guard let m = await shelf.manifest(-n) else { return fail(404, L("电脑上的这张专辑现在取不到")) }
-                return json(remoteDetail(n, m))
+                guard let n = Int64(q["id"] ?? "") else { break }
+                let r: (Data, Int)
+                if n > 0 {
+                    r = handle(req)
+                } else if let l = shelf.lib, let a = lib.downloaded(lib: l, remote: -n) {
+                    // 已经在手机里记过一笔的（点过播放）：就是手机里的那张
+                    // （电脑这会儿不在也一样：从墙上点进来的那一页还在用电脑上的号）
+                    r = local("/v1/album", ["id": String(a.id)])
+                } else if let a = twins()?.near[-n] {
+                    // 手机文件夹里另有同一张的：也是手机里的那张
+                    r = local("/v1/album", ["id": String(a)])
+                } else if let m = await shelf.manifest(-n) {
+                    r = json(remoteDetail(n, m))
+                } else {
+                    return fail(404, L("电脑上的这张专辑现在取不到"))
+                }
+                return await withFar(r)
             case "/v1/albums/tags":
                 // 听过几次要现问电脑（放歌不改它曲库的版本号）；问完照常在 handle 里拼
                 await shelf.loadTags()
@@ -988,6 +1004,25 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         return handle(URLRequest(url: c.url ?? u))
     }
 
+    /// 走一面墙、手机自己在放：专辑页是手机这边拼的（点了放的是手机这份，或者边取边放），可是改资料、换封面、识别说的是电脑上的那张。
+    /// 把电脑那张的号（far，墙上的写法；这一页本来就是电脑的号就不用）和它的识别状态、封面来历、改过的资料补进来。
+    /// 电脑没答上就不补：这一页照常能放，只是菜单里没有那几项
+    private func withFar(_ r: (Data, Int)) async -> (Data, Int) {
+        let shelf = PhoneShelf.shared
+        guard r.1 == 200, joinedFlag.value, active.value, shelf.computer != nil, let at = shelf.target,
+              var d = (try? JSONSerialization.jsonObject(with: r.0)) as? [String: Any], let id = (d["id"] as? NSNumber)?.int64Value else { return r }
+        var there: Int64? = id < 0 ? -id : nil
+        if id > 0, let a = lib.album(id), let s = shelf.albums() { there = farTwin(a, lib: s.lib, twins(), farIds(s)) }
+        guard let f = there else { return r }
+        var ask = URLRequest(url: PhoneMode.url)
+        ask.timeoutInterval = 4
+        let (fd, code) = await forward(ask, to: at, "/v1/album", ["id": String(f)])
+        guard code == 200, let far = (try? JSONSerialization.jsonObject(with: fd)) as? [String: Any] else { return r }
+        for k in ["id_state", "candidates", "cover_source", "edit", "id_method", "id_evidence", "notes", "label", "genre"] where far[k] != nil { d[k] = far[k] }
+        if id > 0 { d["far"] = -f }
+        return json(d)
+    }
+
     /// 电脑回的状态里，曲库的版本换成这面墙的版本：界面凭它知道墙变了没有，电脑自己的版本号和墙的不是一回事
     private func stamp(_ r: (Data, Int)) -> (Data, Int) {
         guard r.1 == 200, var o = (try? JSONSerialization.jsonObject(with: r.0)) as? [String: Any], var s = o["state"] as? [String: Any] else { return r }
@@ -1019,14 +1054,20 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
 
         // 二、管电脑曲库的事：哪边出声都转给它
         if PhonePlayer.manage.contains(path) {
+            // 说的是哪张：墙上电脑的专辑（负号）就是它；手机里的那份（下载的、边放边取的、和电脑里是同一张的）说的是电脑上的那一张。
+            // 只在手机里的专辑没有这些事
+            func there(_ n: Int64) -> Int64? {
+                if n < 0 { return -n }
+                guard let a = lib.album(n), let s = shelf.albums() else { return nil }
+                return farTwin(a, lib: s.lib, twins(), farIds(s))
+            }
             if let n = Int64(query["id"] ?? "") {
-                guard n < 0 else { return fail(404, L("手机里的专辑没有这一项")) }
-                query["id"] = String(-n)
+                guard let f = there(n) else { return fail(404, L("手机里的专辑没有这一项")) }
+                query["id"] = String(f)
             }
             if body?["id"] != nil {
-                let n = num(body?["id"])
-                guard n < 0 else { return fail(404, L("手机里的专辑没有这一项")) }
-                body?["id"] = -n
+                guard let f = there(num(body?["id"])) else { return fail(404, L("手机里的专辑没有这一项")) }
+                body?["id"] = f
             }
             let r = await forward(req, to: at, path, query, body: body)
             // 改过了：电脑的专辑清单马上重取一份，墙跟着变
@@ -1163,7 +1204,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             if mineFirst {
                 // 手机里另有一份的（下载过的、手机文件夹里是同一张的）不重复列
                 guard !mine.contains(id), tw?.hidden.contains(id) != true else { continue }
-                b["id_state"] = "matched"       // 手机自己放的时候，墙上不标“还没识别”
+                // 老办法里手机自己放的时候没有“识别”这回事，墙上不标“还没识别”；走一面墙时识别照样能做，照实标
+                if !joinedFlag.value { b["id_state"] = "matched" }
             }
             b["id"] = -id
             out.append(b)
@@ -1311,6 +1353,15 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     /// 手机里这张和电脑里的是同一张：名字、艺人、年份照电脑的（电脑认过，写得全；手机上没读过的歌只有目录名），
     /// 手机这份没有封面就用电脑那张的（封面的版本前面加 pc，要封面时凭它知道去问电脑）
     private func dress(_ d: inout [String: Any], _ a: PhoneAlbum, _ tw: Twins?) {
+        // 从这台电脑下载的（边放边取的也是）：电脑在的时候，名字、艺人、年份、封面照它现在的（下载以后在电脑上可能改过）。
+        // 这样不管哪边出声，墙上这一张都是同一个样子
+        let joined = joinedFlag.value
+        if a.kind == .downloaded, let r = a.remoteId, a.lib != nil, a.lib == PhoneShelf.shared.albums()?.lib, let b = PhoneShelf.shared.brief(r) {
+            for k in ["title", "artist", "year"] { if let v = b[k] as? String, !v.isEmpty { d[k] = v } }
+            if let c = b["cover"] as? String { d["cover"] = "pc" + c }
+            if joined, let s = b["id_state"] as? String { d["id_state"] = s }       // 走一面墙：识别是电脑上那张的事，照它的标
+            return
+        }
         guard let b = tw?.like[a.id] else {
             // 电脑不在：照上次记下的（封面那时已经存到手机上了）
             guard let t = a.twin else { return }
@@ -1324,7 +1375,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             d["title"] = tw?.part.contains(a.id) == true ? t + " · " + ((a.path ?? "") as NSString).lastPathComponent : t
         }
         for k in ["artist", "year"] { if let v = b[k] as? String, !v.isEmpty { d[k] = v } }
-        if !a.hasCover, let c = b["cover"] as? String { d["cover"] = "pc" + c }
+        // 走一面墙：封面也照电脑的（哪边出声，墙上这一张都是同一个样子）；老办法里手机这份没有封面才用电脑的
+        if joined || !a.hasCover, let c = b["cover"] as? String { d["cover"] = "pc" + c }
+        if joined, let s = b["id_state"] as? String { d["id_state"] = s }
     }
 
     /// 墙上每张专辑归类用的字段（“分类”那一栏）。手机里的：从这台电脑下载的、和电脑里是同一张的，照电脑现在说的

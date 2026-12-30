@@ -97,6 +97,7 @@ struct AlbumDetail: Codable, Identifiable, Hashable {
     var queued: Bool?
     var playingTrack: Int64?
     var edit: EditInfo?
+    var far: Int64?             // 这一页是手机里的那份，电脑里也有同一张：电脑那张在墙上的号。改资料、换封面、识别都说给它
     var tracks: [Track]
 
     var name: String { title?.isEmpty == false ? title! : L("（无标题）") }

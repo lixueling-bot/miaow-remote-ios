@@ -43,12 +43,12 @@ struct AlbumDetailView: View {
         .navigationTitle(album?.name ?? store.album(nowId)?.name ?? " ")
         .navigationBarTitleDisplayMode(.inline)
         // 手机直连时菜单里只有“从手机移除”；文件夹里的专辑连这一项也没有，就不放菜单
-        .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album, !(mine(a) && phoneItem(a) == .none) { menu(a) } } }
+        .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album, !(manageId(a) == nil && phoneItem(a) == .none) { menu(a) } } }
         .sheet(isPresented: $showEdit) {
-            if let a = album { EditAlbumView(album: a) { album = $0 }.environmentObject(store) }
+            if let a = album { EditAlbumView(album: a, id: manageId(a) ?? a.id) { adopt($0) }.environmentObject(store) }
         }
         .sheet(isPresented: $showIdentify) {
-            if let a = album { NavigationStack { CandidatesView(albumId: a.id) { album = $0 } }.environmentObject(store) }
+            if let a = album { NavigationStack { CandidatesView(albumId: manageId(a) ?? a.id) { adopt($0) } }.environmentObject(store) }
         }
         // 相册从页面上打开。PhotosPicker 直接放进菜单里的话，菜单一收起它也没了，常常点了没反应
         .photosPicker(isPresented: $showPhotos, selection: $photo, matching: .images)
@@ -232,7 +232,7 @@ struct AlbumDetailView: View {
     }
 
     private func menu(_ a: AlbumDetail) -> some View {
-        AlbumMenu(ownCover: a.coverSource == "user", local: mine(a), phone: phoneItem(a)) { item in
+        AlbumMenu(ownCover: a.coverSource == "user", local: manageId(a) == nil, phone: phoneItem(a)) { item in
             switch item {
             case .edit: showEdit = true
             case .cover: showPhotos = true
@@ -248,24 +248,39 @@ struct AlbumDetailView: View {
 
     // ---------- 手机里的歌 ----------
 
-    /// 这一页现在是手机里的专辑（手机自己在放；或者走一面墙、电脑在出声，而这张只在手机里）：没有改资料、识别这些电脑上的事
-    private func mine(_ a: AlbumDetail) -> Bool { store.isPhone || (store.joined && a.id > 0) }
+    /// 这一页是手机里的专辑（走一面墙时看号：手机里的是正的；老办法里手机直连时都是）
+    private func mine(_ a: AlbumDetail) -> Bool { store.joined ? a.id > 0 : store.isPhone }
 
-    /// 这张专辑在电脑上的号。走一面墙时墙上电脑的专辑是负号；手机里的专辑没有（nil）
-    private func far(_ a: AlbumDetail) -> Int64? { store.joined ? (a.id < 0 ? -a.id : nil) : a.id }
+    /// 改资料、换封面、识别这些电脑上的事，说的是哪张专辑。nil = 这张电脑里没有（或者老办法里手机直连着），菜单里没有这几项。
+    /// 走一面墙时不看现在哪边出声：这一页是电脑的专辑就是它自己；是手机里的那份、电脑里也有同一张，就是电脑那张（far）
+    private func manageId(_ a: AlbumDetail) -> Int64? {
+        if store.joined { return a.id < 0 ? a.id : a.far }
+        return store.isPhone ? nil : a.id
+    }
+
+    /// 这张专辑在电脑上的号（下载到手机、从手机移除用）；电脑上没有就是 nil。
+    /// 走一面墙时：墙上电脑的专辑是负号；这一页是手机里从这台电脑下载的那份（边放边取的也是），就是它来的那一张
+    private func far(_ a: AlbumDetail) -> Int64? {
+        guard store.joined else { return store.isPhone ? nil : a.id }
+        if a.id < 0 { return -a.id }
+        guard let c = phone.album(a.id), c.kind == .downloaded, c.lib != nil, c.lib == store.info?.lib else { return nil }
+        return c.remoteId
+    }
 
     /// 这台电脑上这张专辑的下载任务（正在下，或者出过错）
     private func job(_ a: AlbumDetail) -> PhoneLibrary.Job? {
-        guard !store.isPhone, let l = store.info?.lib, let r = far(a) else { return nil }
+        guard let l = store.info?.lib, let r = far(a) else { return nil }
         return phone.jobs[PhoneLibrary.jobKey(lib: l, remote: r)]
     }
 
     /// 菜单里关于手机的那一项：下载到手机 / 正在下载 / 从手机移除，或者没有
     private func phoneItem(_ a: AlbumDetail) -> AlbumMenu.Phone {
         guard PhoneLibrary.enabled, !store.isDemo else { return .none }
-        if mine(a) { return phone.album(a.id)?.kind == .downloaded ? .remove : .none }
-        guard store.info?.offline == 1, let l = store.info?.lib, let r = far(a) else { return .none }     // 电脑上的播放器太旧，不会备歌
+        // 电脑上没有这张（手机文件夹里的；从别的电脑下载的；老办法里手机直连着）：下载的那种可以移除，别的没有这一项
+        guard let r = far(a) else { return mine(a) && phone.album(a.id)?.kind == .downloaded ? .remove : .none }
+        guard store.info?.offline == 1, let l = store.info?.lib else { return mine(a) ? .remove : .none }     // 电脑上的播放器太旧，不会备歌
         if let j = job(a), j.error == nil { return .downloading }
+        // 边放边取留下的不算下载过：还可以“下载到手机”把它下全
         return phone.has(lib: l, remote: r) ? .remove : .download
     }
 
@@ -299,7 +314,8 @@ struct AlbumDetailView: View {
     private func removeDownload(_ a: AlbumDetail) {
         if mine(a) {
             phone.remove(album: a.id)
-            if !path.wrappedValue.isEmpty { path.wrappedValue.removeLast() }
+            // 这一页要是用手机里的号开的，这张没了就退回去；用电脑的号开的（走一面墙）还能接着看电脑那张
+            if nowId > 0, !path.wrappedValue.isEmpty { path.wrappedValue.removeLast() }
         } else if let r = far(a), let p = phone.downloaded(lib: store.info?.lib, remote: r) {
             phone.remove(album: p.id)
         }
@@ -361,11 +377,17 @@ struct AlbumDetailView: View {
         catch { if album == nil { self.error = error.localizedDescription } }
     }
 
+    /// 电脑改完交回来的是它那张专辑。这一页要是手机里的那份（走一面墙、手机在放），不拿它顶上来：重新取一次这一页，
+    /// 名字、封面、识别状态照电脑新的，曲目还是手机这份的
+    private func adopt(_ a: AlbumDetail) {
+        if let now = album, now.id > 0, now.far != nil { Task { await load() } } else { album = a }
+    }
+
     private func post(_ path: String, _ done: String) async {
         guard let api = store.api else { return }
         do {
-            let r: AlbumResult = try await api.post(path, ["id": album?.id ?? nowId])
-            if let a = r.album { album = a }
+            let r: AlbumResult = try await api.post(path, ["id": album.flatMap { manageId($0) } ?? nowId])
+            if let a = r.album { adopt(a) }
             store.say(done)
         } catch { store.say(error.localizedDescription) }
     }
@@ -373,7 +395,7 @@ struct AlbumDetailView: View {
     private func runIdentify() async {
         guard let api = store.api else { return }
         do {
-            let _: OkResult = try await api.post("/v1/identify/run", ["id": album?.id ?? nowId])
+            let _: OkResult = try await api.post("/v1/identify/run", ["id": album.flatMap { manageId($0) } ?? nowId])
             store.say(L("正在重新识别，好了专辑墙会自己更新"))
         } catch { store.say(error.localizedDescription) }
     }
@@ -388,8 +410,8 @@ struct AlbumDetailView: View {
                 store.say(L("读不出这张图")); return
             }
             guard let jpg = img.scaledJPEG(maxSide: 2400) else { store.say(L("这张图转不成 JPEG")); return }
-            let r = try await api.uploadCover(album: album?.id ?? nowId, jpeg: jpg)
-            if let a = r.album { album = a }
+            let r = try await api.uploadCover(album: album.flatMap { manageId($0) } ?? nowId, jpeg: jpg)
+            if let a = r.album { adopt(a) }
             store.say(L("封面换好了"))
         } catch { store.say(error.localizedDescription) }
     }
@@ -460,6 +482,8 @@ struct EditAlbumView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     let album: AlbumDetail
+    /// 改的是哪张（平时就是这一页的专辑；这一页是手机里的那份时，是电脑上的那张）
+    let id: Int64
     var saved: (AlbumDetail) -> Void
     @State private var title = ""
     @State private var artist = ""
@@ -513,7 +537,7 @@ struct EditAlbumView: View {
         busy = true
         defer { busy = false }
         do {
-            let r: AlbumResult = try await api.post("/v1/album/edit", ["id": album.id, "title": title, "artist": artist, "year": year, "label": label, "genre": genre])
+            let r: AlbumResult = try await api.post("/v1/album/edit", ["id": id, "title": title, "artist": artist, "year": year, "label": label, "genre": genre])
             if let a = r.album { saved(a) }
             store.say(L("资料改好了"))
             dismiss()

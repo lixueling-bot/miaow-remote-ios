@@ -113,9 +113,7 @@ final class PhoneShelf: @unchecked Sendable {
     func firstLook(within seconds: TimeInterval) async {
         let until = Date().addingTimeInterval(seconds)
         while Date() < until {
-            lock.lock()
-            let done = api == nil || looked
-            lock.unlock()
+            let done = lock.withLock { api == nil || looked }
             if done || Task.isCancelled { return }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -124,9 +122,7 @@ final class PhoneShelf: @unchecked Sendable {
     /// 现在就看它一眼，曲库变了马上重取清单（刚在手机上改了它的资料、封面、识别结果；它的状态里曲库版本变了）
     func refreshNow() async {
         guard let (a, mine) = current() else { return }
-        lock.lock()
-        hurry = true
-        lock.unlock()
+        lock.withLock { hurry = true }
         _ = await refresh(a, mine)
     }
 

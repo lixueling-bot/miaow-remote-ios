@@ -943,6 +943,9 @@ enum PhoneSelfTest {
         fs = await farState()
         check(fs?.playing != true, "so the two never sound together (the computer: \(fs?.state ?? "-"))")
         await shot("33-joined-on-transport", page: "now")
+        let p5 = await page(-one.id)
+        check(p5?.id == mine.id && p5?.far == -one.id, "the page of the album being played is the phone's copy, and it knows which album of the computer it is (\(p5?.id ?? 0), far \(p5?.far ?? 0))")
+        check(await wait(8) { onWall(mine.id) && !onWall(-one.id) && store.album(mine.id)?.title == one.title }, "on the wall it is there once, under the computer's name")
 
         // ---- 6. 插着转盘、手机放着歌，电脑的专辑照样改得了（转给电脑），歌不停 ----
         let renamed = (two.title ?? "") + " (edited)"
@@ -959,9 +962,25 @@ enum PhoneSelfTest {
         check(await wait(20) { store.album(-two.id)?.title == renamed }, "and the wall shows it (\(store.album(-two.id)?.title ?? "-"))")
         check(store.state?.playing == true && store.state?.track?.albumId == mine.id, "the music goes on (\(state()))")
         let e2 = await edit(own.id, "x")
-        check(e2 == L("手机里的专辑没有这一项"), "the same for an album of the phone is refused (\(e2 ?? "no error"))")
+        check(e2 == L("手机里的专辑没有这一项"), "the same for an album that is only on the phone is refused (\(e2 ?? "no error"))")
         _ = await edit(-two.id, two.title ?? "")
         check(await wait(20) { store.album(-two.id)?.title == two.title }, "the title is put back")
+        // 正在放的这张（手机里的那份）：改的是电脑上的那一张，墙上手机这份跟着换名字
+        let renamedOne = (one.title ?? "") + " (edited)"
+        func editOne(_ title: String) async -> String? {
+            do {
+                let _: OkResult = try await front.post("/v1/album/edit", ["id": mine.id, "title": title, "artist": one.artist ?? "", "year": one.year ?? "", "label": "", "genre": ""])
+                return nil
+            } catch { return error.localizedDescription }
+        }
+        let e3 = await editOne(renamedOne)
+        check(e3 == nil, "changing the title of the album the phone is playing, asked under the phone's number" + (e3.map { ": " + $0 } ?? ""))
+        let fo = await farAlbum(one.id)
+        check(fo?.title == renamedOne, "it is the computer's album that changed (\(fo?.title ?? "-"))")
+        check(await wait(20) { store.album(mine.id)?.title == renamedOne }, "and the phone's copy on the wall carries the new name (\(store.album(mine.id)?.title ?? "-"))")
+        check(store.state?.playing == true && store.state?.track?.albumId == mine.id, "the music still goes on (\(state()))")
+        _ = await editOne(one.title ?? "")
+        check(await wait(20) { store.album(mine.id)?.title == one.title }, "put back")
 
         // ---- 7. 拔掉转盘：回到电脑出声，墙不动，什么都不自己响 ----
         store.followsCable = false

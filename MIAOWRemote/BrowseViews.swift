@@ -202,7 +202,7 @@ struct MoreView: View {
 
     private var tools: some View {
         Section {
-            if !store.isPhone {      // 识别在电脑上做；手机直连时没有
+            if !store.isPhone || store.joined {      // 识别在电脑上做：老办法里手机直连时没有；走一面墙时哪边出声都有
                 NavigationLink { IdentifyCenterView() } label: { Label("识别中心", systemImage: "wand.and.stars") }
             }
             NavigationLink { QueueView() } label: { Label("播放队列", systemImage: "list.number") }
