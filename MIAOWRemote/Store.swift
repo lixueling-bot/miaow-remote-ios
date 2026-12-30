@@ -262,7 +262,7 @@ final class Store: ObservableObject {
                 }
             }
         } else if plugged, !stayRemote {
-            say(L("转盘接到手机上了，现在由手机直接放"))
+            say(L("转盘接到手机上了，现在放手机里的歌"))
             startPhone(byCable: true)
         }
     }

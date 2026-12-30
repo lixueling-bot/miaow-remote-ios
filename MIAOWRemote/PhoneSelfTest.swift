@@ -296,6 +296,12 @@ enum PhoneSelfTest {
             check(await wait(15) { store.isPhone && store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
             await sleep(6)
             check(store.isPhone, "and it stays in phone mode")
+            // 手机里一首歌都没有时插上转盘：墙是空的，那句话要让人照着做得成（先拔下来、连上电脑、下载、再插回来）。
+            // 只有手机里真的没有歌才看得到这一页（刚装上的模拟器）；有歌就只记一行
+            await store.reloadAlbums()
+            if store.albums.isEmpty { await shot("11b-player-wall-empty", page: "albums") }
+            else { log("the phone has \(store.albums.count) albums: no shot of the empty player wall") }
+            check(store.albums.allSatisfy({ $0.id > 0 }), "plugged in with the computer on: the wall has none of the computer's albums (\(store.albums.count) of the phone's)")
             store.leavePhone()
             check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "leaving by hand returns to the computer")
             await sleep(4)

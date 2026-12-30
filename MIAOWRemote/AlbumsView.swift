@@ -26,6 +26,17 @@ struct AlbumsView: View {
         return hSize == .regular ? (big ? 220 : 160) : (big ? 160 : 120)
     }
 
+    /// 手机当播放机、手机里一首歌都没有时墙上的那句话。要让人照着做得成：
+    /// 转盘插着时看不到电脑里的专辑，得先拔下来；自己点进来用手机放的，回电脑那边就行（一台电脑都没连过的，先去连）
+    private var emptyPhoneNote: String {
+        if PhoneMode.plugged && !PhoneMode.refused {
+            return L("手机里还没有歌。先把转盘从手机上拔下来，连上电脑，在专辑页右上角的菜单里点“下载到手机”，再插回来；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。")
+        }
+        return store.computer != nil
+            ? L("手机里还没有歌。先回到电脑上的播放器，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。")
+            : L("手机里还没有歌。先连上电脑上的播放器，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。")
+    }
+
     var body: some View {
         ScrollView {
             if filter.isEmpty, !recent.isEmpty {
@@ -40,7 +51,10 @@ struct AlbumsView: View {
             if let e = store.albumsError, store.albums.isEmpty {
                 NoteView(icon: "wifi.exclamationmark", text: e) { Task { await store.reloadAlbums() } }
             } else if store.albums.isEmpty, store.isPhone, store.albumsRev >= 0 {
-                NoteView(icon: "iphone", text: L("手机里还没有歌。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。"))
+                // 这一页开着的时候线可能插上、拔掉，那句话要跟着变：只在墙是空的时候隔一秒半看一次
+                TimelineView(.periodic(from: .now, by: 1.5)) { _ in
+                    NoteView(icon: "iphone", text: emptyPhoneNote)
+                }
             } else if store.albums.isEmpty {
                 ProgressView().padding(60)
             } else {

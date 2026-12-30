@@ -227,7 +227,9 @@
 "已从手机移除" = "Removed from this device";
 "下载到手机" = "Download to this device";
 "从手机移除" = "Remove from this device";
-"手机里还没有歌。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。" = "No music on this device yet. While connected to the player on your computer, open an album and choose “Download to this device” from the menu at the top right. You can also add a folder from this device under More → Music on this device.";
+"手机里还没有歌。先把转盘从手机上拔下来，连上电脑，在专辑页右上角的菜单里点“下载到手机”，再插回来；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。" = "No music on this device yet. Unplug the transport from this device, connect to your computer, open an album and choose “Download to this device” from the menu at the top right, then plug the transport back in. You can also add a folder from this device under More → Music on this device.";
+"手机里还没有歌。先回到电脑上的播放器，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。" = "No music on this device yet. Go back to the player on the computer, open an album and choose “Download to this device” from the menu at the top right. You can also add a folder from this device under More → Music on this device.";
+"手机里还没有歌。先连上电脑上的播放器，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。" = "No music on this device yet. Connect to the player on your computer, open an album and choose “Download to this device” from the menu at the top right. You can also add a folder from this device under More → Music on this device.";
 "转盘没有接上。用 USB-C 线把转盘接到这台手机上。" = "The transport is not connected. Plug it into this device with a USB-C cable.";
 "手机里的歌" = "Music on this device";
 "转盘用 USB-C 线接在这台手机上，不用开电脑也能放。" = "The transport is plugged into this device with a USB-C cable; it plays without the computer.";
@@ -293,7 +295,7 @@
 "%lld 首" = "%lld tracks";
 "知道了" = "OK";
 "转盘拔掉了，回到电脑上的播放器" = "Transport unplugged. Back to the player on the computer.";
-"转盘接到手机上了，现在由手机直接放" = "Transport plugged into this device. Playing from this device now.";
+"转盘接到手机上了，现在放手机里的歌" = "Transport plugged in. This device now plays the music stored on it.";
 "转盘的播放部分没有反应。请看看转盘的电源" = "The transport's player side does not respond. Check the transport's power.";
 "连上电脑上的播放器以后，可以把这里的专辑存到电脑。" = "Once connected to the player on a computer, you can save these albums to the computer.";
 "这块转盘手机还驱动不了，已回到电脑" = "This device can't drive that transport. Back to the computer.";
