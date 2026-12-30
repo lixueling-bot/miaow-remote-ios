@@ -456,7 +456,7 @@ enum PhonePCMError: LocalizedError, Equatable {
         case .unreadable, .dropped: return L("手机读不了这个文件")
         case .length: return L("这首歌的长度和记下的不一样，请重新扫描文件夹或重新下载")
         case .changed: return L("这首歌解出来和电脑上的不一样，请重新下载")
-        case .garbled: return L("这首歌转出来的声音和原来的对不上，没有放。请把直连记录发给我们")
+        case .garbled: return L("这首歌转出来的声音和原来的对不上，没有放。")
         case .cloud: return L("这首歌还在云上，现在取不下来。请看看手机的网络")
         case .computer: return L("这首歌在电脑上，现在取不过来。请确认电脑上的 MIAOW 开着，和手机在同一个 Wi-Fi")
         case .source(let why, _): return L("电脑没能把这首歌备好：\(why)")

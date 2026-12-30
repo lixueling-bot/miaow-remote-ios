@@ -910,8 +910,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let tw = there.map { twins($0.list, lib: $0.lib, phone: all) }
         var out: [[String: Any]] = []
         for a in all {
-            // 边放边取、一首都还没取到的：电脑在就照常列，电脑不在就放不了，不列
-            if a.kind == .downloaded, a.auto == true, a.lib != there?.lib, !a.tracks.contains(where: { $0.known }) { continue }
+            // 以前的版本里边放边取留下的：现在不再从电脑取歌，开 App 时就清掉了（Store.init），清完之前也不列
+            if a.kind == .downloaded, a.auto == true { continue }
             var d = brief(a)
             dress(&d, a, tw)
             out.append(d)

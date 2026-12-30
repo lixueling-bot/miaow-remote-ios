@@ -68,6 +68,8 @@ final class Store: ObservableObject {
             UserDefaults.standard.set(server, forKey: "server")
         }
         if let u = API.normalize(server) { api = API(base: u) }
+        // 以前的版本里，转盘接在手机上时点过电脑里的专辑，取过来的歌会留在手机上。现在播放机只放手机里的歌，那些用不上了：清掉
+        if PhoneLibrary.enabled { DispatchQueue.global(qos: .utility).async { PhoneLibrary.shared.clearBorrowed() } }
         watchCable()
     }
 
@@ -101,7 +103,8 @@ final class Store: ObservableObject {
     func startPhone(byCable: Bool = false) {
         guard PhoneMode.available, !isPhone, !switching else { return }
         if let a = api, !a.isLocal { computer = server }
-        PhoneShelf.shared.set(computer: computer, others: alternates)       // 那台电脑还在 Wi-Fi 上的话，它的专辑也上手机的专辑墙
+        // 手机当播放机，放的只是手机里的歌（添加的文件夹、从电脑下载的专辑）：不去看电脑里有什么，也不从电脑取歌。
+        // 电脑的地址只留着两个用处：拔了转盘回去当它的遥控器；刚开始放的时候请它暂停（hushComputer）
         cameByCable = byCable
         hushed = false
         localByHand = !byCable && !PhoneMode.plugged
@@ -471,7 +474,11 @@ final class Store: ObservableObject {
                 DirectLog.add("the computer did not answer when asked whether it is playing")
                 return
             }
-            guard s.playing else { self?.hushed = true; return }
+            guard s.playing else {
+                self?.hushed = true
+                DirectLog.add("the computer was asked: it is not playing")
+                return
+            }
             do {
                 let _: ControlResult = try await a.post("/v1/pause", timeout: 5)
                 self?.hushed = true
