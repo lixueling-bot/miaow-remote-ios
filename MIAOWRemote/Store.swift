@@ -50,7 +50,9 @@ final class Store: ObservableObject {
     private var cameByCable = false         // 这次手机直连是插线时自动切过来的（不是自己点的）
     private var localByHand = false         // 没插转盘时自己点进来的（要手机自己出声），或者插着也选了手机自己的声音：不自动回电脑
     private var cableSeen = false           // 上一秒转盘是不是接着（只为了记一笔）
-    private var hushed = false              // 这次手机直连里，已经请电脑那边暂停过了
+    private var hushed = false              // 这次手机直连里，电脑那边问到过了（没在放，或者请它暂停成了）：不再问
+    private var hushing = false             // 正在问
+    private var hushAPI: API?               // 问它用的（留着，不每点一次新开一个）
     var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
     private var poll: Task<Void, Never>?
@@ -456,15 +458,23 @@ final class Store: ObservableObject {
     }
 
     /// 同一时间只从一个地方出声：转盘接在手机上、在手机上点了放，电脑那边要是还在放，请它暂停。
-    /// 每次手机直连只请一次；电脑连不上、没在放，就什么也不做，不耽误手机这边放
+    /// 问到了回答（在放、没在放都算）、暂停也请成了，这次手机直连就不再问：之后有人在电脑上又点了播放，那是他要听。
+    /// 没问到（刚插上线网络正在换、电脑没开）或者暂停没请动：不记，下一次点放再来。另起一条线做，不耽误手机这边放
     private func hushComputer() {
-        guard !hushed, PhoneMode.plugged, !PhoneMode.localOnly, let c = computer, let u = API.normalize(c) else { return }
-        hushed = true
+        guard !hushed, !hushing, PhoneMode.plugged, !PhoneMode.localOnly, let c = computer, let u = API.normalize(c) else { return }
+        hushing = true
+        if hushAPI?.base != u { hushAPI = API(base: u) }
+        guard let a = hushAPI else { hushing = false; return }
         Task { [weak self] in
-            let a = API(base: u)
-            guard let s: PlayerState = try? await a.get("/v1/state", timeout: 3), s.playing else { return }
+            defer { self?.hushing = false }
+            guard let s: PlayerState = try? await a.get("/v1/state", timeout: 3) else {
+                DirectLog.add("the computer did not answer when asked whether it is playing")
+                return
+            }
+            guard s.playing else { self?.hushed = true; return }
             do {
                 let _: ControlResult = try await a.post("/v1/pause", timeout: 5)
+                self?.hushed = true
                 DirectLog.add("the computer was playing: asked it to pause")
                 self?.say(L("电脑那边已暂停"))
             } catch {

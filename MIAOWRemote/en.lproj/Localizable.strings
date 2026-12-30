@@ -230,7 +230,7 @@
 "手机里还没有歌。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。" = "No music on this device yet. While connected to the player on your computer, open an album and choose “Download to this device” from the menu at the top right. You can also add a folder from this device under More → Music on this device.";
 "转盘没有接上。用 USB-C 线把转盘接到这台手机上。" = "The transport is not connected. Plug it into this device with a USB-C cable.";
 "手机里的歌" = "Music on this device";
-"手机直连：转盘用 USB-C 线接在这台手机上，由手机自己放“手机里的歌”。" = "Direct mode: the transport is plugged into this device by USB-C, and this device plays the music stored on it.";
+"转盘用 USB-C 线接在这台手机上，不用开电脑也能放。" = "The transport is plugged into this device with a USB-C cable; it plays without the computer.";
 "回到电脑上的播放器" = "Back to the player on the computer";
 "退出手机直连" = "Leave direct mode";
 "转盘接在手机上，歌就从转盘出声。想让电脑放，先把转盘从手机上拔下来。" = "While the transport is plugged into this device, music plays through it. To play from the computer, unplug the transport from this device first.";
