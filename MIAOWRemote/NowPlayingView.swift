@@ -80,7 +80,8 @@ struct NowPlayingView: View {
                             NowPlayingControls()
                                 .frame(maxWidth: 480)
                                 .padding(.horizontal, 24).padding(.vertical, 12)
-                                .frame(maxWidth: .infinity, minHeight: half.size.height)
+                                // 上下排的时候靠上放：居中的话，下面多一行、少一行（正在准备、下一首），整块跟着上下跳
+                                .frame(maxWidth: .infinity, minHeight: half.size.height, alignment: p.axis == .vertical ? .top : .center)
                         }
                     }
                 }
@@ -163,7 +164,9 @@ struct NowPlayingControls: View {
                             if !editing, let v = dragging { Task { await store.seek(v); dragging = nil } }
                         })
                     } else {
-                        ProgressView(value: d > 0 ? min(pos / d, 1) : 0).tint(Theme.accent)
+                        // 占的高度和能拖的那种一样：准备的几秒里换成这种，下面的按钮不跟着动
+                        Slider(value: .constant(0)).hidden().accessibilityHidden(true)
+                            .overlay { ProgressView(value: d > 0 ? min(pos / d, 1) : 0).tint(Theme.accent) }
                     }
                     HStack {
                         Text(timeText(pos)); Spacer(); Text(timeText(d))

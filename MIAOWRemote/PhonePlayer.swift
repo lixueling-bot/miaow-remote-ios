@@ -893,7 +893,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 guard let d = await shelf.cover(album: -n, size: Int(q["size"] ?? "") ?? 0, rev: q["rev"]) else { return fail(404, L("没有封面")) }
                 return (d, 200)
             case "/v1/album":
-                guard let n = Int64(q["id"] ?? "") else { break }
+                guard var n = Int64(q["id"] ?? "") else { break }
+                // 手机里有损的那一份（电脑刚回来时还开着的那一页、别处记着的号），电脑里同一张是无损的、电脑又在：
+                // 这一页是电脑那张（墙上列的也是它，点了从电脑取）
+                if n > 0, active.value, shelf.computer != nil, let tw = twins(), tw.worse.contains(n), let f = tw.far[n] { n = -f }
                 let r: (Data, Int)
                 if n > 0 {
                     r = handle(req)
@@ -906,6 +909,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                     r = local("/v1/album", ["id": String(a)])
                 } else if let m = await shelf.manifest(-n) {
                     r = json(remoteDetail(n, m))
+                } else if let a = twins()?.spare[-n] {
+                    // 手机里有一份有损的（墙上列的是电脑这张无损的）：电脑这会儿取不到，先给手机这份
+                    r = local("/v1/album", ["id": String(a)])
                 } else {
                     return fail(404, L("电脑上的这张专辑现在取不到"))
                 }
@@ -964,7 +970,13 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }
         guard c.path == "/v1/play" || c.path == "/v1/queue_album",
               var b = req.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] else { return handle(req) }
-        let album = (b["album"] as? NSNumber)?.int64Value ?? 0, track = (b["track"] as? NSNumber)?.int64Value ?? 0
+        var album = (b["album"] as? NSNumber)?.int64Value ?? 0
+        let track = (b["track"] as? NSNumber)?.int64Value ?? 0
+        // 点的是手机里有损的那一份（整张；号是别处记着的旧号），电脑里同一张是无损的、电脑又在：换成电脑那张，下面照常从电脑取
+        if album > 0, b["track"] == nil, ((b["index"] as? NSNumber)?.intValue ?? 0) == 0, active.value, PhoneShelf.shared.computer != nil,
+           let tw = twins(), tw.worse.contains(album), let f = tw.far[album] {
+            album = -f
+        }
         guard album < 0 || track < 0 else { return handle(req) }
         // 点的是电脑里的专辑（或者其中一首）
         let remote = album < 0 ? -album : shelf.album(ofTrack: -track) ?? 0
@@ -980,12 +992,13 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                   let k = await farRow(-track, of: remote, in: have) {
             a = have                // 同上，点的是其中一首（换边接着放电脑刚才那首）：对得准是第几首才用手机这一份
             row = k
-        } else {
-            guard let at = shelf.computer, let got = try? await lib.borrow(remote: remote, lib: at.lib, api: at.api) else {
-                return fail(503, L("电脑上的这张专辑现在取不到"))
-            }
+        } else if let at = shelf.computer, let got = try? await lib.borrow(remote: remote, lib: at.lib, api: at.api) {
             a = got
             lib.trimBorrowed(keep: holding.union([a.id]))
+        } else if track >= 0, let near = tw?.spare[remote], let have = lib.album(near) {
+            a = have                // 手机里有一份有损的（墙上列的是电脑那张无损的）：电脑这会儿取不到，才放手机这份
+        } else {
+            return fail(503, L("电脑上的这张专辑现在取不到"))
         }
         if album < 0 { b["album"] = a.id }
         if track < 0 {
@@ -1172,7 +1185,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             if n > 0 { return nil }
             // 电脑这会儿没答上：手机里有这张的（下载过的、文件夹里是同一张的），先给手机这份
             if let l = shelf.lib, let a = lib.downloaded(lib: l, remote: -n) { return own(path, ["id": String(a.id)], like: req) }
-            if let a = twins()?.near[-n] { return own(path, ["id": String(a)], like: req) }
+            if let a = twins().flatMap({ $0.near[-n] ?? $0.spare[-n] }) { return own(path, ["id": String(a)], like: req) }
             return r
         case "/v1/search":
             return post || gone ? nil : await farSearch(req, at, query)
@@ -1250,6 +1263,12 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                     t["album_id"] = p
                     theirs[k]["track"] = t
                 }
+                // 手机这份是有损的、电脑那张是无损的：墙上列的是电脑那张（取过的话是取来的那一份），手机放过这份的也记到它头上
+                for k in mine.indices {
+                    guard var t = mine[k]["track"] as? [String: Any], tw.worse.contains(num(t["album_id"])), let f = tw.far[num(t["album_id"])] else { continue }
+                    t["album_id"] = near[f] ?? -f
+                    mine[k]["track"] = t
+                }
             } else {
                 // 电脑在放：手机放过的专辑里，电脑里也有的记到电脑那张头上；从电脑取来的歌，曲目号也换成电脑上的
                 let ids = farIds(there)
@@ -1316,18 +1335,24 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var rev: Int { lib.revision + PhoneShelf.shared.revision + active.changes }
 
     /// 墙上的专辑：手机里的，加上 Wi-Fi 上那台电脑里的。两边都有的同一张只列一份，列出声那一边的：
-    /// 手机自己在放，列手机这份（放的也是它）；电脑在放，列电脑那份
+    /// 手机自己在放，列手机这份（放的也是它）；电脑在放，列电脑那份。
+    /// 一种例外：手机这份是有损的（MP3、AAC）、电脑那张是无损的，手机在放也列电脑那张（点了从电脑取）；电脑不在才列手机这份
     private func wall() -> [[String: Any]] {
         let there = PhoneShelf.shared.albums()
         let all = lib.albums
         let tw = there.map { twins($0.list, lib: $0.lib, phone: all) }
         let mineFirst = active.value
         let ids = farIds(there)
+        // 电脑不在：边放边取来的那一份（可能只取到几首），手机文件夹里另有同一张的，只列文件夹里那份（整张都在）
+        var doubled = Set<String>()
+        if there == nil { for a in all where a.kind == .folder { if let t = a.twin { doubled.insert("\(t.lib)/\(t.id)") } } }
         var out: [[String: Any]] = []
         for a in all {
             // 边放边取、一首都还没取到的：电脑在就照常列，电脑不在就放不了，不列
             if a.kind == .downloaded, a.auto == true, a.lib != there?.lib, !a.tracks.contains(where: { $0.known }) { continue }
+            if a.kind == .downloaded, a.auto == true, let l = a.lib, let r = a.remoteId, doubled.contains("\(l)/\(r)") { continue }
             if !mineFirst, let s = there, farTwin(a, lib: s.lib, tw, ids) != nil { continue }
+            if mineFirst, tw?.worse.contains(a.id) == true { continue }
             var d = brief(a)
             dress(&d, a, tw)
             out.append(d)
@@ -1388,6 +1413,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         var far: [Int64: Int64] = [:]           // 手机里的专辑号 → 电脑上的专辑号
         var near: [Int64: Int64] = [:]          // 电脑上的专辑号 → 手机里的专辑号
         var part = Set<Int64>()                 // 手机里的专辑号：电脑把套装的几碟并成了一张，这是其中一碟
+        // 手机这份整张是有损的（MP3、AAC）、电脑那张是无损的：转盘接在手机上、电脑又在的时候，不放手机这份，从电脑取。
+        // 这样的对子，电脑那张不收起来（不在 hidden、near 里），墙上列的是它；手机这份不列
+        var worse = Set<Int64>()                // 手机里的专辑号：这样的那一份
+        var spare: [Int64: Int64] = [:]         // 电脑上的专辑号 → 手机里有损的那份（电脑一时取不到，才放它）
     }
 
     private let twinLock = NSLock()
@@ -1461,6 +1490,18 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             out.like[a.id] = b
             out.far[a.id] = id
             out.near[id] = a.id
+        }
+        // 手机这份是有损的、电脑那张是无损的（套装并成一张的：手机上那几碟都是有损的才算）
+        let mine = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var lossy: [Int64: Bool] = [:]
+        for (a, f) in out.far { lossy[f] = (lossy[f] ?? true) && (mine[a]?.allLossy ?? false) }
+        for (a, f) in out.far where lossy[f] == true && Track.isLossless(quality: briefs[f]?["quality"] as? String) {
+            out.worse.insert(a)
+            if out.spare[f] == nil { out.spare[f] = out.near[f] ?? a }
+        }
+        for f in out.spare.keys {
+            out.hidden.remove(f)
+            out.near[f] = nil
         }
         keep(out, lib: s, tags: tags, phone: all)
         return out
@@ -1551,10 +1592,14 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }
         let mineFirst = active.value
         let ids = farIds(there)
-        var behind: [Int64: (n: Int, last: Int64)] = [:]       // 电脑出声时不列的手机那几份：听过的次数算到电脑那张头上
+        var behind: [Int64: (n: Int, last: Int64)] = [:]       // 墙上不列的手机那几份：听过的次数算到电脑那张头上
         var out: [[String: Any]] = []
         for a in lib.albums {
-            if !mineFirst, let s = there, let r = farTwin(a, lib: s.lib, tw, ids) {
+            // 手机出声时不列的还有一种：手机这份是有损的、电脑那张是无损的（墙上列的是电脑那张，见 wall）
+            var unlisted: Int64?
+            if !mineFirst, let s = there { unlisted = farTwin(a, lib: s.lib, tw, ids) }
+            if mineFirst, tw?.worse.contains(a.id) == true { unlisted = tw?.far[a.id] }
+            if let r = unlisted {
                 if let p = plays[a.id] { behind[r] = ((behind[r]?.n ?? 0) + p.n, max(behind[r]?.last ?? 0, p.last)) }
                 continue
             }
@@ -1667,9 +1712,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func quality(_ a: PhoneAlbum) -> String {
         if a.kind == .downloaded { return "FLAC 16/44.1" }
         guard let t = a.tracks.first(where: { ($0.sampleRate ?? 0) > 0 }), let r = t.sampleRate else { return "" }
-        if let d = Track.dsd(bits: t.bits, rate: r) { return "\(t.format ?? "") \(d)".trimmingCharacters(in: .whitespaces) }
+        if let d = Track.dsd(bits: t.bits, rate: r) { return "\(t.shownFormat) \(d)".trimmingCharacters(in: .whitespaces) }
         let khz = r % 1000 == 0 ? String(r / 1000) : String(format: "%.1f", Double(r) / 1000)
-        return "\(t.format ?? "") \(t.bits.map { $0 > 0 ? "\($0)/" : "" } ?? "")\(khz)".trimmingCharacters(in: .whitespaces)
+        return "\(t.shownFormat) \(t.bits.map { $0 > 0 ? "\($0)/" : "" } ?? "")\(khz)".trimmingCharacters(in: .whitespaces)
     }
 
     private func track(_ a: PhoneAlbum, _ k: Int, load: Bool = false) -> [String: Any] {
@@ -1679,9 +1724,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             "cover": coverRev(a), "track_no": t.trackNo, "disc_no": t.discNo, "duration_s": opt(t.length),
             // 边放边取、还没取到的歌：电脑在就和别的歌一样，电脑不在才标出来“不在手机上”
             "cloud": t.cloud == true || (a.kind == .downloaded && !t.known && PhoneShelf.shared.api(lib: a.lib ?? "") == nil),
-            "format": a.kind == .downloaded ? "flac" : (t.format ?? "").lowercased(),
+            "format": a.kind == .downloaded ? "flac" : t.shownFormat.lowercased(),
             "sample_rate": a.kind == .downloaded ? 44100 : opt(t.known ? (t.sampleRate ?? 44100) : nil),
-            "bits": a.kind == .downloaded ? 16 : opt(t.known ? (t.bits ?? 16) : nil), "lossless": true,
+            "bits": a.kind == .downloaded ? 16 : opt(t.known ? (t.bits ?? 16) : nil), "lossless": a.kind == .downloaded || !t.isLossy,
         ]
         if load {
             let now = current.map { $0.album == a.id && $0.k == k } ?? false
@@ -1802,7 +1847,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             let on = wall()
             let al = sorted(on.filter { has($0, "title", s) || has($0, "artist", s) }, by: "title")
             let ar = artists(on).filter { has($0, "name", s) }
-            let tr = lib.albums.flatMap { a in a.tracks.indices.filter { a.tracks[$0].title.localizedCaseInsensitiveContains(s) }.map { track(a, $0) } }
+            // 歌只搜墙上列着的那几份：手机里不列的（有损的那一份，电脑那张无损的由 answer 从电脑那边补进来；电脑不在时重复的那一份）不搜
+            let listed = Set(on.compactMap { ($0["id"] as? NSNumber)?.int64Value })
+            let tr = lib.albums.filter { listed.contains($0.id) }
+                .flatMap { a in a.tracks.indices.filter { a.tracks[$0].title.localizedCaseInsensitiveContains(s) }.map { track(a, $0) } }
             var o: [String: Any] = ["q": s, "artists": ar, "albums": al, "tracks": Array(tr.prefix(50))]
             // 电脑不在：它那边对得上这几个字的专辑有几张（搜到的最后说一句）
             let n = s.isEmpty ? 0 : away().albums.filter { has($0, "title", s) || has($0, "artist", s) }.count

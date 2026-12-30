@@ -55,7 +55,8 @@ final class Store: ObservableObject {
     private var localByHand = false         // 没插转盘时自己点进来的（要手机自己出声），或者插着也选了手机自己的声音：不自动回电脑
     private var cableSeen = false           // 上一秒转盘是不是接着（只为了记一笔）
     private var hushed = false              // 这次手机直连里，电脑那边问到过了（没在放，或者请它暂停成了）：不再问
-    private var hushing = false             // 正在问
+    private var hushing = false             // 正在问（或者没问到，等着隔几秒再问）
+    private var hushTap = Date.distantPast  // 最近一次在手机上点放是什么时候：没问到的话，照它算隔多久再问
     private var hushAPI: API?               // 问它用的（留着，不每点一次新开一个）
     var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
@@ -177,8 +178,11 @@ final class Store: ObservableObject {
         }
     }
 
+    /// 一首歌停下以后多久之内换边还留着它，秒。十分钟：拔了线、走到另一间屋子再插上，不止一分钟
+    static var keeps: TimeInterval = 600
+
     /// 要换到另一边了（fromPhone：现在是手机在出声）：有没有一首该留到那一边去。
-    /// 这一边刚才放的那首：还放着、暂停着，或者停下不到一分钟（转盘一拔它就停了）才留；快放完的（剩不到 5 秒）不留
+    /// 这一边刚才放的那首：还放着、暂停着，或者停下不到十分钟（转盘一拔它就停了）才留；快放完的（剩不到 5 秒）不留
     private func leftover(fromPhone: Bool) -> Heard? {
         if var c = carry {
             // 上一次留下来的还没接着放（播放栏上一直摆着它），又换边了
@@ -188,7 +192,7 @@ final class Store: ObservableObject {
             }
             if !c.onPhone, fromPhone { return nil } // 回到电脑：电脑自己的状态作数
         }
-        guard let h = heard, h.onPhone == fromPhone, h.live || Date().timeIntervalSince(h.at) < 60 else { return nil }
+        guard let h = heard, h.onPhone == fromPhone, h.live || Date().timeIntervalSince(h.at) < Store.keeps else { return nil }
         if let d = h.duration, d > 0, h.position > d - 5 { return nil }
         return h
     }
@@ -877,32 +881,55 @@ final class Store: ObservableObject {
 
     /// 同一时间只从一个地方出声：转盘接在手机上、在手机上点了放，电脑那边要是还在放，请它暂停。
     /// 问到了回答（在放、没在放都算）、暂停也请成了，这次手机直连就不再问：之后有人在电脑上又点了播放，那是他要听。
-    /// 没问到（刚插上线网络正在换、电脑没开）或者暂停没请动：不记，下一次点放再来。另起一条线做，不耽误手机这边放
+    /// 头一次没问到（刚插上线网络正在换、电脑正忙）：点放以后约 3 秒、10 秒各再问一次，只在手机还在放、还在准备这一次点的歌时问，
+    /// 问到就停；三次都没问到只记日志，不提示，下一次点放再来。暂停没请动：不记，下一次点放再来。另起一条线做，不耽误手机这边放
     private func hushComputer() {
         // 走一面墙时，手动选了手机自己的声音（没插转盘）也一样：同一时间只从一个地方出声
-        guard !hushed, !hushing, joined ? !PhoneMode.localOnly || !PhoneMode.plugged : PhoneMode.plugged && !PhoneMode.localOnly,
+        guard !hushed, joined ? !PhoneMode.localOnly || !PhoneMode.plugged : PhoneMode.plugged && !PhoneMode.localOnly,
               let c = computer, let u = API.normalize(c) else { return }
+        hushTap = Date()
+        guard !hushing else { return }          // 正在问、正等着再问：那条线会照这一次点的重新算
         hushing = true
         if hushAPI?.base != u { hushAPI = API(base: u) }
         guard let a = hushAPI else { hushing = false; return }
         Task { [weak self] in
             defer { self?.hushing = false }
-            guard let s: PlayerState = try? await a.get("/v1/state", timeout: 3) else {
-                DirectLog.add("the computer did not answer when asked whether it is playing")
+            var tap = Date.distantPast, tries = 0
+            while let latest = self?.hushTap {
+                if latest != tap { tap = latest; tries = 0 }        // 其间又点了一次放：从这一次重新算
+                if tries >= 3 { return }
+                if tries > 0 {
+                    // 等到点放以后的第 3 秒、第 10 秒。等的时候又点了一次放：不等了，马上照那一次问
+                    let until = tap.addingTimeInterval(tries == 1 ? Store.hushAgain.0 : Store.hushAgain.1)
+                    while Date() < until, self?.hushTap == tap { try? await Task.sleep(nanoseconds: 200_000_000) }
+                    guard let me = self, !me.hushed else { return }
+                    if me.hushTap != tap { continue }
+                    guard me.isPhone, me.state?.playing == true || me.state?.preparing == true else { return }
+                }
+                tries += 1
+                guard let s: PlayerState = try? await a.get("/v1/state", timeout: 3) else {
+                    DirectLog.add(tries == 1 ? "the computer did not answer when asked whether it is playing"
+                                             : "the computer did not answer when asked again (try \(tries) of 3)")
+                    continue
+                }
+                if tries > 1 { DirectLog.add("the computer answered when asked again (try \(tries) of 3)") }
+                guard s.playing else { self?.hushed = true; return }
+                do {
+                    let _: ControlResult = try await a.post("/v1/pause", timeout: 5)
+                    self?.hushed = true
+                    DirectLog.add("the computer was playing: asked it to pause")
+                    self?.say(L("电脑那边已暂停"))
+                } catch {
+                    DirectLog.add("the computer was playing and could not be paused")
+                    self?.say(L("电脑那边还在放"))
+                }
                 return
-            }
-            guard s.playing else { self?.hushed = true; return }
-            do {
-                let _: ControlResult = try await a.post("/v1/pause", timeout: 5)
-                self?.hushed = true
-                DirectLog.add("the computer was playing: asked it to pause")
-                self?.say(L("电脑那边已暂停"))
-            } catch {
-                DirectLog.add("the computer was playing and could not be paused")
-                self?.say(L("电脑那边还在放"))
             }
         }
     }
+
+    /// 头一次没问到电脑在不在放：点放以后隔多久再问，秒（第二次、第三次）
+    static var hushAgain: (TimeInterval, TimeInterval) = (3, 10)
 
     func playAlbum(_ id: Int64, from index: Int = 0) async { await control("/v1/play", ["album": id, "index": index]) }
     func playTrack(_ id: Int64, single: Bool = false) async { await control("/v1/play", single ? ["track": id, "single": true] : ["track": id]) }

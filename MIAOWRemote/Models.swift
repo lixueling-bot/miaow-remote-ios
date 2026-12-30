@@ -36,6 +36,13 @@ struct Track: Codable, Identifiable, Hashable {
         return n >= 64 ? "DSD\(n)" : nil
     }
 
+    /// 电脑的专辑清单里写的格式（quality，开头是头一首的格式名，如 “FLAC  44.1kHz / 16bit”）是不是无损的。
+    /// 认不出来的名字不算无损：手机里另有一份有损的时，那就照原来的办，放手机这份
+    static func isLossless(quality q: String?) -> Bool {
+        guard let f = q?.split(whereSeparator: { $0 == " " || $0 == "/" }).first?.uppercased() else { return false }
+        return ["FLAC", "ALAC", "WAV", "AIFF", "APE", "WV", "TTA", "DST"].contains(f) || f.hasPrefix("DSD")
+    }
+
     var formatText: String {
         var parts: [String] = []
         if let f = format, !f.isEmpty { parts.append(f.uppercased()) }

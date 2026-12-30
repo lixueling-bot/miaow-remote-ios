@@ -849,6 +849,7 @@ enum PhoneSelfTest {
     /// 电脑不在了，它的专辑过一会儿才从墙上收起来，这时点手机里的专辑不问、直接由手机放
     private static func runJoined(_ store: Store, desktop: String) async {
         let lib = PhoneLibrary.shared
+        let extra = UserDefaults.standard.bool(forKey: "selfTestJoinedExtra")
         log("start (one wall), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
         guard PhoneMode.available else { log("this build has no direct module: skipped"); return }
         PhoneShelf.linger = 20
@@ -997,6 +998,7 @@ enum PhoneSelfTest {
         check(await wait(10) { onWall(-one.id) && !onWall(mine.id) && onWall(-two.id) && onWall(own.id) }, "the album fetched meanwhile is on the wall once, as the computer's")
         check(await wait(8) { store.carry?.track.albumId == -one.id && store.state?.state == "paused" && store.state?.track?.albumId == -one.id },
               "the song the phone was playing stays on the play bar, paused, under the computer's numbers (\(state()), kept at \(f1(store.carry?.position ?? -1)) s)")
+        if extra { await shot("36-joined-kept-song", page: "now") }
         let keptAt = store.carry?.position ?? 0, keptId = store.carry?.track.id ?? 0
         await store.toggle()
         check(await wait(10) { store.state?.playing == true && store.state?.track?.id == keptId }, "one tap on play: the computer goes on with that song (\(state()))")
@@ -1027,6 +1029,7 @@ enum PhoneSelfTest {
         // 点了以后马上看：位置摆在电脑放到的地方（还在写卡也是），不是 0:00
         check(store.position(at: Date()) >= farBefore - 1,
               "one tap on play: at once the position shown is where the computer had got to, not 0:00 (\(f1(store.position(at: Date()))) s shown, the computer was at \(f1(farBefore)) s)")
+        if extra { await shot("37-joined-resume-preparing", page: "now") }
         // 头一声就得是从那里起的：响起来的那一刻就看位置（先从头响几秒再跳过去的话，这里是零点几秒）
         var first = -1.0
         check(await wait(60) {
@@ -1037,6 +1040,7 @@ enum PhoneSelfTest {
         fs = await farState()
         check(fs?.playing != true, "and the computer was asked to pause (\(fs?.state ?? "-"))")
         let farAt = fs?.positionS ?? 0
+        if extra { await shot("37a-joined-resume-sounds", page: "now") }
         check(first >= farAt - 1, "its first sound is from where the computer had got to, not from the beginning of the song (\(f1(first)) s on the phone at its first sound, the computer stopped at \(f1(farAt)) s)")
         store.followsCable = false
         store.leavePhone(byHand: false)
@@ -1076,6 +1080,14 @@ enum PhoneSelfTest {
         store.followsCable = false
         store.leavePhone(byHand: false)
         check(await wait(8) { !store.isPhone && store.state != nil }, "unplugged once more: the computer is the player")
+
+        // ---- 7e 起：少见的几种，另一种跑法里才做（-selfTestJoinedExtra 1）。替身电脑要多一张手机文件夹里也有的专辑 ----
+        if extra {
+            await joinedExtra(store, desktop: desktop, libId: libId, mine: mine, t1: t1)
+            await store.stopPlay()
+            store.forget()
+            return
+        }
 
         // ---- 8. 那一问答“用手机放” ----
         await store.playAlbum(own.id)
@@ -1140,6 +1152,224 @@ enum PhoneSelfTest {
         lib.remove(album: mine.id)
         store.forget()
         check(!store.joined && store.api == nil && !UserDefaults.standard.bool(forKey: "joined"), "forgetting the computer ends it")
+    }
+
+    /// “一面墙”里少见的几种，接在 runJoined 的 7d 后面（-selfTestJoined 1 -selfTestJoinedExtra 1）：摆着留下来的那首时，在一张专辑的头尾按
+    /// 下一首、上一首；电脑用转盘放（只能从头放、不能拖）；电脑放的那张手机文件夹里也有；点放时电脑没答话，隔几秒再问（7j）；
+    /// 停下不止一分钟再换边（7k）；手机那份是有损的、电脑那张是无损的（7l）。
+    /// 替身电脑要带 --player 和 --twins（11 号专辑 = 手机的 Deep Album，十首，第五首在电脑上长 5 秒）；/test/player?do=… 当作有人在电脑上点。
+    /// 进来时电脑在出声的那一边（转盘没插着）；mine 是手机里取来的 1 号专辑，t1 是它在电脑上的三首（号是墙上的写法）
+    private static func joinedExtra(_ store: Store, desktop: String, libId: String, mine: PhoneAlbum, t1: [Track]) async {
+        let lib = PhoneLibrary.shared
+        guard let u = API.normalize(desktop), t1.count == 3 else { check(false, "the desktop's first album has three songs"); return }
+        let far = API(base: u)
+        func farState() async -> PlayerState? { try? await far.get("/v1/state", timeout: 4) }
+        func atComputer(_ what: String) async { if let q = URL(string: desktop + "/test/player?do=" + what) { _ = try? await URLSession.shared.data(from: q) } }
+        func state() -> String { "\(store.state?.state ?? "-") / \(store.state?.output ?? "-") / \(store.state?.track?.title ?? "-")" }
+        func song() -> Int64 { store.state?.track?.id ?? 0 }
+        func at() -> Double { store.position(at: Date()) }
+        /// 电脑上放起这一首（曲目号是电脑上的），等界面跟上
+        func computerPlays(_ id: Int64) async -> Bool {
+            await atComputer("play&track=\(id)")
+            return await wait(8) { song() == -id && store.state?.playing == true && !store.isPhone }
+        }
+        func plug() async -> Bool { store.forgetCableChoice(); store.followsCable = true; return await wait(8) { store.isPhone && store.carry != nil } }
+        func unplug() async { store.followsCable = false; store.leavePhone(byHand: false); _ = await wait(8) { !store.isPhone && store.state != nil } }
+        /// 这一首从手机上的转盘响起来的那一刻，位置在几秒；一直没响是 -1
+        func firstSound(_ id: Int64) async -> Double {
+            var p = -1.0
+            _ = await wait(60) {
+                guard store.isPhone, store.state?.playing == true, store.state?.preparing != true, store.state?.output == "cart", song() == id else { return false }
+                p = at()
+                return true
+            }
+            return p
+        }
+        let last = -t1[2].id, row0 = mine.id * 1000, row2 = mine.id * 1000 + 2
+
+        // 7e. 最后一首 + 下一首，手机这边：什么都不放，照旧摆着它；整张循环：放第一首
+        check(await computerPlays(last), "7e the computer plays the last song of the album (\(state()))")
+        await sleep(5)
+        check(await plug(), "7e the transport goes to the phone: it is kept (\(state()))")
+        await store.next()
+        await sleep(3)
+        check(store.isPhone && store.carry?.track.id == -last && store.state?.state == "paused" && song() == -last, "7e 'next' on the last song, phone side: nothing plays, the song stays shown (\(state()))")
+        await store.setRepeat("album")
+        check(await wait(5) { store.state?.repeat == "album" }, "7e repeat the album (\(store.state?.repeat ?? "-"))")
+        check(store.carry?.track.id == -last, "7e the song is still kept after that")
+        await store.next()
+        var p = await firstSound(row0)
+        check(p >= 0 && p < 3, "7e 'next' on the last song with the album repeated, phone side: the first song of the album (\(state()), \(f1(p)) s at its first sound)")
+        await store.setRepeat("off")
+        await unplug()
+
+        // 7f. 上一首，手机这边。留着的超过 3 秒：它自己从头来；不到 3 秒：它前面的那一首
+        check(await computerPlays(last), "7f the computer plays the last song again (\(state()))")
+        await sleep(5)
+        check(await plug(), "7f it is kept, more than 3 s into it (\(state()))")
+        await store.prev()
+        p = await firstSound(row2)
+        check(p >= 0 && p < 3, "7f 'previous' with more than 3 s kept, phone side: the same song from its start (\(state()), \(f1(p)) s at its first sound)")
+
+        // 7g. 电脑这边：最后一首 + 下一首；上一首，不到 3 秒和超过 3 秒
+        await unplug()
+        check(await wait(8) { store.carry?.track.id == -last }, "7g the cable is pulled: the last song is kept for the computer (\(state()), \(f1(store.carry?.position ?? -1)) s)")
+        await store.next()
+        await sleep(2)
+        var fs = await farState()
+        check(store.carry?.track.id == -last && song() == -last && fs?.playing != true, "7g 'next' on the last song, computer side: nothing plays, the song stays shown (\(state()), the computer: \(fs?.state ?? "-"))")
+        let short = store.carry?.position ?? 99
+        check(short < 3, "7g less than 3 s of it were played (\(f1(short)) s)")
+        await store.prev()
+        check(await wait(8) { store.state?.playing == true && song() == t1[1].id }, "7g 'previous' with less than 3 s kept, computer side: the song before it (\(state()))")
+        check(await computerPlays(-t1[1].id), "7g the computer plays the second song from its start (\(state()))")
+        check(await plug(), "7g the transport goes to the phone at once (\(state()))")
+        await store.prev()
+        p = await firstSound(row0)
+        check(p >= 0 && p < 3, "7g 'previous' with less than 3 s kept, phone side: the song before it (\(state()), \(f1(p)) s at its first sound)")
+        _ = await wait(20) { at() >= 6 }
+        await unplug()
+        check(await wait(8) { store.carry?.track.id == t1[0].id }, "7g the cable is pulled again: kept at \(f1(store.carry?.position ?? -1)) s (\(state()))")
+        await store.prev()
+        check(await wait(8) { store.state?.playing == true && song() == t1[0].id }, "7g 'previous' with more than 3 s kept, computer side: the same song (\(state()))")
+        await sleep(2)
+        fs = await farState()
+        check(fs?.track?.id == -t1[0].id && (fs?.positionS ?? 99) < 5, "7g from its start (\(f1(fs?.positionS ?? -1)) s after about 2 s)")
+
+        // 7h. 电脑用它自己的转盘放（只能从头放、不能拖）：留着的摆在 0:00，点了从头放，不叫它跳
+        await sleep(5)
+        check(await plug(), "7h the transport goes to the phone (\(state()))")
+        await store.toggle()
+        p = await firstSound(row0)
+        check(p >= 5, "7h one tap: the phone plays on (\(state()), \(f1(p)) s at its first sound)")
+        await atComputer("cart")
+        await unplug()
+        check(await wait(8) { store.carry != nil && store.state?.output == "cart" }, "7h the computer now plays through its own transport (\(state()), kept at \(f1(store.carry?.position ?? -1)) s)")
+        check(at() == 0 && store.state?.canSeek == false && store.state?.state == "paused", "7h the kept song is shown at 0:00 and cannot be moved (\(f1(at())) s)")
+        await shot("38-kept-song-computer-transport", page: "now")
+        await store.toggle()
+        check(await wait(8) { store.state?.playing == true && song() == t1[0].id }, "7h one tap: the computer plays it (\(state()))")
+        await sleep(4)
+        fs = await farState()
+        check((fs?.positionS ?? 99) < 7, "7h from its start (\(f1(fs?.positionS ?? -1)) s after about 4 s)")
+        await atComputer("local")
+
+        // 7i. 电脑放的那张，手机文件夹里也有：对得准是第几首，就放手机自己的那一份；长度差得多的那一首，还是从电脑取
+        guard let deep = lib.albums.first(where: { $0.kind == .folder && $0.path == "Deep Album" }), deep.tracks.count == 10 else { check(false, "7i the phone has the ten songs of Deep Album"); return }
+        check(await computerPlays(1102), "7i the computer plays the third song of an album the phone has in a folder (\(state()))")
+        await sleep(6)
+        check(await plug(), "7i the transport goes to the phone (\(state()))")
+        fs = await farState()
+        let got = fs?.positionS ?? 99
+        await store.toggle()
+        p = await firstSound(deep.id * 1000 + 2)
+        check(p >= got - 1, "7i one tap: the phone plays its own copy of that song, from there (\(state()), \(f1(p)) s at its first sound, the computer was at \(f1(got)) s)")
+        check(lib.downloaded(lib: libId, remote: 11) == nil, "7i and nothing of it was fetched from the computer")
+        await unplug()
+        check(await wait(8) { store.carry?.track.id == -1102 }, "7i the cable is pulled: kept under the computer's number (\(store.carry?.track.id ?? 0))")
+        check(await computerPlays(1104), "7i the computer plays the fifth song, 5 s longer there (\(state()))")
+        await sleep(6)
+        check(await plug(), "7i the transport goes to the phone again (\(state()))")
+        await store.toggle()
+        check(await wait(60) { store.isPhone && store.state?.playing == true && store.state?.preparing != true && store.state?.output == "cart" }, "7i one tap: it plays (\(state()))")
+        let fetched = lib.downloaded(lib: libId, remote: 11)
+        check(fetched != nil && store.state?.track?.albumId == fetched?.id && at() >= 5, "7i fetched from the computer, not the phone's own fifth song, and from where it was (album \(store.state?.track?.albumId ?? 0), fetched \(fetched?.id ?? 0), own \(deep.id); \(f1(at())) s)")
+        await unplug()
+
+        // 7j. 点放的那一下电脑没答话（刚插上线、它正忙）：点放以后约 3 秒、10 秒各再问一次，问到了照样请它暂停。
+        // 替身电脑：/test/player?do=deaf&s=6，往后 6 秒它的 /v1/state 和 /v1/pause 都马上回 503
+        func said(_ s: String) -> Int { DirectLog.text().components(separatedBy: s).count - 1 }
+        func onWall(_ id: Int64) -> Bool { store.albums.contains { $0.id == id } }
+        check(await computerPlays(-t1[0].id), "7j the computer plays the first song (\(state()))")
+        await sleep(3)
+        check(await plug(), "7j the transport goes to the phone (\(state()))")
+        let unanswered = said("the computer did not answer when asked whether it is playing"), later = said("the computer answered when asked again")
+        await atComputer("deaf&s=6")
+        let tapped = Date()
+        await store.toggle()
+        p = await firstSound(row0)
+        check(p >= 0, "7j one tap while the computer does not answer: the phone plays all the same (\(state()))")
+        var quiet = false
+        for _ in 0..<40 where !quiet {
+            fs = await farState()
+            quiet = fs != nil && fs?.playing != true
+            if !quiet { await sleep(0.5) }
+        }
+        check(quiet, "7j asked again later, the computer was paused \(f1(Date().timeIntervalSince(tapped))) s after the tap (\(fs?.state ?? "-"))")
+        check(said("the computer did not answer when asked whether it is playing") == unanswered + 1 && said("the computer answered when asked again") == later + 1,
+              "7j the record has the unanswered first question once and the later, answered one once")
+        await unplug()
+
+        // 7k. 电脑那边自己停了（有人在电脑上按了停止、它的转盘被拔了），过了不止一分钟才把转盘插到手机上：那首还留着（十分钟以内都留）；
+        // 过了时限就不留。替身电脑：/test/player?do=stop
+        check(await computerPlays(-t1[1].id), "7k the computer plays the second song (\(state()))")
+        await sleep(6)
+        await atComputer("stop")
+        check(await wait(8) { store.state?.playing != true && store.state?.state != "paused" }, "7k the computer stops by itself (\(state()))")
+        await sleep(65)
+        check(await plug(), "7k 65 s later the transport goes to the phone: the song is still kept (\(state()))")
+        check(store.carry?.track.id == t1[1].id && (store.carry?.position ?? 0) >= 4, "7k it is the second song, at about where it stopped (\(store.carry?.track.id ?? 0), \(f1(store.carry?.position ?? -1)) s)")
+        await unplug()
+        Store.keeps = 3
+        check(await computerPlays(-t1[1].id), "7k the computer plays it again (\(state()))")
+        await sleep(6)
+        await atComputer("stop")
+        check(await wait(8) { store.state?.playing != true && store.state?.state != "paused" }, "7k and stops again (\(state()))")
+        await sleep(5)
+        store.forgetCableChoice()
+        store.followsCable = true
+        check(await wait(8) { store.isPhone }, "7k the transport goes to the phone after the limit (3 s in this step, ten minutes normally)")
+        await sleep(2)
+        check(store.carry == nil, "7k nothing is kept (\(state()))")
+        Store.keeps = 600
+        await unplug()
+
+        // 7l. 手机里那一份是有损的（MP3），电脑里同一张是无损的：手机出声、电脑又在，墙上列的是电脑那张，点了从电脑取，不放手机那份；
+        // 电脑不在才列、才放手机那份，播放页照实写它是 MP3。
+        // 替身电脑要多一张专辑：目录 …/Selftest Credits/MP3 Album、文件数和手机那边一样、quality 写 FLAC，曲目能取
+        let credits = ((UserDefaults.standard.string(forKey: "selfTestFolder") ?? "") as NSString).deletingLastPathComponent + "/Selftest Credits"
+        guard FileManager.default.fileExists(atPath: credits) else { check(false, "7l the folder 'Selftest Credits' is next to the test folder"); return }
+        await lib.addFolder(path: credits)
+        let cf = lib.folders.first { $0.plainPath == credits }?.id ?? -1
+        defer { lib.removeFolder(cf) }
+        func lossyCopy() -> PhoneAlbum? { lib.albums.first { $0.folder == cf && $0.path == "MP3 Album" } }
+        check(await wait(20) { lossyCopy()?.tracks.allSatisfy { $0.known } == true }, "7l the phone has read its MP3 album (\(lossyCopy()?.tracks.count ?? 0) songs)")
+        guard let mp3 = lossyCopy() else { check(false, "7l the phone has the MP3 album"); return }
+        check(mp3.allLossy, "7l it knows that copy is lossy (\(mp3.tracks.map { $0.shownFormat }.joined(separator: " ")))")
+        await store.loadTags()
+        await store.reloadAlbums()
+        check(await wait(20) { lib.album(mp3.id)?.twin != nil }, "7l the computer has the same album (in the same folder, with as many files)")
+        guard let farId = lib.album(mp3.id)?.twin?.id else { return }
+        check(Track.isLossless(quality: store.album(-farId)?.quality), "7l and says its copy is lossless (\(store.album(-farId)?.quality ?? "-"))")
+        check(await wait(10) { onWall(-farId) && !onWall(mp3.id) }, "7l while the computer is the player the wall lists the computer's copy, as for every album both sides have")
+        store.forgetCableChoice()
+        store.followsCable = true
+        check(await wait(8) { store.isPhone }, "7l the transport goes to the phone")
+        check(await wait(15) { store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "7l transport connected (no notice): \(store.state?.status ?? "-")")
+        await store.reloadAlbums()
+        check(await wait(10) { onWall(-farId) && !onWall(mp3.id) }, "7l with the phone as the player the wall still lists the computer's lossless album, not the phone's lossy copy")
+        var old: AlbumDetail?
+        if let api = store.api { old = try? await api.get("/v1/album", ["id": String(mp3.id)]) }
+        check(old?.id == -farId, "7l a page opened under the lossy copy's number now shows the computer's album (\(old?.id ?? 0))")
+        await store.playAlbum(-farId)
+        check(await wait(20) { lib.downloaded(lib: libId, remote: farId) != nil }, "7l picking it fetches the album from the computer")
+        guard let flac = lib.downloaded(lib: libId, remote: farId) else { return }
+        check(await wait(60) { store.isPhone && store.state?.playing == true && store.state?.preparing != true && store.state?.output == "cart" && store.state?.track?.albumId == flac.id },
+              "7l and the fetched copy sounds from the transport, not the phone's MP3 (\(state()), album \(store.state?.track?.albumId ?? 0), fetched \(flac.id), lossy copy \(mp3.id))")
+        check(store.state?.track?.format == "flac" && store.state?.track?.lossless == true, "7l the play page says FLAC (\(store.state?.track?.formatText ?? "-"))")
+        check(await wait(8) { onWall(flac.id) && !onWall(-farId) && !onWall(mp3.id) }, "7l on the wall the album is there once")
+        await store.stopPlay()
+        log("DESKTOP down")
+        check(await wait(45) { PhoneShelf.shared.computer == nil }, "7l the computer goes away: the phone notices")
+        check(await wait(60) { onWall(mp3.id) && !onWall(-farId) && !onWall(flac.id) }, "7l its albums leave the wall: now the phone's own copy is listed, once")
+        await store.playAlbum(mp3.id)
+        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.albumId == mp3.id }, "7l with the computer away the phone's copy plays (\(state()))")
+        check(store.state?.track?.format == "mp3" && store.state?.track?.lossless == false, "7l and the play page says truthfully that it is MP3 (\(store.state?.track?.formatText ?? "-"))")
+        await store.stopPlay()
+        log("DESKTOP up")
+        check(await wait(45) { onWall(flac.id) && !onWall(mp3.id) }, "7l the computer is back: the wall lists the lossless copy again")
+        await unplug()
+        lib.remove(album: flac.id)
     }
 
     /// 第六种跑法（-selfTestHandover 1，-shotDirect 指着一台还没开的假转盘；外面的脚本看到 BOARD up / BOARD down 这两行就开、关它）：

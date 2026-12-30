@@ -34,8 +34,19 @@ struct PhoneTrack: Codable, Hashable {
     var end: Int?
     /// 边放边取的（电脑里的歌，还没取到手机上）：电脑说它大约多长，秒。取到以后以 frames 为准
     var about: Double?
+    /// 文件夹的、系统读的那几种格式（M4A、MP3、AAC、WAV、AIFF、CAF）：读到的编码是不是有损压缩的
+    /// （M4A 里可能是 AAC，也可能是无损的 ALAC，打开才知道）。没记 = 还没读过、老版本读的，或者是我们自己读的无损格式
+    var lossy: Bool?
 
     var seconds: Double { Double(frames) / 44100 }
+    /// 这首是有损压缩的。读到过编码的照读到的说；没读到过的照扩展名：MP3、AAC 是，别的不算
+    var isLossy: Bool { lossy ?? ["MP3", "AAC"].contains((format ?? "").uppercased()) }
+    /// 给人看的格式名：M4A 只是个壳，读到过里面是什么的，照里面的说（和电脑版写的一样）
+    var shownFormat: String {
+        let f = (format ?? "").uppercased()
+        guard f == "M4A", let l = lossy else { return f }
+        return l ? "AAC" : "ALAC"
+    }
     /// 读过了：长度知道了，可以交给转盘
     var known: Bool { frames > 0 }
     /// 给人看的长度：读过的是准的，没读过的是电脑说的大约数，都没有就是不知道
@@ -106,6 +117,8 @@ struct PhoneAlbum: Codable, Identifiable, Hashable {
     var lookAsked: Int64?
 
     var seconds: Double { tracks.reduce(0) { $0 + $1.seconds } }
+    /// 文件夹里的这一份整张都是有损压缩的（MP3、AAC）。电脑里同一张是无损的话，转盘接在手机上、电脑又在，就从电脑取，不放这一份
+    var allLossy: Bool { kind == .folder && !tracks.isEmpty && tracks.allSatisfy { $0.isLossy } }
 }
 
 struct PhoneFolder: Codable, Identifiable, Hashable {
@@ -467,6 +480,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 n.key = key
                 n.sampleRate = m.sampleRate
                 n.bits = m.bits
+                n.lossy = m.lossy
                 n.cloud = nil
                 // 切出来的一首，歌名是 CUE 里的；文件自己的标签说的是整张专辑
                 if n.start == nil {
@@ -1401,6 +1415,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     /// 是歌，但系统解不了、MIAOW 现在也读不了的格式：扫描时只数个数，好告诉人为什么没有扫出来
     static let otherAudio: Set<String> = Set(["dsf", "dff", "ape", "wv", "ogg", "oga", "opus", "wma", "tta", "tak", "dts", "mka", "mpc", "iso"]).subtracting(ownTypes)
     private static let audioTypes: Set<String> = Set(["flac", "wav", "aif", "aiff", "m4a", "mp3", "aac", "caf", "alac"]).union(ownTypes)
+    /// 只是个壳的格式：里面的声音可能是有损压缩的，也可能是无损的，打开才知道
+    static let shells: Set<String> = ["m4a", "caf"]
     private static let imageNames = ["cover", "folder", "front", "album"]
 
     /// 和电脑上一样：有封面的在前、没封面的在后，两边各自保持原来的顺序。
@@ -1736,11 +1752,11 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         // 一整张专辑存成一个文件的：旁边的 CUE 说它怎么切成一首一首
         let sheets = PhoneLibrary.sheets(base: base, files: files, cues: cues, cloud: cloud)
         /// 照 CUE 切出来的一首。歌名没写的叫“文件名 03”
-        func piece(_ c: Cut, of sheet: Sheet, file relFile: String, key: String, frames: Int, rate: Int?, bits: Int?, inCloud: Bool) -> PhoneTrack {
+        func piece(_ c: Cut, of sheet: Sheet, file relFile: String, key: String, frames: Int, rate: Int?, bits: Int?, lossy: Bool? = nil, inCloud: Bool) -> PhoneTrack {
             let u = base.appendingPathComponent(relFile)
             let title = c.title ?? (u.deletingPathExtension().lastPathComponent + String(format: " %02d", c.number))
             return PhoneTrack(id: 0, title: title, artist: c.performer ?? sheet.performer, trackNo: c.number, discNo: 0, frames: frames, file: relFile, key: key, sha: nil,
-                              format: u.pathExtension.uppercased(), sampleRate: rate, bits: bits, cloud: inCloud ? true : nil, start: c.start, end: c.end)
+                              format: u.pathExtension.uppercased(), sampleRate: rate, bits: bits, cloud: inCloud ? true : nil, start: c.start, end: c.end, lossy: lossy)
         }
         for relFile in files {
             let u = base.appendingPathComponent(relFile)
@@ -1759,12 +1775,22 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
                 // 上次是照文件自己带的 CUE 切的、文件又在手机上：再读一遍文件（往下走），看它带的 CUE 还在不在
                 let same = sheet.map { s in wasCut && before.count == s.cuts.count && zip(before, s.cuts).allSatisfy { $0.start == $1.start && $0.end == $1.end } } ?? (!wasCut || inCloud)
                 if same {
+                    // 壳里可能是有损、也可能是无损的那几种（M4A、CAF）：老版本读的时候没记里面是什么编码。
+                    // 文件在手机上的，打开看一眼记下来（只看编码，不读标签；打不开就下次再看）
+                    var inside: (lossy: Bool, bits: Int)?
+                    if !inCloud, PhoneLibrary.shells.contains(u.pathExtension.lowercased()), before.contains(where: { $0.lossy == nil }) {
+                        inside = AudioTags.coding(u)
+                    }
                     for (n, var o) in before.enumerated() {
                         o.cloud = inCloud ? true : nil
+                        if let i = inside {
+                            o.lossy = i.lossy
+                            if (o.bits ?? 0) == 0, i.bits > 0 { o.bits = i.bits }
+                        }
                         var it = Item(track: o, name: u.lastPathComponent)
                         if let s = sheet {
                             // 歌名、艺人照现在的 CUE（它可能改过字）
-                            let now = piece(s.cuts[n], of: s, file: relFile, key: o.key, frames: o.frames, rate: o.sampleRate, bits: o.bits, inCloud: inCloud)
+                            let now = piece(s.cuts[n], of: s, file: relFile, key: o.key, frames: o.frames, rate: o.sampleRate, bits: o.bits, lossy: o.lossy, inCloud: inCloud)
                             it.track.title = now.title; it.track.artist = now.artist; it.track.trackNo = now.trackNo
                             it.album = s.title; it.albumArtist = s.performer; it.year = s.year; it.genre = s.genre
                         }
@@ -1814,7 +1840,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             if let s = sheet ?? PhoneLibrary.sheet(inside: m.cueSheet, file: u.lastPathComponent),
                let lengths = PhoneLibrary.lengths(s.cuts, rate: m.sampleRate, samples: Int(m.samples)) {
                 for (n, c) in s.cuts.enumerated() {
-                    items.append(Item(track: piece(c, of: s, file: relFile, key: key, frames: lengths[n], rate: m.sampleRate, bits: m.bits, inCloud: false),
+                    items.append(Item(track: piece(c, of: s, file: relFile, key: key, frames: lengths[n], rate: m.sampleRate, bits: m.bits, lossy: m.lossy, inCloud: false),
                                       album: s.title ?? m.album, albumArtist: s.performer ?? m.albumArtist, year: s.year ?? m.year, genre: s.genre ?? m.genre,
                                       picture: n == 0 ? m.picture : nil, name: u.lastPathComponent))
                 }
@@ -1822,7 +1848,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             }
             let t = PhoneTrack(id: 0, title: m.title ?? AudioTags.titleFromName(u.deletingPathExtension().lastPathComponent), artist: m.artist,
                                trackNo: m.trackNo ?? 0, discNo: m.discNo ?? 0, frames: frames, file: relFile, key: key, sha: nil,
-                               format: u.pathExtension.uppercased(), sampleRate: m.sampleRate, bits: m.bits)
+                               format: u.pathExtension.uppercased(), sampleRate: m.sampleRate, bits: m.bits, lossy: m.lossy)
             items.append(Item(track: t, album: m.album, albumArtist: m.albumArtist, year: m.year, genre: m.genre, picture: m.picture, name: u.lastPathComponent))
         }
         guard !items.isEmpty else { return nil }
@@ -1915,6 +1941,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
 struct AudioTags {
     var sampleRate = 0
     var bits = 0
+    var lossy: Bool?            // 系统读的格式：编码是不是有损压缩的。我们自己读的（FLAC 和那几种无损格式）不记
     var samples: Int64 = 0
     var title: String?
     var artist: String?
@@ -2136,12 +2163,30 @@ struct AudioTags {
         return out
     }
 
+    /// 系统读的文件里面是什么编码：没压缩的 PCM、ALAC、FLAC 是无损的，别的（AAC、MP3……）都是有损的。
+    /// 位数：PCM 的照文件说的；ALAC、FLAC 的记在格式标志里（1 = 16 位，2 = 20，3 = 24，4 = 32）；有损的没有位数，是 0
+    private static func coding(_ f: AVAudioFile) -> (lossy: Bool, bits: Int) {
+        let d = f.fileFormat.streamDescription.pointee
+        let lossless = d.mFormatID == kAudioFormatLinearPCM || d.mFormatID == kAudioFormatAppleLossless || d.mFormatID == kAudioFormatFLAC
+        var bits = (f.fileFormat.settings[AVLinearPCMBitDepthKey] as? Int) ?? 0
+        if d.mFormatID == kAudioFormatAppleLossless || d.mFormatID == kAudioFormatFLAC, bits == 0 { bits = [1: 16, 2: 20, 3: 24, 4: 32][Int(d.mFormatFlags)] ?? 0 }
+        return (!lossless, bits)
+    }
+
+    /// 只看一眼编码，不读标签（老版本读过的 M4A、CAF 补记用）。打不开是 nil
+    static func coding(_ url: URL) -> (lossy: Bool, bits: Int)? {
+        guard let f = try? AVAudioFile(forReading: url) else { return nil }
+        return coding(f)
+    }
+
     private static func system(_ url: URL, picture: Bool) async -> AudioTags? {
         guard let f = try? AVAudioFile(forReading: url), f.length > 0 else { return nil }
         var t = AudioTags()
         t.sampleRate = Int(f.fileFormat.sampleRate)
         t.samples = f.length
-        t.bits = (f.fileFormat.settings[AVLinearPCMBitDepthKey] as? Int) ?? 0
+        let inside = coding(f)
+        t.bits = inside.bits
+        t.lossy = inside.lossy
         guard t.sampleRate > 0 else { return nil }
         let asset = AVURLAsset(url: url)
         guard let items = try? await asset.load(.commonMetadata) else { return t }
