@@ -49,8 +49,6 @@ struct SearchView: View {
                         }
                     }
                 }
-                // 电脑不在：它那边对得上的专辑不在墙上，最后说一句还有几张
-                if let n = p.away, n > 0 { Text(verbatim: store.awayMore(n)).font(.footnote).foregroundStyle(.secondary) }
             } else if let e = error {
                 NoteView(icon: "exclamationmark.triangle", text: e)
             } else {
@@ -204,7 +202,7 @@ struct MoreView: View {
 
     private var tools: some View {
         Section {
-            if !store.isPhone || store.joined {      // 识别在电脑上做：老办法里手机直连时没有；走一面墙时哪边出声都有
+            if !store.isPhone {      // 识别在电脑上做；手机直连时没有
                 NavigationLink { IdentifyCenterView() } label: { Label("识别中心", systemImage: "wand.and.stars") }
             }
             NavigationLink { QueueView() } label: { Label("播放队列", systemImage: "list.number") }
@@ -225,7 +223,7 @@ struct MoreView: View {
             } else {
                 LabeledContent("地址", value: store.server)
             }
-            if let i = store.info, store.hasComputer {
+            if let i = store.info, store.api?.isLocal == false {
                 if let h = i.host { LabeledContent("电脑", value: h) }
                 if let b = i.build { LabeledContent("播放器版本", value: b) }
             }

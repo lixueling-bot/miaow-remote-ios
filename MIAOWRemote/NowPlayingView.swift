@@ -80,8 +80,7 @@ struct NowPlayingView: View {
                             NowPlayingControls()
                                 .frame(maxWidth: 480)
                                 .padding(.horizontal, 24).padding(.vertical, 12)
-                                // 上下排的时候靠上放：居中的话，下面多一行、少一行（正在准备、下一首），整块跟着上下跳
-                                .frame(maxWidth: .infinity, minHeight: half.size.height, alignment: p.axis == .vertical ? .top : .center)
+                                .frame(maxWidth: .infinity, minHeight: half.size.height)
                         }
                     }
                 }
@@ -144,12 +143,10 @@ struct NowPlayingControls: View {
 
     var body: some View {
         let s = store.state
-        // 没有正在放的、有一首正在准备：歌名这里就写它（它正在准备，下面那一行说了）。原来只写“正在准备…”：
-        // 换边以后点了接着放，刚才还摆着的歌名、艺人、专辑会空掉几秒再回来，整页跳一下
-        let t = s?.track ?? s?.pending
+        let t = s?.track
         VStack(spacing: 18) {
             VStack(spacing: 6) {
-                Text(t?.name ?? L("没有在放")).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                Text(t?.name ?? (s?.pending != nil ? L("正在准备…") : L("没有在放"))).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
                 Text(t?.artist ?? "").font(.body).foregroundStyle(Theme.accentText).multilineTextAlignment(.center)
                 Text(t?.album ?? "").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let f = t?.formatText, !f.isEmpty { Text(f).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.top, 2) }
@@ -164,9 +161,7 @@ struct NowPlayingControls: View {
                             if !editing, let v = dragging { Task { await store.seek(v); dragging = nil } }
                         })
                     } else {
-                        // 占的高度和能拖的那种一样：准备的几秒里换成这种，下面的按钮不跟着动
-                        Slider(value: .constant(0)).hidden().accessibilityHidden(true)
-                            .overlay { ProgressView(value: d > 0 ? min(pos / d, 1) : 0).tint(Theme.accent) }
+                        ProgressView(value: d > 0 ? min(pos / d, 1) : 0).tint(Theme.accent)
                     }
                     HStack {
                         Text(timeText(pos)); Spacer(); Text(timeText(d))
@@ -197,15 +192,10 @@ struct NowPlayingControls: View {
                     Label("卡带库没连上", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warn)
                 } else if store.isPhone, s?.output == "local" {
                     // 手机直连时没接转盘：说一声声音是从手机自己出的
-                    Label("从手机出声", systemImage: "iphone").foregroundStyle(.secondary)
+                    Label("手机自己的声音", systemImage: "iphone").foregroundStyle(.secondary)
                 } else if store.isPhone, s?.output == "cart" {
                     // 转盘接在手机上：说一声声音是从它出的（不是电脑那边）
                     Label("从手机上的转盘出声", systemImage: "cable.connector").foregroundStyle(.secondary)
-                } else if store.joined, s?.track != nil, s?.output == "cart" {
-                    // 走一面墙、电脑在出声：也说一声是从哪里出的（墙是同一面，出声的地方会换）
-                    Label("从电脑上的转盘出声", systemImage: "cable.connector").foregroundStyle(.secondary)
-                } else if store.joined, s?.track != nil, s?.output == "local" {
-                    Label("从电脑的声卡出声", systemImage: "desktopcomputer").foregroundStyle(.secondary)
                 }
             }
             .font(.footnote)
@@ -215,7 +205,7 @@ struct NowPlayingControls: View {
                     row("square.and.arrow.down", "正在准备", p.name)
                 }
                 if let n = s?.nextPick {
-                    row("text.line.first.and.arrowtriangle.forward", "下一首", n.name + (n.artist.flatMap { $0.isEmpty ? nil : " · " + $0 } ?? ""))
+                    row("text.line.first.and.arrowtriangle.forward", "下一首", n.name + (n.artist.map { " · " + $0 } ?? ""))
                 } else if let n = s?.nextName {
                     row("text.line.first.and.arrowtriangle.forward", "下一首", n)
                 }

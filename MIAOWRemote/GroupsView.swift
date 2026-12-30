@@ -268,16 +268,9 @@ struct GroupAlbumsGrid: View {
     var body: some View {
         let local = store.tags.map { Groups.albums(kind, key: key, albums: store.albums, tags: $0) } ?? []
         let albums = local.isEmpty ? asked : local
-        // 电脑不在：这一位（这一家、这一类）在电脑里的专辑不在墙上，最后说一句还有几张
-        let more = store.joined ? (store.tags.map { Groups.albums(kind, key: key, albums: store.away, tags: $0).count } ?? 0) : 0
         ScrollView {
             if let e = error, albums.isEmpty { NoteView(icon: "exclamationmark.triangle", text: e) }
             AlbumWall(albums: albums).padding()
-            if more > 0 {
-                Text(verbatim: store.awayMore(more)).font(.footnote).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal).padding(.bottom, 20)
-            }
         }
         // 手机上归不出来的艺人（归类的字段还没取、老版本的电脑、专辑页上写的名字和名单里归并后的不一样）问播放器要。
         // 换了边（电脑、手机直连）专辑号就不一样了：按现在这一边重新取，旧的不留

@@ -36,13 +36,6 @@ struct Track: Codable, Identifiable, Hashable {
         return n >= 64 ? "DSD\(n)" : nil
     }
 
-    /// 电脑的专辑清单里写的格式（quality，开头是头一首的格式名，如 “FLAC  44.1kHz / 16bit”）是不是无损的。
-    /// 认不出来的名字不算无损：手机里另有一份有损的时，那就照原来的办，放手机这份
-    static func isLossless(quality q: String?) -> Bool {
-        guard let f = q?.split(whereSeparator: { $0 == " " || $0 == "/" }).first?.uppercased() else { return false }
-        return ["FLAC", "ALAC", "WAV", "AIFF", "APE", "WV", "TTA", "DST"].contains(f) || f.hasPrefix("DSD")
-    }
-
     var formatText: String {
         var parts: [String] = []
         if let f = format, !f.isEmpty { parts.append(f.uppercased()) }
@@ -104,7 +97,6 @@ struct AlbumDetail: Codable, Identifiable, Hashable {
     var queued: Bool?
     var playingTrack: Int64?
     var edit: EditInfo?
-    var far: Int64?             // 这一页是手机里的那份，电脑里也有同一张：电脑那张在墙上的号。改资料、换封面、识别都说给它
     var tracks: [Track]
 
     var name: String { title?.isEmpty == false ? title! : L("（无标题）") }
@@ -185,7 +177,6 @@ struct ControlResult: Codable {
 }
 
 struct AlbumResult: Codable { var ok: Bool?; var album: AlbumDetail? }
-struct AcrossResult: Codable { var track: Track }      // 手机里的一首歌在电脑上是哪一首（/v1/across）
 struct OkResult: Codable { var ok: Bool? }
 struct JobResult: Codable { var ok: Bool?; var job: Int }
 
@@ -195,7 +186,6 @@ struct AlbumsPage: Codable {
     var total: Int?
     var offset: Int?
     var albums: [AlbumBrief]
-    var away: [AlbumBrief]?     // 走一面墙、电脑不在的时候：电脑里有、墙上现在没有的专辑
 }
 
 struct ArtistItem: Codable, Identifiable, Hashable {
@@ -214,7 +204,6 @@ struct SearchPage: Codable {
     var artists: [ArtistItem]
     var albums: [AlbumBrief]
     var tracks: [Track]
-    var away: Int?              // 走一面墙、电脑不在的时候：电脑里对得上的专辑还有几张
 }
 
 struct Slot: Codable, Identifiable {
