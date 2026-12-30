@@ -106,13 +106,13 @@ struct PhoneSongsView: View {
                 Text(verbatim: plugged
                      ? L("转盘接在这台手机上，手机就是播放机：放的是手机里的歌（下面的文件夹，和从电脑下载的专辑），不用开电脑。从转盘放的时候，请先让 MIAOW 留在前台、屏幕亮着。想回去遥控电脑，把转盘从手机上拔下来。")
                      : L("平时手机是电脑的遥控器。想用手机听：在下面添加一个文件夹，点开里面的专辑就能放，声音从扬声器、耳机或蓝牙出来，锁屏也接着放；从电脑下载到手机的专辑也一样。用 USB-C 线把转盘接到手机上，手机要是问能不能连接配件，点“允许”，等十几秒，歌就改从转盘出声。过了一分钟这里还写着“没有接在手机上”，先拔下来再插一次；还不行，把转盘接到电脑上更新固件。"))
-                // 连接测试平时用不着：小字放在这一段说明的末尾，不占一行按钮
+                // 连接测试平时用不着：小字放在这一段说明的末尾，不占一行按钮。
+                // 颜色跟着这一段说明（页脚本来就是次要色）：再加一层次要色就暗得看不清了（对比度只剩 3:1）
                 Button { PhoneMode.pauseForTest(); showTest = true } label: {
                     Text("连接测试").font(.footnote).underline()
                         .frame(minHeight: 36, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
             }
         }
     }

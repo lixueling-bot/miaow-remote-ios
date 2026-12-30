@@ -278,7 +278,7 @@
 "正在下载" = "Downloading";
 "还没有下载。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”。" = "Nothing downloaded yet. While connected to the player on your computer, open an album and choose “Download to this device” from the menu at the top right.";
 "从电脑下载的" = "Downloaded from the computer";
-"共 %lld 张，占 %@。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从手机移除，电脑上的不受影响。" = "%lld albums, %@. Downloads are the FLAC files the computer prepared, identical to what it writes to the cartridges. Swipe left to remove one from this device; the computer's copy is not affected.";
+"共 %lld 张，占 %@。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从手机移除，电脑上的不受影响。" = "Albums: %lld (%@). Downloads are the FLAC files the computer prepared, identical to what it writes to the cartridges. Swipe left to remove one from this device; the computer's copy is not affected.";
 "%lld 张专辑" = "%lld albums";
 "不再引用" = "Stop using";
 "添加文件夹…" = "Add folder…";
