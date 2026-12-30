@@ -382,11 +382,12 @@
 "这张专辑只在手机里，电脑那边放不了" = "This album is only on this device; the computer cannot play it";
 "正在存到电脑，存好就放。请让 MIAOW 留在前台" = "Saving to the computer; it plays when done. Please keep MIAOW open";
 "已经传给电脑，它还在收。过一会儿在专辑墙上点这张" = "Sent to the computer, which is still taking it in. Tap this album on the wall in a moment";
-"电脑没开，电脑里的 %lld 张暂时不在墙上。" = "The computer is off. Its %lld albums are not on the wall for now.";
+"电脑上的 MIAOW 没开，电脑里的 %lld 张暂时不在墙上。" = "MIAOW on the computer is not running. Its %lld albums are not on the wall for now.";
 "连不上电脑，电脑里的 %lld 张暂时不在墙上。" = "Can't reach the computer. Its %lld albums are not on the wall for now.";
 "看看" = "Show";
 "电脑里的专辑" = "Albums on the computer";
-"电脑没开，开了 MIAOW 就能放" = "The computer is off. Open MIAOW on it to play this.";
+"电脑上的 MIAOW 没开，开了就能放" = "MIAOW on the computer is not running. Open it to play this.";
 "连不上电脑，连上了就能放" = "Can't reach the computer. This plays once it is connected.";
-"电脑里还有 %lld 张，电脑没开" = "%lld more on the computer, which is off";
+"电脑里还有 %lld 张，电脑上的 MIAOW 没开" = "%lld more on the computer, where MIAOW is not running";
 "电脑里还有 %lld 张，连不上电脑" = "%lld more on the computer, which can't be reached";
+"手机里还没有歌。电脑开着的时候，可以把专辑下载到手机。" = "No music on this device yet. While the computer is on, you can download albums to it.";

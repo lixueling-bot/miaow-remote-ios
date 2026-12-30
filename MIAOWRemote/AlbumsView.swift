@@ -50,7 +50,9 @@ struct AlbumsView: View {
             if let e = store.albumsError, store.albums.isEmpty {
                 NoteView(icon: "wifi.exclamationmark", text: e) { Task { await store.reloadAlbums() } }
             } else if store.albums.isEmpty, store.isPhone || store.joined, store.albumsRev >= 0 {
-                NoteView(icon: "iphone", text: L("手机里还没有歌。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。"))
+                // 电脑不在、墙顶已经说了电脑里的那些去哪了：这里只说一句短的
+                NoteView(icon: "iphone", text: store.joined && !store.away.isEmpty ? L("手机里还没有歌。电脑开着的时候，可以把专辑下载到手机。")
+                         : L("手机里还没有歌。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。"))
             } else if store.albums.isEmpty {
                 ProgressView().padding(60)
             } else {
@@ -148,11 +150,16 @@ struct AwayAlbumsView: View {
                     ForEach(store.away) { a in
                         Button { say(store.awayTap) } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(a.name).foregroundStyle(.secondary).lineLimit(2)
+                                Text(a.name).lineLimit(2)
                                 let sub = [a.artist, a.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                                if !sub.isEmpty { Text(sub).font(.caption).foregroundStyle(.tertiary).lineLimit(1) }
+                                if !sub.isEmpty { Text(sub).font(.caption).lineLimit(1) }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
+                        // 灰的：这些现在放不了。按钮在列表里默认染成主题色，这里不要
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.secondary)
                     }
                 } header: {
                     Text(verbatim: store.awayLine).textCase(nil)
@@ -162,7 +169,7 @@ struct AwayAlbumsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             // 这一页盖在主界面上面，主界面的轻提示露不出来：自己摆一个
-            .overlay(alignment: .top) { if let t = said { ToastView(text: t).padding(.top, 8) } }
+            .overlay(alignment: .bottom) { if let t = said { ToastView(text: t).padding(.bottom, 24) } }     // 放在底下，不挡顶上那句话
             .animation(.easeOut(duration: 0.2), value: said)
         }
         .onChange(of: store.away.isEmpty) { if $0 { dismiss() } }

@@ -24,6 +24,7 @@ enum PhoneSelfTest {
         guard let desktop = UserDefaults.standard.string(forKey: "phoneSelfTest") else { return }
         try? FileManager.default.removeItem(at: logURL)
         store.followsCable = false
+        Discovery.searches = false              // 自检只碰给它的那台假电脑：不在真的 Wi-Fi 上找播放器
         // 原来的这些跑法测的是老办法（直接连电脑，手机直连时换到手机那边）：老版本的电脑还走这条路。
         // “一面墙”有自己的一种跑法（-selfTestJoined 1）
         let joined = UserDefaults.standard.bool(forKey: "selfTestJoined")

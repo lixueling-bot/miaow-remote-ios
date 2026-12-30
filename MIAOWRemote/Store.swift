@@ -124,8 +124,8 @@ final class Store: ObservableObject {
     var computerAPI: API? { joined ? PhoneShelf.shared.target : (api?.isLocal == false ? api : nil) }
     private var farOn = false               // 走一面墙时：上一秒电脑在不在（它回来了要重新问它是谁）
 
-    /// 电脑不在的时候，敢不敢说它“没开”。手机和它在同一个网里、它不答话，多半是电脑关了或者 MIAOW 没开；
-    /// 手机没连 Wi-Fi、和它不在一个网里，就只说连不上
+    /// 电脑不在的时候怎么说。手机和它在同一个网里、它不答话：电脑关了，或者电脑开着、MIAOW 没开，说“电脑上的 MIAOW 没开”
+    /// （两种都对）；手机没连 Wi-Fi、和它不在一个网里，就只说连不上
     var awayUnsure: Bool {
         guard let (mine, mask) = Discovery.localNet() else { return true }
         let host = (PhoneShelf.shared.address.flatMap { URL(string: $0) } ?? API.normalize(server))?.host
@@ -134,12 +134,12 @@ final class Store: ObservableObject {
     }
     /// 墙顶那一行
     var awayLine: String {
-        awayUnsure ? L("连不上电脑，电脑里的 \(away.count) 张暂时不在墙上。") : L("电脑没开，电脑里的 \(away.count) 张暂时不在墙上。")
+        awayUnsure ? L("连不上电脑，电脑里的 \(away.count) 张暂时不在墙上。") : L("电脑上的 MIAOW 没开，电脑里的 \(away.count) 张暂时不在墙上。")
     }
     /// 点了灰着的专辑说的那一句
-    var awayTap: String { awayUnsure ? L("连不上电脑，连上了就能放") : L("电脑没开，开了 MIAOW 就能放") }
+    var awayTap: String { awayUnsure ? L("连不上电脑，连上了就能放") : L("电脑上的 MIAOW 没开，开了就能放") }
     /// 搜索、分类最后那一行：电脑里对得上的还有 n 张
-    func awayMore(_ n: Int) -> String { awayUnsure ? L("电脑里还有 \(n) 张，连不上电脑") : L("电脑里还有 \(n) 张，电脑没开") }
+    func awayMore(_ n: Int) -> String { awayUnsure ? L("电脑里还有 \(n) 张，连不上电脑") : L("电脑里还有 \(n) 张，电脑上的 MIAOW 没开") }
 
     /// 界面上开着的专辑页（开着的时候，电脑不在了也先不收墙）。每一页凭自己的号来说开了、关了，说重了也不会数错
     private var pages = Set<UUID>()
@@ -561,7 +561,14 @@ final class Store: ObservableObject {
         } catch {
             guard self.api === api else { return }      // 上一台没答上，和现在这台无关
             let note = lostNote ?? error.localizedDescription
-            if !relocating, linkError != note { linkError = note }
+            if joined, PhoneShelf.shared.away {
+                // 走一面墙、电脑不在已经过了一分钟：墙顶那一行说过了。播放栏不再用黄字重复一遍（两句话还对不上），
+                // 也不留着电脑上一回的状态；有换边留下来的那首就还摆着它
+                if linkError != nil { linkError = nil }
+                var idle = PlayerState()
+                idle.state = "stopped"
+                apply(idle)
+            } else if !relocating, linkError != note { linkError = note }
             // 墙变了没有是凭状态里的版本号知道的。电脑不在，状态就问不到了，可墙还会变（电脑的专辑过一会儿要收起来，
             // 手机里的也可能添了、删了）：这时直接看版本
             if joined {
@@ -598,7 +605,8 @@ final class Store: ObservableObject {
         relocating = true
         lastRelocate = Date()
         defer { relocating = false }
-        linkError = L("连不上 \(cur.host ?? "MIAOW")，正在 Wi-Fi 里找它…")
+        let quiet = joined && PhoneShelf.shared.away        // 墙顶已经说了电脑不在：悄悄找，播放栏上不说
+        if !quiet { linkError = L("连不上 \(cur.host ?? "MIAOW")，正在 Wi-Fi 里找它…") }
         // 原地址刚好又通了就不换
         if await Discovery.probe(cur) != nil { fails = 0; linkError = nil; return }
         for s in alternates {
@@ -617,7 +625,7 @@ final class Store: ObservableObject {
             lostNote = found.isEmpty
                 ? L("Wi-Fi 里没找到播放器：在电脑上打开 MIAOW → 连接手机，照提示点一下")
                 : L("原来那台播放器没找到；更多 → 换一台播放器，可以从找到的里面选")
-            linkError = lostNote
+            if !(joined && PhoneShelf.shared.away) { linkError = lostNote }
         }
     }
 
