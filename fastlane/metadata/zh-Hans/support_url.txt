@@ -1,1 +1,1 @@
-https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/support.md
+https://github.com/lixueling-bot/miaow-player/blob/main/docs/ios/support.md

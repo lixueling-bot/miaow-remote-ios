@@ -177,8 +177,8 @@ struct SlotRow: View {
 
 enum Links {
     static let player = URL(string: "https://github.com/lixueling-bot/miaow-player/releases")!
-    static let help = URL(string: "https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/support.md")!
-    static let privacy = URL(string: "https://github.com/lixueling-bot/miaow-remote-ios/blob/main/docs/privacy.md")!
+    static let help = URL(string: "https://github.com/lixueling-bot/miaow-player/blob/main/docs/ios/support.md")!
+    static let privacy = URL(string: "https://github.com/lixueling-bot/miaow-player/blob/main/docs/ios/privacy.md")!
 }
 
 struct MoreView: View {
@@ -218,7 +218,7 @@ struct MoreView: View {
             if store.isDemo {
                 Text("演示模式：专辑都是编的，不会出声。装好 MIAOW 播放器后，从这里退出演示再连接。").font(.footnote).foregroundStyle(.secondary)
             } else if store.isPhone {
-                Text(verbatim: PhoneMode.plugged ? L("手机直连：转盘用 USB-C 线接在这台手机上，由手机自己放“手机里的歌”。")
+                Text(verbatim: PhoneMode.plugged ? L("转盘用 USB-C 线接在这台手机上，不用开电脑也能放。")
                      : L("手机自己放：没有接转盘，“手机里的歌”从手机自己出声。")).font(.footnote).foregroundStyle(.secondary)
             } else {
                 LabeledContent("地址", value: store.server)
@@ -231,7 +231,14 @@ struct MoreView: View {
             if store.isDemo {
                 Button("退出演示，连接播放器") { store.forget() }
             } else if store.isPhone {
-                Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
+                // 线在谁手上谁放：转盘接在手机上（手机又驱动得了它）时没有“回电脑”这一项，想让电脑放就先把转盘从手机上拔下来
+                if PhoneMode.plugged && !PhoneMode.refused {
+                    // 插着转盘也选了“这次用手机自己的声音放”的，照实说
+                    Text(verbatim: PhoneMode.localOnly ? L("现在用手机自己的声音放，在“手机里的歌”里可以改回转盘。")
+                         : L("转盘接在手机上，歌就从转盘出声。想让电脑放，先把转盘从手机上拔下来。")).font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
+                }
             } else {
                 Button("换一台播放器", role: .destructive) { confirmForget = true }
             }

@@ -18,7 +18,7 @@ The MIAOW player on your computer is a separate program. It looks up album infor
 
 If this policy changes, the new version will be published on this page.
 
-Questions: [open an issue](https://github.com/lixueling-bot/miaow-remote-ios/issues).
+Questions: [open an issue](https://github.com/lixueling-bot/miaow-player/issues).
 
 ---
 
@@ -42,4 +42,4 @@ iPhone 和 iPad 上的 MIAOW 用来遥控你自己电脑上的 MIAOW 音乐播�
 
 政策有变化时，会在这一页更新。
 
-有问题请[在这里提出](https://github.com/lixueling-bot/miaow-remote-ios/issues)。
+有问题请[在这里提出](https://github.com/lixueling-bot/miaow-player/issues)。

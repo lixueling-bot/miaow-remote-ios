@@ -23,6 +23,7 @@ enum PhoneSelfTest {
     static func runIfAsked(_ store: Store) {
         guard let desktop = UserDefaults.standard.string(forKey: "phoneSelfTest") else { return }
         try? FileManager.default.removeItem(at: logURL)
+        Discovery.searches = false              // 自检只碰给它的那台假电脑：不在真的 Wi-Fi 上找播放器
         store.followsCable = false
         let cable = UserDefaults.standard.bool(forKey: "selfTestCable")
         let cloud = UserDefaults.standard.bool(forKey: "selfTestCloud")
@@ -295,6 +296,12 @@ enum PhoneSelfTest {
             check(await wait(15) { store.isPhone && store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
             await sleep(6)
             check(store.isPhone, "and it stays in phone mode")
+            // 手机里一首歌都没有时插上转盘：墙是空的，那句话要让人照着做得成（先拔下来、连上电脑、下载、再插回来）。
+            // 只有手机里真的没有歌才看得到这一页（刚装上的模拟器）；有歌就只记一行
+            await store.reloadAlbums()
+            if store.albums.isEmpty { await shot("11b-player-wall-empty", page: "albums") }
+            else { log("the phone has \(store.albums.count) albums: no shot of the empty player wall") }
+            check(store.albums.allSatisfy({ $0.id > 0 }), "plugged in with the computer on: the wall has none of the computer's albums (\(store.albums.count) of the phone's)")
             store.leavePhone()
             check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "leaving by hand returns to the computer")
             await sleep(4)
@@ -490,11 +497,11 @@ enum PhoneSelfTest {
     }
 
     /// 第十一种跑法（-selfTestGroups 1；电脑的替身这次是 1.8.1 的样子：会回 /v1/albums/tags，另有几张“手机文件夹里也有”的专辑；
-    /// -selfTestOld 是另一台 1.8.0 样子的替身）：“分类”那一栏（演示、老电脑、新电脑、手机直连），和合并的专辑墙去重：
-    /// 同一个目录、文件数也一样的专辑，墙上只有手机这一份，名字、封面照电脑的，放的是手机这一份
+    /// -selfTestOld 是另一台 1.8.0 样子的替身）：“分类”那一栏（演示、老电脑、新电脑、手机当播放机）。
+    /// 手机当播放机时墙上、分类里只有手机里的专辑；电脑里也有同一张的，照手机自己读到的摆；以前的版本记下的电脑的写法，还照它摆
     private static func runGroups(_ store: Store, desktop: String) async {
         let lib = PhoneLibrary.shared
-        log("start (browse by label, conductor, most played; an album on both sides is on the wall once), desktop \(desktop)")
+        log("start (browse by label, conductor, most played; as the player only the phone's albums), desktop \(desktop)")
         func tags() -> [Int64: AlbumTags] { store.tags ?? [:] }
         func kinds() -> [GroupKind] { Groups.kinds(albums: store.albums, tags: tags()) }
         func names(_ k: GroupKind, by: GroupSort = .name) -> [String] { Groups.sorted(Groups.make(k, albums: store.albums, tags: tags()), k, by: by).map { $0.name } }
@@ -549,54 +556,40 @@ enum PhoneSelfTest {
         await shot("35-groups-computer", page: "groups label")
         await shot("36-groups-computer-loved", page: "groups loved")
 
-        // ---- 4. 手机直连：墙上不重复 ----
-        lib.selfTestForgetTwins()       // 上一轮记下的不算：这一轮从“手机还不知道电脑里也有”开始
+        // ---- 4. 手机当播放机：墙上、分类里只有手机里的专辑，电脑开着也一样 ----
+        lib.selfTestForgetTwins()       // 以前的版本记下的“电脑里也有这张”不算：这一轮从没记过开始
         guard let own = await ownAlbum(lib) else { return }
         func mine(_ dir: String) -> PhoneAlbum? { lib.albums.first { $0.folder == own.folder && $0.path == dir } }
-        guard let deep = mine("Deep Album"), let flac = mine("FLAC Album"), let cd1 = mine("Box Set/CD1"), let cd2 = mine("Box Set/CD2") else {
-            check(false, "the test folder has the four albums this test needs"); return
-        }
+        guard let deep = mine("Deep Album") else { check(false, "the test folder has the album this test needs"); return }
         for a in lib.albums where a.kind == .downloaded && a.lib == libId { lib.remove(album: a.id) }
         guard PhoneMode.available else { log("this build has no direct module: the phone-mode part is skipped"); return }
         store.startPhone()
         check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
         guard let papi = store.api else { check(false, "phone mode answers"); return }
         func onWall(_ id: Int64) -> Bool { store.albums.contains { $0.id == id } }
-        check(await wait(15) { onWall(-1) && onWall(-2) }, "the computer's albums are on the phone's wall")
+        // 以前的版本里电脑的专辑几秒内就上了墙，两边都有的那张换成电脑写的名字：多等一会儿再看
+        await sleep(12)
+        await store.reloadAlbums()
         log("on the wall: " + store.albums.map { "\($0.id) \($0.name)" }.joined(separator: ", "))
-        check(onWall(deep.id) && !onWall(-11), "an album in the same folder on both sides, with as many files, is on the wall once (the phone's)")
-        let d = store.album(deep.id)
-        check(d?.title == "电脑认出的名字" && d?.artist == "电脑上的艺人" && d?.year == "1999", "it carries the name, artist and year the computer has for it (\(d?.name ?? "-") / \(d?.artist ?? "-") / \(d?.year ?? "-"))")     // 不翻译
-        if deep.hasCover { log("  the phone's copy has a cover of its own: borrowing the computer's is not exercised") } else {
-            // 墙上先借电脑那张（版本前面带 pc），随后存一份到手机上（见下面第 6 段）：两种都算
-            check(d?.cover?.hasPrefix("pc") == true || lib.album(deep.id)?.coverSource == "pc", "the phone's copy has no cover: it shows the computer's (\(d?.cover ?? "-"))")
-            let pic = try? await papi.data(papi.coverURL(album: deep.id, size: 300, rev: d?.cover))
-            check(pic.flatMap { UIImage(data: $0) } != nil, "and that cover arrives")
-        }
-        let f = store.album(flac.id)
-        check(onWall(-13) && f?.title == flac.title, "a folder with another number of files is not taken for the same album: both are shown (\(f?.name ?? "-"))")
-        let s1 = store.album(cd1.id)?.title ?? "-", s2 = store.album(cd2.id)?.title ?? "-"
-        check(!onWall(-12) && s1 == "一套两碟 · CD1" && s2 == "一套两碟 · CD2", "a set the computer keeps as one album: each disc on the phone is shown under the set's name (\(s1), \(s2))")     // 不翻译
-        let page: AlbumDetail? = try? await papi.get("/v1/album", ["id": "-11"])
-        check(page?.id == deep.id && page?.tracks.count == deep.tracks.count, "asking for the computer's album gives the phone's copy")
+        check(onWall(deep.id) && !store.albums.contains(where: { $0.id < 0 }), "as the player the wall has the phone's albums and none of the computer's")
+        let d = store.album(deep.id), asRead = lib.album(deep.id)
+        check(asRead != nil && d?.title == asRead?.title && d?.artist == asRead?.artist, "an album the computer has too is listed under what the phone itself read (\(d?.name ?? "-") / \(d?.artist ?? "-"))")
+        check(lib.album(deep.id)?.twin == nil, "and nothing about the computer's copy is noted on the phone")
         let found: SearchPage? = try? await papi.get("/v1/search", ["q": "电脑认出"])     // 不翻译
-        check(found?.albums.map { $0.id } == [deep.id], "searching for the computer's name finds the phone's copy, once (\(found?.albums.map { $0.id } ?? []))")
+        check(found != nil && found?.albums.isEmpty == true, "searching for the name the computer has for it finds nothing")
         await store.loadTags()
         let pt = tags()
-        check(pt[deep.id]?.composers == ["Johann Sebastian Bach"] && pt[deep.id]?.instrument == "piano" && pt[-11] == nil, "the phone's copy is grouped the way the computer groups it")
-        check(pt[-1]?.labels == ["试音唱片"] && ids(.label, "试音唱片") == [deep.id, -1, -2], "browsing by label in phone mode has both sides' albums (\(ids(.label, "试音唱片").sorted()))")     // 不翻译
+        check(pt[deep.id] != nil && !pt.keys.contains(where: { $0 < 0 }), "browsing in phone mode has only the phone's albums (\(pt.count))")
         let before = pt[deep.id]?.plays ?? 0
-        check(before >= 5, "plays: the computer's count is in (\(before))")
-        await shot("37-wall-twins", page: "albums")
-        await shot("38-twin-album", page: "album \(deep.id)")
+        await shot("37-player-wall", page: "albums")
+        await shot("38-player-album", page: "album \(deep.id)")
         await shot("39-groups-phone", page: "groups label")
         await shot("40-groups-phone-loved", page: "groups loved")
 
-        // 点电脑那张的号（别处记着的旧号）：放的是手机这一份，不去电脑取
+        // 放它：算手机上的一次
         check(await wait(15) { store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
-        await store.playAlbum(-11)
-        check(await wait(20) { store.state?.track?.albumId == deep.id && store.state?.state == "playing" }, "playing the computer's number plays the phone's copy (album \(store.state?.track?.albumId ?? 0), \(store.state?.state ?? "-"))")
-        check(lib.downloaded(lib: libId, remote: 11) == nil, "and nothing is fetched from the computer")
+        await store.playAlbum(deep.id)
+        check(await wait(20) { store.state?.track?.albumId == deep.id && store.state?.state == "playing" }, "the phone's copy plays (album \(store.state?.track?.albumId ?? 0), \(store.state?.state ?? "-"))")
         var counted = false
         for _ in 0..<10 where !counted {
             await store.loadTags()
@@ -629,38 +622,23 @@ enum PhoneSelfTest {
             await store.reloadAlbums()
             await store.loadTags()
             if let a = credit("Mass"), let b = credit("M4A Album"), let c = credit("MP3 Album") {
-                check(ids(.composer, "Clara Schumann") == [b.id, c.id] && ids(.composer, "Johann Sebastian Bach").isSuperset(of: [deep.id, a.id]),
-                      "browsing by composer in phone mode: what the songs say and what the computer says, side by side (\(ids(.composer, "Johann Sebastian Bach").sorted()))")
+                check(ids(.composer, "Clara Schumann") == [b.id, c.id] && ids(.composer, "Johann Sebastian Bach").contains(a.id),
+                      "browsing by composer in phone mode: what the songs themselves say (\(ids(.composer, "Johann Sebastian Bach").sorted()))")
                 check(ids(.label, "文件里的厂牌") == [a.id] && ids(.conductor, "试指挥丁") == [c.id] && ids(.performer, "试音乐团") == [a.id] && tags()[a.id]?.genre == "classical",     // 不翻译
                       "and by label, conductor, ensemble; the genre tag puts the album into its genre")
             }
             await shot("41-groups-phone-composer", page: "groups composer")
         } else { log("no Selftest Credits folder: reading the songs' own tags is not exercised") }
 
-        // ---- 6. 电脑关了：两边都有的专辑，名字、封面、分类照上次电脑说的 ----
-        let kept = await wait(10) { lib.album(deep.id)?.twin?.id == 11 && lib.album(deep.id)?.tags?.composers == ["Johann Sebastian Bach"] && lib.album(cd2.id)?.twin?.part == true }
-        check(kept, "what the computer says about the albums both sides have is kept on the phone")
-        if !deep.hasCover { check(await wait(10) { lib.album(deep.id)?.coverSource == "pc" && lib.album(deep.id)?.hasCover == true }, "and the computer's cover, for the copy that has none") }
-        log("GROUPS down")
-        check(await wait(30) { !onWall(-1) && !onWall(-2) }, "the computer is off: its albums have left the wall")
-        let off = store.album(deep.id)
-        check(off?.title == "电脑认出的名字" && off?.artist == "电脑上的艺人" && off?.year == "1999",     // 不翻译
-              "with the computer off the album keeps the name, artist and year the computer had for it (\(off?.name ?? "-") / \(off?.artist ?? "-") / \(off?.year ?? "-"))")
-        let o1 = store.album(cd1.id)?.title ?? "-", o2 = store.album(cd2.id)?.title ?? "-"
-        check(o1 == "一套两碟 · CD1" && o2 == "一套两碟 · CD2", "and the set's discs keep the set's name (\(o1), \(o2))")     // 不翻译
-        if !deep.hasCover {
-            let pic = try? await papi.data(papi.coverURL(album: deep.id, size: 300, rev: off?.cover))
-            check(off?.cover != nil && off?.cover?.hasPrefix("pc") == false && pic.flatMap { UIImage(data: $0) } != nil, "its cover is the copy kept on the phone (\(off?.cover ?? "-"))")
-        }
-        await store.loadTags()
-        let ot = tags()
-        check(ot[deep.id]?.composers == ["Johann Sebastian Bach"] && ot[deep.id]?.instrument == "piano" && ot[deep.id]?.labels == ["试音唱片"],     // 不翻译
-              "it is still grouped the way the computer grouped it")
-        check(ot[cd1.id]?.conductors == ["试指挥"] && ot[cd2.id]?.genre == "jazz", "so are the set's discs")     // 不翻译
-        check(ids(.label, "试音唱片") == [deep.id] && ot[-1] == nil, "the computer's own albums are no longer listed (\(ids(.label, "试音唱片").sorted()))")     // 不翻译
-        check(kinds().contains(.composer) && kinds().contains(.label) && kinds().contains(.conductor), "the ways to browse stay (\(kinds().map { $0.rawValue }.joined(separator: " ")))")
-        await shot("42-groups-phone-computer-off", page: "groups label")
-        await shot("43-wall-computer-off", page: "albums")
+        // ---- 6. 以前的版本记下的“电脑怎么写这张”：还照它摆；现在不再去问电脑，记下的既不添也不忘 ----
+        lib.remember(twins: [deep.id: PhoneTwin(lib: libId, id: 11, title: "电脑认出的名字", artist: "电脑上的艺人", year: "1999", part: nil)], tags: [:], lib: libId, forget: false)     // 不翻译
+        await store.reloadAlbums()
+        let kept = store.album(deep.id)
+        check(kept?.title == "电脑认出的名字" && kept?.artist == "电脑上的艺人" && kept?.year == "1999",     // 不翻译
+              "what an earlier version noted about an album the computer has too is still shown (\(kept?.name ?? "-") / \(kept?.artist ?? "-") / \(kept?.year ?? "-"))")
+        await sleep(12)
+        check(lib.album(deep.id)?.twin?.id == 11, "and it is not forgotten while the computer is on")
+        await shot("43-player-wall-noted", page: "albums")
 
         if let f = extraId { lib.removeFolder(f) }
         lib.selfTestForgetTwins()
@@ -669,11 +647,12 @@ enum PhoneSelfTest {
     }
 
     /// 第十种跑法（-selfTestWall 1；电脑的替身这次有两张专辑，外面的脚本看到 DESKTOP down / DESKTOP up 这两行就关、开它）：
-    /// 一面墙。手机直连时，Wi-Fi 上那台电脑里的专辑也在手机的专辑墙上；点了就边从电脑取边放，取过的留在手机里；
-    /// 电脑不在了，墙上只剩手机里的，取过的照样放，没取过的说一句取不过来；回到电脑那边，“下载到手机”把它下全
+    /// 两种角色，各管各的专辑。当遥控器时墙上是电脑里的专辑；手机当播放机时墙上只有手机里的（添加的文件夹、从电脑下载的），
+    /// 电脑开着也不列它的专辑、搜不到它的歌、不从它那里取歌，电脑关了也不受影响。
+    /// 开着的专辑页跟着换边：下载过的换成另一边的那一份，没下载过的退回去。以前的版本边放边取留下的，开 App 时清掉
     private static func runWall(_ store: Store, desktop: String) async {
         let lib = PhoneLibrary.shared
-        log("start (the computer's albums on the phone's wall), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+        log("start (two roles, each with its own albums), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
         guard let own = await ownAlbum(lib) else { return }
         do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
         guard let libId = store.info?.lib else { check(false, "the desktop reports a library id"); return }
@@ -685,150 +664,130 @@ enum PhoneSelfTest {
         for a in lib.albums where a.kind == .downloaded && a.lib == libId { lib.remove(album: a.id) }
         guard PhoneMode.available else { log("this build has no direct module: the playing part is skipped"); return }
         func onWall(_ id: Int64) -> Bool { store.albums.contains { $0.id == id } }
-        func status() -> String { store.state?.status ?? "-" }
+        func wallIds() -> [Int64] { store.albums.map { $0.id }.sorted() }
+        /// 手机里的专辑（边放边取留下的不算）
+        func mine() -> [Int64] { lib.albums.filter { !($0.kind == .downloaded && $0.auto == true) }.map { $0.id }.sorted() }
+        func wallText() -> String { store.albums.map { "\($0.id) \($0.name)" }.joined(separator: ", ") }
         func page(_ id: Int64) async -> AlbumDetail? {
             guard let api = store.api else { return nil }
             return try? await api.get("/v1/album", ["id": String(id)])
         }
-        /// 对那台假电脑说一句（只有它懂的 /test/…）
-        func tell(_ path: String) async -> Bool {
-            guard let u = URL(string: (desktop.hasSuffix("/") ? String(desktop.dropLast()) : desktop) + path),
-                  let (_, r) = try? await URLSession.shared.data(from: u) else { return false }
-            return (r as? HTTPURLResponse)?.statusCode == 200
+        /// 直连记录里这句话出现过几次
+        func said(_ s: String) -> Int { DirectLog.text().components(separatedBy: s).count - 1 }
+        /// 那台假电脑现在答不答话
+        func answers() async -> Bool {
+            guard let u = URL(string: (desktop.hasSuffix("/") ? String(desktop.dropLast()) : desktop) + "/v1/info") else { return false }
+            var r = URLRequest(url: u)
+            r.timeoutInterval = 2
+            guard let (_, resp) = try? await URLSession.shared.data(for: r) else { return false }
+            return (resp as? HTTPURLResponse)?.statusCode == 200
+        }
+        func up(_ yes: Bool, within s: Double) async -> Bool {
+            let end = Date().addingTimeInterval(s)
+            while Date() < end {
+                if await answers() == yes { return true }
+                await sleep(1)
+            }
+            return false
         }
 
-        // ---- 1. 进手机直连：电脑的专辑也在墙上 ----
+        // ---- 1. 手机当播放机：墙上只有手机里的专辑，电脑开着也一样 ----
         store.startPhone()
         check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered")
         guard let papi = store.api else { check(false, "phone mode answers"); return }
-        let entered = Date()
-        check(await wait(15) { onWall(-one.id) && onWall(-two.id) }, "the computer's two albums are on the phone's wall")
-        log("on the wall \(f1(Date().timeIntervalSince(entered))) s after entering phone mode: " + store.albums.map { "\($0.id) \($0.name)" }.joined(separator: ", "))
-        check(onWall(own.id), "next to the phone's own albums")
-        let shown = store.album(-one.id)
-        check(shown?.cover != nil && shown?.tracks == one.tracks, "with the cover and the number of songs the computer gives")
-        let p1 = await page(-one.id)
-        let listed = p1?.tracks ?? []
-        check(listed.count == (one.tracks ?? -1) && listed.allSatisfy({ $0.id < 0 && ($0.durationS ?? 0) > 0 }), "its album page lists the computer's songs with their lengths (\(listed.count))")
-        let pic = try? await papi.data(papi.coverURL(album: -one.id, size: 300, rev: p1?.cover))
-        check(pic.flatMap { UIImage(data: $0) } != nil, "its cover comes from the computer")
+        await store.reloadAlbums()
+        check(onWall(own.id) && wallIds() == mine(), "as the player the wall lists the phone's own albums (\(store.albums.count))")
+        // 以前的版本里电脑的专辑几秒内就上了墙：多等一会儿再看
+        await sleep(12)
+        await store.reloadAlbums()
+        check(wallIds() == mine() && !store.albums.contains(where: { $0.id < 0 }), "and none of the computer's, also 12 s later with the computer on (\(wallText()))")
         let found: SearchPage? = try? await papi.get("/v1/search", ["q": String(two.name.prefix(2))])
-        check(found?.albums.contains(where: { $0.id == -two.id }) == true, "searching finds the computer's album")
-        // 歌要问电脑（专辑、艺人手机手上有清单，歌没有）
-        let song = listed.first?.title ?? "-"
-        let songs: SearchPage? = try? await papi.get("/v1/search", ["q": song])
-        let hits: [Track] = songs?.tracks ?? []
-        let far: [Track] = hits.filter { $0.id < 0 }
-        check(far.contains(where: { $0.albumId == -one.id }) && far.contains(where: { $0.albumId == -two.id }),
-              "searching for a song finds it in both of the computer's albums (\(far.count) of \(hits.count) hits are the computer's)")
-        check(lib.downloaded(lib: libId, remote: one.id) == nil, "looking fetches nothing")
-        await shot("20-wall", page: "albums")
-        await shot("21-wall-album", page: "album \(-one.id)")
-
-        // ---- 2. 点这张专辑：边取边放 ----
-        check(await wait(15) { store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(status())")
-        var asked = Date()
+        check(found != nil && found?.albums.contains(where: { $0.id < 0 }) == false && found?.tracks.contains(where: { $0.id < 0 }) == false,
+              "searching finds nothing of the computer's")
+        await store.loadTags()
+        check(store.tags?.keys.contains(where: { $0 < 0 }) != true, "browsing by label and the like has only the phone's albums")
+        let p0 = await page(-one.id)
+        check(p0 == nil, "the computer's album cannot be opened from the player")
         await store.playAlbum(-one.id)
-        guard let mine = lib.downloaded(lib: libId, remote: one.id) else { check(false, "playing it notes the album on the phone"); return }
-        check(mine.auto == true && !lib.has(lib: libId, remote: one.id), "playing it notes the album on the phone as fetched while playing, not as a download")
-        check(mine.hasCover, "with its cover from the first moment")
-        let ids = mine.tracks.map { $0.id }
-        guard ids.count >= 3 else { check(false, "the album has three songs"); return }
-        check(await wait(4) { store.state?.preparing == true && store.state?.status == L("正在从电脑取这首歌") }, "while the first song is fetched it says so (\(status()))")
-        check(await wait(40) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "the first song plays")
-        log("first sound \(f1(Date().timeIntervalSince(asked))) s after the tap (the stand-in computer makes every song wait 5 s once)")
-        check(store.state?.output == "cart", "through the transport (\(store.state?.output ?? "-"))")
-        check(await wait(8) { onWall(mine.id) && !onWall(-one.id) && onWall(-two.id) }, "the album is on the wall once, now as the phone's; the other one still as the computer's")
-        let p2 = await page(-one.id)
-        check(p2?.id == mine.id && p2?.playingTrack == ids[0], "the album page opened from the wall follows: it shows the phone's album and the song that plays")
-        check(await wait(40) { lib.album(mine.id)?.tracks.allSatisfy({ $0.known }) == true }, "the next songs are fetched ahead while the first plays")
-        let size = lib.album(mine.id)?.bytes ?? 0
-        check(size > 0 && lib.bytesBorrowed == size && lib.bytesDownloaded == 0, "what was fetched counts as fetched while playing (\(size) bytes), not as downloads")
-        await shot("22-wall-playing", page: "album \(-one.id)")
-        await store.next()
-        check(await wait(20) { store.state?.playing == true && store.state?.track?.id == ids[1] }, "next: the second song plays")
+        await sleep(2)
+        check(lib.downloaded(lib: libId, remote: one.id) == nil && store.state?.playing != true && store.state?.preparing != true,
+              "nor played: nothing is fetched from the computer")
+        await shot("20-player-wall", page: "albums")
 
-        // ---- 3. 电脑不在了：墙上只剩手机里的，取过的照样放 ----
-        log("DESKTOP down")
-        check(await wait(45) { !onWall(-two.id) }, "the computer goes away: its albums leave the wall")
-        check(onWall(mine.id) && onWall(own.id), "the fetched album and the phone's own stay")
-        check(store.state?.playing == true, "and the music goes on (\(store.state?.state ?? "-"))")
-        await store.playAlbum(mine.id)
-        check(await wait(20) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "played again with the computer away: the songs are on the phone")
-        let p3 = await page(-one.id)
-        check(p3?.id == mine.id, "the page opened from the wall still shows it")
-        await shot("23-wall-computer-away", page: "albums")
-        await store.stopPlay()
-        if let all = lib.album(mine.id) {
-            let bad = await decode(all)
-            check(bad == nil, "every fetched song decodes to the audio the desktop prepared (frame count and SHA)" + (bad.map { ": " + $0 } ?? ""))
-        }
+        // ---- 2. 回去当遥控器：墙上是电脑里的专辑；把一张下载到手机 ----
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "back to being the computer's remote")
+        await store.reloadAlbums()
+        check(wallIds() == there.map { $0.id }.sorted(), "as the remote the wall lists the computer's albums (\(wallText()))")
+        guard let rapi = store.api else { check(false, "the computer answers"); return }
+        await lib.download(remote: one.id, lib: libId, title: one.name, api: rapi)
+        await sleep(0.3)
+        guard let down = lib.downloaded(lib: libId, remote: one.id), down.auto != true, !down.tracks.isEmpty else { check(false, "the album is downloaded to the phone"); return }
+        check(lib.has(lib: libId, remote: one.id) && down.tracks.allSatisfy({ $0.known }), "downloaded to the phone as a remote: all \(down.tracks.count) songs")
 
-        // ---- 4. 电脑回来了：点另一张专辑页上的一首 ----
-        log("DESKTOP up")
-        check(await wait(45) { onWall(-two.id) }, "the computer is back: its album is on the wall again")
-        guard let p4 = await page(-two.id), p4.tracks.count >= 3 else { check(false, "the other album's page"); return }
-        asked = Date()
-        await store.playTrack(p4.tracks[1].id)
-        guard let other = lib.downloaded(lib: libId, remote: two.id), other.tracks.count >= 3 else { check(false, "playing a song of the other album notes that album on the phone"); return }
-        check(await wait(40) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == other.tracks[1].id }, "the song tapped on the computer's album page plays")
+        // ---- 3. 开着电脑那张专辑的页换成播放机：下载过的那张换成手机里的那一份，照手机里的放 ----
+        await shot("21-remote-album", page: "album \(one.id)")
+        let follows = "album page \(one.id): on this side (phone) it is \(down.id)"
+        var before = said(follows)
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered again")
+        check(await wait(8) { said(follows) > before }, "the open page of a downloaded album follows to the phone's copy (\(one.id) is \(down.id) here)")
+        await store.reloadAlbums()
+        check(onWall(down.id) && wallIds() == mine(), "the downloaded album is on the player's wall, next to the phone's own (\(wallText()))")
+        check(await wait(15) { store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+        let asked = Date()
+        await store.playAlbum(down.id)
+        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == down.tracks[0].id }, "it plays from the phone")
         log("first sound \(f1(Date().timeIntervalSince(asked))) s after the tap")
-        check(await wait(30) { lib.album(other.id)?.tracks[2].known == true }, "the song after it is fetched ahead")
-        check(lib.album(other.id)?.tracks[0].known == false, "the song before it, never asked for, is not fetched")
+        check(store.state?.output == "cart", "through the transport (\(store.state?.output ?? "-"))")
+        await shot("22-player-album", page: "album \(down.id)")
 
-        // ---- 4b. 电脑说读不出来的那首：跳过去放下一首，说是哪首、为什么 ----
-        check(await tell("/test/bad?id=\(-p4.tracks[0].id)"), "the stand-in computer now cannot read the first song of that album")
-        await store.playAlbum(other.id)
-        // （上一步点的就是第二首，可能还在放着：先等“跳过了”这句话出来，再看放的是哪首）
-        check(await wait(30) { status().contains(other.tracks[0].title) && status().contains("cannot be read") },
-              "the album is played from its first song, which the computer cannot read: it says which song was skipped and the computer's reason (\(status()))")
-        check(await wait(30) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == other.tracks[1].id },
-              "and the next song plays (\(store.state?.track?.title ?? "-"))")
-        check(lib.album(other.id)?.tracks[0].known == false, "the skipped song is not on the phone")
-        await shot("25-wall-skipped", page: "now")
-        await store.next()
-        check(await wait(20) { store.state?.playing == true && store.state?.track?.id == other.tracks[2].id && (store.state?.status ?? "x").isEmpty },
-              "next: the song after it plays and the note is gone (\(status()))")
-        check(await tell("/test/bad?id=0"), "the stand-in computer reads every song again")
-
-        // ---- 5. 电脑又不在了：没取过的那首放不了，说一句为什么 ----
+        // ---- 4. 电脑关了：播放机不受影响 ----
         log("DESKTOP down")
-        check(await wait(45) { PhoneShelf.shared.computer == nil }, "the computer goes away again")
-        await store.playTrack(other.tracks[0].id, single: true)
-        check(await wait(25) { store.state?.playing != true && store.state?.preparing != true && store.state?.status == PhonePCMError.computer.localizedDescription },
-              "a song that was never fetched cannot play now, and it says why (\(status()))")
-        let p5 = await page(other.id)
-        check(p5?.tracks.first?.cloud == true && p5?.tracks.last?.cloud != true, "its album page marks the song that is not on the phone")
-        await shot("24-wall-not-fetched", page: "album \(other.id)")
-
-        // ---- 6. 清掉边放边取留下的：排着队的那张不动 ----
-        PhoneMode.clearBorrowed()
-        check(lib.downloaded(lib: libId, remote: one.id) == nil && lib.downloaded(lib: libId, remote: two.id) != nil, "clearing what was fetched removes the album, except the one in the queue")
-        log("DESKTOP up")
-        check(await wait(45) { onWall(-one.id) && onWall(other.id) }, "with the computer back, the cleared album is on the wall as the computer's again")
-
-        // ---- 7. 回到电脑那边：边放边取的不算下载的；“下载到手机”把它下全，还是那一张 ----
+        check(await up(false, within: 45), "the stand-in computer is off")
+        await sleep(8)
+        check(store.state?.playing == true, "the computer goes away: the music goes on (\(store.state?.state ?? "-"))")
+        await store.reloadAlbums()
+        check(wallIds() == mine(), "and the player's wall stays as it is (\(wallText()))")
+        await shot("23-player-wall-computer-off", page: "albums")
         await store.stopPlay()
-        // 那张专辑的页还开着（上面截图时开的，号是手机里的）：回到电脑这边要换成电脑上那张的号，不能拿手机的号去问电脑
-        let follows = "album page \(other.id): on this side (computer) it is \(two.id)"
-        func followed() -> Int { DirectLog.text().components(separatedBy: follows).count - 1 }
-        let before = followed()
+        log("DESKTOP up")
+        check(await up(true, within: 45), "the stand-in computer is back")
+
+        // ---- 5. 开着手机里那张的页回去当遥控器：换回电脑上的号。没下载过的那张的页，换成播放机就退回去 ----
+        await shot("24-player-album-again", page: "album \(down.id)")
+        let back = "album page \(down.id): on this side (computer) it is \(one.id)"
+        before = said(back)
         store.leavePhone()
         check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "back to the computer")
-        check(await wait(8) { followed() > before }, "the album page that was open follows to the computer's number for the same album (\(other.id) is \(two.id) there)")
-        check(!lib.has(lib: libId, remote: two.id), "as the computer's remote, the album fetched while playing is not marked as downloaded")
-        guard let capi = store.api else { check(false, "the computer answers"); return }
-        await lib.download(remote: two.id, lib: libId, title: two.name, api: capi)
-        await sleep(0.3)
-        let full = lib.downloaded(lib: libId, remote: two.id)
-        check(full?.id == other.id && full?.auto != true && full?.tracks.count == other.tracks.count && full?.tracks.allSatisfy({ $0.known }) == true,
-              "downloading it completes the same album: all songs, now a download")
-        check(lib.has(lib: libId, remote: two.id) && lib.bytesBorrowed == 0, "it is marked as downloaded, and nothing is left as fetched while playing")
-        if let f = full {
-            let bad = await decode(f)
-            check(bad == nil, "every song of it decodes to the audio the desktop prepared (frame count and SHA)" + (bad.map { ": " + $0 } ?? ""))
+        check(await wait(8) { said(back) > before }, "the open page follows back to the computer's number (\(down.id) is \(one.id) there)")
+        await shot("25-remote-other-album", page: "album \(two.id)")
+        let closed = "album page \(two.id): not on this side (phone), closed"
+        before = said(closed)
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered a third time")
+        check(await wait(8) { said(closed) > before }, "the open page of an album that was not downloaded closes: the player has only the phone's songs")
+        check(lib.downloaded(lib: libId, remote: two.id) == nil, "and nothing of it is fetched")
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "back to the computer once more")
+
+        // ---- 6. 以前的版本边放边取留下的：不上墙，下次打开 App 时清掉 ----
+        guard let capi = store.api, let left = try? await lib.borrow(remote: two.id, lib: libId, api: capi) else { check(false, "a leftover of the old fetching is made"); return }
+        check(left.auto == true && lib.downloaded(lib: libId, remote: two.id)?.id == left.id, "a leftover of the old way (an album fetched while playing) is on the phone")
+        store.startPhone()
+        check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered a fourth time")
+        await store.reloadAlbums()
+        check(!onWall(left.id) && wallIds() == mine(), "the leftover is not on the player's wall (\(wallText()))")
+        store.leavePhone()
+        check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "back to the computer for the last time")
+        do {
+            let again = Store()
+            again.followsCable = false
+            check(await wait(8) { lib.downloaded(lib: libId, remote: two.id) == nil }, "opening the app again clears the leftover")
+            check(lib.downloaded(lib: libId, remote: one.id)?.id == down.id && lib.album(own.id) != nil, "and leaves the downloaded album and the phone's own alone")
+            again.stop()
         }
-        lib.remove(album: other.id)
+        lib.remove(album: down.id)
     }
 
     /// 第六种跑法（-selfTestHandover 1，-shotDirect 指着一台还没开的假转盘；外面的脚本看到 BOARD up / BOARD down 这两行就开、关它）：
@@ -1114,6 +1073,206 @@ enum PhoneSelfTest {
 
     /// 第五种跑法（-selfTestLocal 1 -selfTestNoTransport 1：线上没有转盘）：手机用自己的声音输出放，和电脑上没接卡带库时走声卡一样。
     /// -selfTestMute 1：不出声（模拟器的声音会从电脑的喇叭出来）
+    /// 一段 44.1 kHz / 16 位两路的声音（两路一样）：sample(第几帧) 给出这一帧的值，−1 到 1
+    private static func tone(_ frames: Int, _ sample: (Int) -> Double) -> [UInt8] {
+        var d = [UInt8]()
+        d.reserveCapacity(frames * 4)
+        for k in 0..<frames {
+            let v = UInt16(bitPattern: Int16(max(-32767, min(32767, (sample(k) * 32767).rounded()))))
+            let lo = UInt8(v & 0xFF), hi = UInt8(v >> 8)
+            d.append(lo); d.append(hi); d.append(lo); d.append(hi)
+        }
+        return d
+    }
+
+    /// 把它存成一个 WAV 文件
+    private static func wav(_ url: URL, _ pcm: [UInt8]) -> Bool {
+        func le32(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)] }
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)] }
+        var d = [UInt8]()
+        d.reserveCapacity(44 + pcm.count)
+        d.append(contentsOf: "RIFF".utf8); d.append(contentsOf: le32(36 + pcm.count)); d.append(contentsOf: "WAVEfmt ".utf8)
+        for v in [le32(16), le16(1), le16(2), le32(44100), le32(176400), le16(4), le16(16)] { d.append(contentsOf: v) }
+        d.append(contentsOf: "data".utf8); d.append(contentsOf: le32(pcm.count)); d.append(contentsOf: pcm)
+        return (try? Data(d).write(to: url)) != nil
+    }
+
+    /// 手机自己出声时，两首歌之间静一秒，免得连在一起听不出换了歌。只在歌尾收干净了的后面加（最后 0.05 秒的有效值
+    /// 不到 −60 分贝），歌尾还响着的照旧紧接着放；这一秒不算进歌长，位置停在歌尾；点下一首不等它。
+    /// 文件夹里那两首歌尾都还响着（上面那些“紧接着响”的检查靠的就是这个），所以这里自己做一张五首的专辑：
+    /// 收干净的、歌尾只剩很轻的底噪的、歌尾还有很轻的弦乐的、响着结束的、最后再一首收干净的
+    private static func gap(_ store: Store, _ lib: PhoneLibrary) async {
+        let rate = 44100.0
+        func sine(_ hz: Double, _ k: Int) -> Double { sin(2 * Double.pi * hz * Double(k) / rate) }
+        // 不用系统的随机数：每回跑出来的歌都一样
+        var seed: UInt32 = 12345
+        func noise() -> Double { seed = seed &* 1664525 &+ 1013904223; return Double(seed >> 8) / Double(1 << 23) - 1 }
+        func said(_ r: (db: Double, quiet: Bool)?) -> String { r.map { String(format: "%.1f dB", $0.db) + ($0.quiet ? ", ended" : ", still sounding") } ?? "-" }
+
+        // ---- 歌尾怎么量 ----
+        let look = 2205
+        let zero = PhoneMode.tailLevel(tone(look) { _ in 0 })
+        check(zero?.quiet == true && zero?.db == -200, "song end: digital silence counts as ended (\(said(zero)))")
+        let hall = PhoneMode.tailLevel(tone(look) { _ in 0.0003 * noise() })
+        check(hall?.quiet == true, "song end: very soft hall noise counts as ended (\(said(hall)))")
+        let strings = PhoneMode.tailLevel(tone(look) { 0.004 * sine(660, $0) })
+        check(strings?.quiet == false, "song end: soft strings do not (\(said(strings)))")
+        let loud = PhoneMode.tailLevel(tone(look) { 0.25 * sine(330, $0) })
+        check(loud?.quiet == false, "song end: a song that ends loud does not (\(said(loud)))")
+        let under = PhoneMode.tailLevel(tone(look) { 0.0012 * sine(882, $0) }), over = PhoneMode.tailLevel(tone(look) { 0.0017 * sine(882, $0) })
+        check(under?.quiet == true && over?.quiet == false, "song end: the line is at -60 dB (\(said(under)) / \(said(over)))")
+        check(PhoneMode.tailLevel([]) == nil, "song end: nothing to measure is not taken for a quiet end")
+
+        // ---- 五首歌的专辑 ----
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Selftest Gap")
+        if let old = lib.folders.first(where: { $0.plainPath == dir.path }) { lib.removeFolder(old.id) }
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        /// 一个音，从 fade 秒前开始往下收，收到 rest（歌尾最后 0.3 秒就是 rest）
+        func song(_ seconds: Double, _ hz: Double, fade: Double, rest: (Int) -> Double) -> [UInt8] {
+            let n = Int(seconds * rate), down = n - Int((fade + 0.3) * rate), tail = n - Int(0.3 * rate)
+            return tone(n) { k in
+                if k >= tail { return rest(k) }
+                let a = k < down ? 1 : 1 - Double(k - down) / Double(tail - down)
+                return 0.25 * a * sine(hz, k)
+            }
+        }
+        let made = wav(dir.appendingPathComponent("01 faded.wav"), song(6, 440, fade: 0.5) { _ in 0 })
+            && wav(dir.appendingPathComponent("02 hall.wav"), song(5, 550, fade: 0.5) { _ in 0.0003 * noise() })
+            && wav(dir.appendingPathComponent("03 strings.wav"), song(5, 660, fade: 0.5) { 0.004 * sine(660, $0) })
+            && wav(dir.appendingPathComponent("04 loud.wav"), tone(Int(5 * rate)) { 0.25 * sine(330, $0) })
+            && wav(dir.appendingPathComponent("05 last.wav"), song(4, 495, fade: 0.5) { _ in 0 })
+        check(made, "silence between songs: the five test songs are written")
+        await lib.addFolder(path: dir.path)
+        let fid = lib.folders.first { $0.plainPath == dir.path }?.id ?? -1
+        func tidy() {
+            lib.removeFolder(fid)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        guard let g = lib.albums.first(where: { $0.folder == fid }), g.tracks.count == 5, g.tracks.allSatisfy({ $0.known }) else {
+            check(false, "silence between songs: the test album of five songs is read")
+            tidy()
+            return
+        }
+        let t = g.tracks, ids = t.map { $0.id }, secs = t.map { $0.seconds }
+        func sounding(_ k: Int) -> Bool { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[k] }
+        func stopped() -> Bool { store.state?.state == "stopped" && store.state?.preparing != true }
+        func f2(_ x: Double?) -> String { x.map { String(format: "%.2f", $0) } ?? "-" }
+
+        // ---- 从头放到尾，谁也不碰 ----
+        let dry = PhoneMode.localDry()
+        await store.playAlbum(g.id)
+        check(await wait(30) { sounding(0) }, "silence between songs: the faded song plays")
+        check(await wait(secs[0] + 5) { PhoneMode.localSilence(t[0]) > 0 }, "silence between songs: after the faded song a silence begins")
+        // 静的这一秒里：界面上还是这首歌，在放，不是“正在准备”；位置停在歌尾，不超过歌长
+        let p = store.position(at: Date())
+        check(store.state?.track?.id == ids[0] && store.state?.playing == true && store.state?.preparing != true,
+              "in the silence the faded song is still the one shown, playing, not being prepared")
+        check(p <= secs[0] + 0.001 && p > secs[0] - 1.5, "and its position stands at its end, never past it (\(f2(p)) of \(f2(secs[0])) s)")
+        check(await wait(5) { sounding(1) }, "silence between songs: the second song follows")
+        check(PhoneMode.localSilence(t[0]) == 44100, "exactly one second of silence went out after the faded song (\(PhoneMode.localSilence(t[0])) frames)")
+        check(abs((PhoneMode.localGap(t[0]) ?? 0) - 1) < 0.25, "and the second song began one second after the last sound of the first (\(f2(PhoneMode.localGap(t[0]))) s)")
+        check(await wait(secs[1] + 6) { sounding(2) }, "silence between songs: the third song follows the one that ends in very soft noise")
+        check(PhoneMode.localSilence(t[1]) == 44100 && abs((PhoneMode.localGap(t[1]) ?? 0) - 1) < 0.25,
+              "very soft noise at the end counts as ended: one second of silence (\(PhoneMode.localSilence(t[1])) frames, \(f2(PhoneMode.localGap(t[1]))) s)")
+        check(await wait(secs[2] + 6) { sounding(3) }, "silence between songs: the fourth song follows the one that ends with soft strings")
+        check(PhoneMode.localSilence(t[2]) == 0 && (PhoneMode.localGap(t[2]) ?? 9) < 0.1,
+              "soft strings at the end still sound: no silence, the next song joins (\(PhoneMode.localSilence(t[2])) frames, \(f2(PhoneMode.localGap(t[2]))) s)")
+        check(await wait(secs[3] + 6) { sounding(4) }, "silence between songs: the fifth song follows the one that ends loud")
+        check(PhoneMode.localSilence(t[3]) == 0 && (PhoneMode.localGap(t[3]) ?? 9) < 0.1,
+              "a song that ends loud: no silence, the next song joins (\(PhoneMode.localSilence(t[3])) frames, \(f2(PhoneMode.localGap(t[3]))) s)")
+        check(await wait(secs[4] + 8) { stopped() }, "silence between songs: the queue ends after the last song")
+        check(PhoneMode.localSilence(t[4]) == 44100, "the last song is faded too: its second of silence went out before the stop (\(PhoneMode.localSilence(t[4])) frames)")
+        let sent = t.map { PhoneMode.localFrames($0) }
+        check(sent == t.map { $0.frames }, "every frame of the five songs went to the output once, the silence is not counted as song (\(sent.map { String($0) }.joined(separator: ", ")))")
+        check(PhoneMode.localDry() == dry, "nothing ran dry on the way (\(PhoneMode.localDry() - dry) times)")
+
+        // ---- 静的那一秒里按下一首：不等它 ----
+        await store.playAlbum(g.id)
+        check(await wait(30) { sounding(0) }, "next in the silence: the faded song plays")
+        await store.seek(secs[0] - 2)
+        check(await wait(8) { PhoneMode.localSilence(t[0]) > 0 }, "next in the silence: the silence after it begins")
+        let pressed = Date()
+        await store.next()
+        check(await wait(4) { sounding(1) && PhoneMode.localFrames(t[1]) > 0 }, "next in the silence: the second song sounds (\(f2(Date().timeIntervalSince(pressed))) s after the press)")
+        check(PhoneMode.localSilence(t[0]) < 44100, "and the rest of the second was not waited for (\(PhoneMode.localSilence(t[0])) frames of silence had sounded)")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+
+        // ---- 静的那一秒里暂停：停在歌尾；接着放，就是下一首 ----
+        await store.playAlbum(g.id)
+        check(await wait(30) { sounding(0) }, "pause in the silence: the faded song plays")
+        await store.seek(secs[0] - 2)
+        check(await wait(8) { PhoneMode.localSilence(t[0]) > 0 }, "pause in the silence: the silence after it begins")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "pause in the silence: paused")
+        let q = store.position(at: Date())
+        check(store.state?.track?.id == ids[0] && abs(q - secs[0]) < 0.3, "pause in the silence: still the faded song, at its end (\(f2(q)) of \(f2(secs[0])) s)")
+        await store.toggle()
+        check(await wait(5) { sounding(1) && PhoneMode.localFrames(t[1]) > 0 }, "pause in the silence: going on, the second song sounds")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+
+        // ---- 后面没有东西可排的时候，在静的那一秒里暂停再接着放：不能就此停住（1.1.1 (207) 会停住）----
+        /// 第 k 首放起来，拖到离结尾 2 秒，等到它后面那一秒无声开始
+        func intoSilence(_ k: Int, _ what: String) async {
+            await store.playTrack(ids[k], single: false)
+            check(await wait(30) { sounding(k) }, what + ": the song plays")
+            await store.seek(secs[k] - 2)
+            check(await wait(8) { PhoneMode.localSilence(t[k]) > 0 }, what + ": the silence after it begins")
+        }
+        /// 这首从头又响起来了：位置回到开头，声音也排进去了
+        func again(_ k: Int) -> Bool { sounding(k) && store.position(at: Date()) < 3 && PhoneMode.localFrames(t[k]) > 0 && PhoneMode.localSilence(t[k]) == 0 }
+        // 单曲循环：接着放，就是这首再来一遍
+        await store.setRepeat("track")
+        await intoSilence(0, "repeat one, pause in the silence")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "repeat one, pause in the silence: paused")
+        await store.toggle()
+        check(await wait(6) { again(0) }, "repeat one, pause in the silence: going on, the same song starts again")
+        // 单曲循环，谁也不碰：放完静一秒，再来一遍
+        await store.seek(secs[0] - 2)
+        check(await wait(8) { PhoneMode.localSilence(t[0]) > 0 }, "repeat one: the silence after the song begins")
+        check(await wait(6) { again(0) }, "repeat one: after the silence the same song starts again by itself")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        // 专辑循环，最后一首后面：接着放，回到第一首
+        await store.setRepeat("album")
+        await intoSilence(4, "repeat album, pause in the silence after the last song")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "repeat album, pause in the silence after the last song: paused")
+        await store.toggle()
+        check(await wait(6) { sounding(0) && PhoneMode.localFrames(t[0]) > 0 }, "repeat album, pause in the silence after the last song: going on, the first song sounds")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        // 不循环，静的那一秒里才打开单曲循环（后面那首已经排进去了，这下用不上了）：这首再来一遍
+        await store.setRepeat("off")
+        await intoSilence(0, "repeat one switched on in the silence")
+        await store.setRepeat("track")
+        check(await wait(6) { again(0) }, "repeat one switched on in the silence: that song starts again, the next one does not sound")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        // 最后一首后面静的那一秒里打开（后面没有排着别的）：静完这一秒，这首再来一遍
+        await store.setRepeat("off")
+        await intoSilence(4, "repeat one switched on in the silence after the last song")
+        await store.setRepeat("track")
+        check(await wait(6) { again(4) }, "repeat one switched on in the silence after the last song: that song starts again")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        // 不循环，最后一首后面：接着放，没有可放的了，好好停下；再点播放照常放
+        await store.setRepeat("off")
+        await intoSilence(4, "no repeat, pause in the silence after the last song")
+        await store.toggle()
+        check(await wait(5) { store.state?.state == "paused" }, "no repeat, pause in the silence after the last song: paused")
+        await store.toggle()
+        check(await wait(6) { stopped() }, "no repeat, pause in the silence after the last song: going on, nothing is left, it stops")
+        await store.playTrack(ids[3], single: false)
+        check(await wait(10) { sounding(3) && PhoneMode.localFrames(t[3]) > 0 }, "and a song picked after that plays as usual")
+        await store.stopPlay()
+        check(await wait(5) { stopped() }, "stop")
+        tidy()
+    }
+
     private static func runLocal(_ store: Store, desktop: String) async {
         let lib = PhoneLibrary.shared
         log("start (the phone's own output), desktop \(desktop)")
@@ -1335,6 +1494,8 @@ enum PhoneSelfTest {
         check(await wait(10) { store.state?.playing == true && store.state?.track?.id == ids[0] }, "previous again goes to the song before")
         await store.stopPlay()
         check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        // 两首歌之间静一秒（歌尾收干净了的才加）
+        await gap(store, lib)
         // 没有转盘时手机是遥控器还是播放机：自己点进来的（上面那样）留在手机这边；不是自己点的，认得电脑就回电脑
         store.followsCable = true
         await sleep(7)

@@ -1,4 +1,6 @@
 // 更多 → 手机里的歌：从电脑下载的专辑、手机上添加的文件夹，和“手机直连”的开关。
+// 手机只有两种角色，二选一：转盘没接在手机上，它是电脑的遥控器；接上了，它是播放机，放的只是这一页里的歌。
+// 当遥控器时想让手机自己出声（走系统默认的声音输出，不一定用转盘），入口也在这一页：管手机里的歌、试它们放不放得出来
 // 电脑是曲库的家，手机只带一部分出门：下载的可以随时从手机移除；文件夹只是引用，App 不拷贝也不删里面的文件。
 import SwiftUI
 import UIKit
@@ -23,7 +25,6 @@ struct PhoneSongsView: View {
     @State private var plugged = PhoneMode.plugged
     @State private var localOnly = PhoneMode.localOnly
     @State private var showTest = false
-    @State private var logCopied = false
     @State private var findCovers = PhoneLibrary.findsCovers
 
     private var downloaded: [PhoneAlbum] {
@@ -88,24 +89,31 @@ struct PhoneSongsView: View {
                 if plugged {
                     Toggle("这次用手机自己的声音放", isOn: Binding(get: { localOnly }, set: { localOnly = $0; PhoneMode.localOnly = $0 }))
                 }
-                Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
+                // 转盘接着（手机又驱动得了）就一律由转盘放，没有“回电脑”这一项；只有手机自己出声时才有
+                if !plugged || PhoneMode.refused {
+                    Button(store.computer != nil ? "回到电脑上的播放器" : "退出手机直连") { store.leavePhone() }
+                }
             } else {
                 // 没接转盘时手机默认是电脑的遥控器；要手机自己出声得手动点这一项
                 Button { store.startPhone() } label: { Text(verbatim: plugged ? L("用手机直接放") : L("用手机自己的声音放")) }
             }
-            Button("连接测试") { PhoneMode.pauseForTest(); showTest = true }
-            Button {
-                UIPasteboard.general.string = appAndDeviceLine() + "\n" + DirectLog.text()
-                logCopied = true
-            } label: { Text(verbatim: logCopied ? L("已拷贝") : L("拷贝直连记录")) }
         } header: {
             Text("手机直连")
         } footer: {
-            // 没接转盘（现在发布过的固件都没有手机网卡，插上也算没接）：说平时怎么用手机听，直连还用不了。
-            // 真接上了：说怎么用。“留在前台”那句只在这时候说，等真机上锁屏放过了再去掉
-            Text(verbatim: plugged
-                 ? L("转盘接在这台手机上，手机直接放这里的歌，不用开电脑；电脑上的 MIAOW 要是也开着，电脑里的专辑同样在专辑墙上，点了就边取边放。从转盘放的时候，请先让 MIAOW 留在前台、屏幕亮着。直连出了问题，把直连记录拷出来发给我们。")
-                 : L("平时手机是电脑的遥控器。想用手机听：在下面添加一个文件夹，点开里面的专辑就能放，声音从扬声器、耳机或蓝牙出来，锁屏也接着放；从电脑下载到手机的专辑也一样。把转盘直接接到手机上放，要等转盘的固件支持，这样的固件还没有发布；现在的转盘插上来，这里仍然显示“没有接在手机上”。"))
+            VStack(alignment: .leading, spacing: 2) {
+                // 没接转盘：说平时怎么用手机听。真接上了：说现在手机是播放机、放的是哪些歌。
+                // “留在前台”那句只在这时候说，等真机上锁屏放过了再去掉
+                Text(verbatim: plugged
+                     ? L("转盘接在这台手机上，手机就是播放机：放的是手机里的歌（下面的文件夹，和从电脑下载的专辑），不用开电脑。从转盘放的时候，请先让 MIAOW 留在前台、屏幕亮着。想回去遥控电脑，把转盘从手机上拔下来。")
+                     : L("平时手机是电脑的遥控器。想用手机听：在下面添加一个文件夹，点开里面的专辑就能放，声音从扬声器、耳机或蓝牙出来，锁屏也接着放；从电脑下载到手机的专辑也一样。用 USB-C 线把转盘接到手机上，手机要是问能不能连接配件，点“允许”，等十几秒，歌就改从转盘出声。过了一分钟这里还写着“没有接在手机上”，先拔下来再插一次；还不行，把转盘接到电脑上更新固件。"))
+                // 连接测试平时用不着：小字放在这一段说明的末尾，不占一行按钮。
+                // 颜色跟着这一段说明（页脚本来就是次要色）：再加一层次要色就暗得看不清了（对比度只剩 3:1）
+                Button { PhoneMode.pauseForTest(); showTest = true } label: {
+                    Text("连接测试").font(.footnote).underline()
+                        .frame(minHeight: 36, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -126,23 +134,11 @@ struct PhoneSongsView: View {
             if downloaded.isEmpty, lib.jobs.isEmpty {
                 Text("还没有下载。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”。").font(.footnote).foregroundStyle(.secondary)
             }
-            // 手机直连时点过的电脑里的歌：不是一张一张“下载”的，只说占了多少，可以一下清掉
-            if lib.bytesBorrowed > 0 {
-                LabeledContent("边放边取留下的", value: sizeText(lib.bytesBorrowed))
-                    .swipeActions { Button("清掉", role: .destructive) { PhoneMode.clearBorrowed() } }
-            }
         } header: {
             Text("从电脑下载的")
         } footer: {
-            if !downloaded.isEmpty || lib.bytesBorrowed > 0 {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !downloaded.isEmpty {
-                        Text("共 \(downloaded.count) 张，占 \(sizeText(lib.bytesDownloaded))。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从手机移除，电脑上的不受影响。")
-                    }
-                    if lib.bytesBorrowed > 0 {
-                        Text("转盘接在手机上时放过的电脑里的歌会留在手机上，下次不用再取；超过 3 GB 时自动清掉最久没放的。往左划可以现在就清掉。")
-                    }
-                }
+            if !downloaded.isEmpty {
+                Text("共 \(downloaded.count) 张，占 \(sizeText(lib.bytesDownloaded))。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从手机移除，电脑上的不受影响。")
             }
         }
     }

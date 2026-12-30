@@ -25,6 +25,14 @@ on:
         description: xcode-27 机器排不上时用：填草稿发布的标签名，里面是在 Mac 上编好的 MIAOW.xcarchive.zip，云端只签名和上传
         type: string
         default: ''
+      selftest:
+        description: Mac 连不上时用：在云端模拟器里跑 App 自带的自检（调试版）。填 all，或者几组的名字（空格隔开）；要和 seal 一起填，可以和 commit 一起填
+        type: string
+        default: ''
+      seal:
+        description: （和 selftest 一起填）这一次用的公钥（一行 base64）。自检记录用它加密以后才存成附件，日志里只印每一组过没过
+        type: string
+        default: ''
       status:
         description: 只查 App Store Connect 上的状态，不编译
         type: boolean
@@ -117,7 +125,7 @@ jobs:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
 
   build:
-    if: ${{ !inputs.status && !inputs.shots_run && !inputs.testflight && !inputs.archive }}
+    if: ${{ !inputs.status && !inputs.shots_run && !inputs.testflight && !inputs.archive && !inputs.selftest }}
     # 要 Xcode 27.1 以上：旧 SDK 编的包在 iPhone Duo 上进兼容模式（按旧手机比例缩放、留边）
     runs-on: xcode-27
     timeout-minutes: 45
@@ -428,3 +436,145 @@ jobs:
       - name: 删掉密钥文件
         if: always()
         run: rm -rf "$RUNNER_TEMP/asc"
+
+  # App 自带的自检（只有调试版有），在云端的模拟器里跑。平时在 Mac 的 Xcode 上跑；Mac 连不上时用这里。
+  # 自检要带着“手机直连”模块，还要用私有仓库里的几个替身程序，所以这一段什么细节都不印：
+  # 编译输出、每一组的记录、截图都只进文件，用这一次给的公钥（seal）加密以后才存成附件，
+  # 日志里只有每一组过没过和行数。没给公钥就不跑：记录不许明文存出去。
+  selftest:
+    if: ${{ inputs.selftest != '' }}
+    runs-on: xcode-27
+    timeout-minutes: 75
+    env:
+      RUNS: ${{ inputs.selftest }}
+      SEAL: ${{ inputs.seal }}
+    steps:
+      - name: 公钥能不能用
+        run: |
+          T="$RUNNER_TEMP/st"; mkdir -p "$T/sealed" "$T/sealed-shots"
+          if [ -z "$SEAL" ]; then echo "::error::没有给公钥（seal）：记录不许明文存出去，不跑"; exit 1; fi
+          { echo "-----BEGIN PUBLIC KEY-----"; printf '%s' "$SEAL" | tr -d ' \r\n' | fold -w 64; echo; echo "-----END PUBLIC KEY-----"; } > "$T/pub.pem"
+          openssl version
+          openssl rsa -pubin -in "$T/pub.pem" -noout || { echo "::error::公钥读不出来"; exit 1; }
+          # seal.sh <文件> <放到哪个目录> <名字>：文件用随机的 AES-256 密钥加密成 <名字>.bin，这把密钥用公钥加密成 <名字>.key
+          cat > "$T/seal.sh" <<'EOF'
+          set -euo pipefail
+          T="$RUNNER_TEMP/st"
+          k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
+          openssl enc -aes-256-cbc -K "$k" -iv "$iv" -in "$1" -out "$2/$3.bin"
+          printf '%s%s' "$k" "$iv" > "$T/kiv"
+          openssl pkeyutl -encrypt -pubin -inkey "$T/pub.pem" -pkeyopt rsa_padding_mode:oaep -in "$T/kiv" -out "$2/$3.key" 2> /dev/null \
+            || openssl rsautl -encrypt -oaep -pubin -inkey "$T/pub.pem" -in "$T/kiv" -out "$2/$3.key"
+          rm -f "$T/kiv"
+          EOF
+          # 先拿一个小文件试一遍：加密这一步要是不行，现在就停，不白跑半个钟头
+          echo "sealed on $(date -u +%FT%TZ)" > "$T/check.txt"
+          bash "$T/seal.sh" "$T/check.txt" "$T/sealed" check
+          ls -l "$T/sealed" | awk '{print $5, $9}'
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+
+      - name: 取直连模块
+        run: bash tools/fetch_direct.sh
+        env:
+          DIRECT_KEY: ${{ secrets.DIRECT_DEPLOY_KEY }}
+
+      - name: 编调试版（模拟器用）
+        run: |
+          T="$RUNNER_TEMP/st"
+          git log --oneline -1 | cut -c1-7
+          if [ ! -d .direct ]; then echo "::error::没有直连模块，自检跑不了"; exit 1; fi
+          brew install xcodegen > /dev/null
+          xcodegen generate --spec project-direct.yml > "$T/gen.log" 2>&1
+          xcodebuild -version
+          # 调试版，但开着优化编：云端的机器比 Mac 慢好几倍，不优化的调试版转换高规格的歌赶不上，
+          # 自检里掐时间的那几项会因为机器慢而不过（第一次试就是这样）。自检的代码照样在里面。
+          xcodebuild -project MIAOWRemote.xcodeproj -scheme MIAOWRemote -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            SWIFT_OPTIMIZATION_LEVEL=-O GCC_OPTIMIZATION_LEVEL=s \
+            CODE_SIGNING_ALLOWED=NO build > "$T/build.log" 2>&1 || true
+          # 完整日志里有模块的文件名和编译输出：只印 App 自己文件里的错，模块里的错只说有几处
+          grep -E "/MIAOWRemote/[^:]+:[0-9]+:[0-9]+: error:|^xcodebuild: error:|BUILD (SUCCEEDED|FAILED)" "$T/build.log" | sort -u | head -40 || true
+          hidden=$(grep -cE "/\.direct/[^:]+:[0-9]+:[0-9]+: error:" "$T/build.log" || true)
+          if [ "$hidden" != 0 ]; then echo "::error::直连模块里有 $hidden 处编译错误"; fi
+          test -d build/Build/Products/Debug-iphonesimulator/MIAOW.app
+
+      - name: 自检
+        id: run
+        run: |
+          T="$RUNNER_TEMP/st"
+          # “手机自己出声”那两组的声音走模拟器的输出，也就是这台机器的声音设备
+          echo "---- 这台机器的声音设备 ----"
+          system_profiler SPAudioDataType 2> /dev/null | grep -v "^$" | head -40 || true
+          TYPE="iPhone 17"
+          xcrun simctl list devicetypes | grep -qF "$TYPE (" \
+            || TYPE=$(xcrun simctl list devicetypes | grep -E "^iPhone [0-9]+ \(" | tail -1 | sed -E 's/ \(.*//')
+          echo "---- 模拟器：$TYPE ----"
+          xcrun simctl list runtimes | grep -i ios | tail -3 || true
+          # 自检的脚本和替身程序跟着模块一起取来；它印的东西全进文件
+          rig=$(find .direct -maxdepth 2 -name '*selftest*.sh' | head -1)
+          if [ -z "$rig" ]; then echo "::error::这一版的直连模块里没有自检用的脚本"; exit 1; fi
+          [ "$RUNS" = all ] || export ONLY="$RUNS"
+          code=0
+          DEV_TYPE="$TYPE" bash "$rig" "$PWD/build/Build/Products/Debug-iphonesimulator/MIAOW.app" "$T/out" > "$T/console.txt" 2>&1 || code=$?
+          echo "---- 结果，脚本退出码 ${code} ----"
+          bad=0; n=0
+          for f in "$T"/out/selftest-*.log; do
+            if [ ! -f "$f" ]; then continue; fi
+            name=$(basename "$f" .log); name=${name#selftest-}
+            res=$(grep -E "RESULT (PASS|FAIL)" "$f" | tail -1 | sed -E 's/.*RESULT (PASS|FAIL).*/\1/' || true)
+            ok=$(grep -cE "^ *[0-9.]+ +ok " "$f" || true)
+            ng=$(grep -cE "^ *[0-9.]+ +FAIL " "$f" || true)
+            echo "$name: ${res:-没有结果}（ok $ok 行，FAIL $ng 行）"
+            n=$((n + 1))
+            # “后台对照”那一项在模拟器上向来不过（没有那一路无声的声音时系统应当把 App 停下，模拟器不停），不算
+            if [ "$res" != PASS ] && [ "$name" != background-control ]; then bad=$((bad + 1)); fi
+          done
+          started=$(grep -cE "^==== .+ ====$" "$T/console.txt" || true)
+          echo "开始了 $started 组，留下记录的 $n 组"
+          if [ "$n" = 0 ] || [ "$started" != "$n" ]; then bad=$((bad + 1)); fi
+          echo "bad=$bad" >> "$GITHUB_OUTPUT"
+
+      - name: 记录加密
+        if: always()
+        run: |
+          T="$RUNNER_TEMP/st"
+          if [ ! -f "$T/seal.sh" ]; then exit 0; fi
+          mkdir -p "$T/pack" "$T/pack-shots"
+          for f in "$T"/out/*.log "$T"/out/*.txt "$T"/out/*.json "$T/console.txt" "$T/build.log" "$T/gen.log"; do
+            if [ -f "$f" ]; then cp "$f" "$T/pack/"; fi
+          done
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -iname '*MIAOW*' -mmin -120 -exec cp {} "$T/pack/" \; 2> /dev/null || true
+          for f in "$T"/out/*.png; do
+            if [ -f "$f" ]; then cp "$f" "$T/pack-shots/"; fi
+          done
+          tar -czf "$T/records.tgz" -C "$T/pack" .
+          bash "$T/seal.sh" "$T/records.tgz" "$T/sealed" records
+          if [ -n "$(ls "$T/pack-shots")" ]; then
+            tar -cf "$T/shots.tar" -C "$T/pack-shots" .
+            bash "$T/seal.sh" "$T/shots.tar" "$T/sealed-shots" shots
+          fi
+          ls -l "$T/sealed" "$T/sealed-shots" | awk '{print $5, $9}'
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-sealed
+          path: ${{ runner.temp }}/st/sealed/
+          if-no-files-found: warn
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-sealed-shots
+          path: ${{ runner.temp }}/st/sealed-shots/
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: 结论
+        if: always()
+        run: |
+          [ "${{ steps.run.outputs.bad }}" = 0 ]

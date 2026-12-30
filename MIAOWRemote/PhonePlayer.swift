@@ -130,6 +130,31 @@ enum PhoneMode {
         return 0
         #endif
     }
+    /// 自检用：手机自己出声时，这首歌后面响过多少帧无声（歌尾收干净的后面静一秒）
+    static func localSilence(_ t: PhoneTrack) -> Int {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.shared.speakerSilence(PhoneLibrary.pcmKey(t))
+        #else
+        return 0
+        #endif
+    }
+    /// 自检用：这首歌最后一块声音响完，到换成下一首，隔了几秒（还没换是 nil）
+    static func localGap(_ t: PhoneTrack) -> Double? {
+        #if canImport(MiaowDirect)
+        return PhonePlayer.shared.speakerGap(PhoneLibrary.pcmKey(t))
+        #else
+        return nil
+        #endif
+    }
+    /// 自检用：一段 44.1 kHz / 16 位的声音有多响（分贝），算不算收干净了
+    static func tailLevel(_ pcm: [UInt8]) -> (db: Double, quiet: Bool)? {
+        #if canImport(MiaowDirect)
+        guard let db = PhoneSpeaker.level(pcm[...]) else { return nil }
+        return (db, db < PhoneSpeaker.quietDb)
+        #else
+        return nil
+        #endif
+    }
     #endif
 
     /// 驱动不了的原因是固件和板子对不上
@@ -415,8 +440,11 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             // 放到“接着放这张”的那张了
             if let q = queuedAlbum, items.indices.contains(pos), items[pos].album == q { queuedAlbum = nil }
         }
-        // 这一串放完了：按循环的设定再来，或者就停在这（正在等云上的歌时引擎也是停着的，那不算放完）
-        if before == .playing, s.phase == .idle, !idle, fetching == nil, !old { ended() }
+        // 这一串放完了：按循环的设定再来，或者就停在这（正在等云上的歌时引擎也是停着的，那不算放完）。
+        // 手机自己出声时，从“正在准备”直接停下也算放完（读歌出错停下的不算）：歌尾后面静的那一秒里暂停再接着放
+        // （来电话、拔耳机、系统换了输出、这时候打开单曲循环也一样），是从歌尾重新排的；后面没有东西可排，
+        // 它不经过“在放”就停了。不认这一种的话，单曲循环、专辑循环、后面还在云上没取的歌，就都停在这里不动了
+        if before == .playing || (local && before == .preparing && s.error == nil), s.phase == .idle, !idle, fetching == nil, !old { ended() }
         // （手机自己出声时，换歌的那一下要是正好在等下一首转出来，报来的是“正在准备”，等它响了再往前取）
         // （手机自己出声时，暂停着不排“过一会儿再取”：接着放了再看）
         if moved || before == .preparing || (local && before == .paused), s.phase == .playing, fetching == nil, !old { prefetch() }
@@ -518,6 +546,18 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let s = speaker
         lock.unlock()
         return s.debugRanDry()
+    }
+    func speakerSilence(_ key: String) -> Int {
+        lock.lock()
+        let s = speaker
+        lock.unlock()
+        return s.debugSilence(key)
+    }
+    func speakerGap(_ key: String) -> Double? {
+        lock.lock()
+        let s = speaker
+        lock.unlock()
+        return s.debugGap(key)
     }
     #endif
 
@@ -870,8 +910,8 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         let tw = there.map { twins($0.list, lib: $0.lib, phone: all) }
         var out: [[String: Any]] = []
         for a in all {
-            // 边放边取、一首都还没取到的：电脑在就照常列，电脑不在就放不了，不列
-            if a.kind == .downloaded, a.auto == true, a.lib != there?.lib, !a.tracks.contains(where: { $0.known }) { continue }
+            // 以前的版本里边放边取留下的：现在不再从电脑取歌，开 App 时就清掉了（Store.init），清完之前也不列
+            if a.kind == .downloaded, a.auto == true { continue }
             var d = brief(a)
             dress(&d, a, tw)
             out.append(d)

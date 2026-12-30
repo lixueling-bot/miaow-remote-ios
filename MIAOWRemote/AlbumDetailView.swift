@@ -305,13 +305,12 @@ struct AlbumDetailView: View {
     private func across(from was: String, to now: String) -> Int64? {
         let n = nowId
         if now == "phone" {
-            // 电脑 → 手机直连：电脑的专辑在手机的专辑墙上是负号（PhonePlayer.answer）；手机里有这张的话，它回的就是手机里的那张。
-            // 电脑上的播放器太旧、报不出曲库编号的，手机那边看不到它的专辑
-            return was != "pc" && n > 0 ? -n : nil
+            // 电脑 → 手机当播放机：播放机只放手机里的歌。这张从这台电脑下载过，就换成手机里的那一份；没下载过，这页退回去
+            guard n > 0, let a = phone.downloaded(lib: was, remote: n), a.auto != true else { return nil }
+            return a.id
         }
         guard was == "phone" else { return nil }        // 换了一台电脑
-        if n < 0 { return -n }                          // 墙上那张电脑的专辑：回到电脑那边就是它本来的号
-        // 手机里从这台电脑下载的（边放边取的也是）：电脑上的那一张。手机上文件夹里的，电脑上没有
+        // 手机里从这台电脑下载的：电脑上的那一张。手机上文件夹里的，电脑上没有
         if let a = phone.album(n), a.kind == .downloaded, let r = a.remoteId, a.lib != nil, a.lib == store.info?.lib { return r }
         return nil
     }

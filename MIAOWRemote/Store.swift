@@ -50,6 +50,9 @@ final class Store: ObservableObject {
     private var cameByCable = false         // 这次手机直连是插线时自动切过来的（不是自己点的）
     private var localByHand = false         // 没插转盘时自己点进来的（要手机自己出声），或者插着也选了手机自己的声音：不自动回电脑
     private var cableSeen = false           // 上一秒转盘是不是接着（只为了记一笔）
+    private var hushed = false              // 这次手机直连里，电脑那边问到过了（没在放，或者请它暂停成了）：不再问
+    private var hushing = false             // 正在问
+    private var hushAPI: API?               // 问它用的（留着，不每点一次新开一个）
     var followsCable = true                 // 自检时先关掉，免得测到一半自己切过去
 
     private var poll: Task<Void, Never>?
@@ -65,6 +68,8 @@ final class Store: ObservableObject {
             UserDefaults.standard.set(server, forKey: "server")
         }
         if let u = API.normalize(server) { api = API(base: u) }
+        // 以前的版本里，转盘接在手机上时点过电脑里的专辑，取过来的歌会留在手机上。现在播放机只放手机里的歌，那些用不上了：清掉
+        if PhoneLibrary.enabled { DispatchQueue.global(qos: .utility).async { PhoneLibrary.shared.clearBorrowed() } }
         watchCable()
     }
 
@@ -98,8 +103,10 @@ final class Store: ObservableObject {
     func startPhone(byCable: Bool = false) {
         guard PhoneMode.available, !isPhone, !switching else { return }
         if let a = api, !a.isLocal { computer = server }
-        PhoneShelf.shared.set(computer: computer, others: alternates)       // 那台电脑还在 Wi-Fi 上的话，它的专辑也上手机的专辑墙
+        // 手机当播放机，放的只是手机里的歌（添加的文件夹、从电脑下载的专辑）：不去看电脑里有什么，也不从电脑取歌。
+        // 电脑的地址只留着两个用处：拔了转盘回去当它的遥控器；刚开始放的时候请它暂停（hushComputer）
         cameByCable = byCable
+        hushed = false
         localByHand = !byCable && !PhoneMode.plugged
         switching = true
         sawCable = false
@@ -123,6 +130,8 @@ final class Store: ObservableObject {
     /// byHand：自己点的。线还插着的话，拔掉之前不再自动切回手机直连（比如想回电脑那边再下载几张）
     func leavePhone(byHand: Bool = true) {
         guard isPhone else { return }
+        DirectLog.add("leaving phone mode: " + (byHand ? "asked on a page, or the transport cannot be driven" : "no transport")
+                      + (PhoneMode.plugged ? ", transport plugged in" : ", no transport plugged in"))
         PhoneShelf.shared.set(computer: nil)
         albumToOpen = nil
         localByHand = false
@@ -253,7 +262,7 @@ final class Store: ObservableObject {
                 }
             }
         } else if plugged, !stayRemote {
-            say(L("转盘接到手机上了，现在由手机直接放"))
+            say(L("转盘接到手机上了，现在放手机里的歌"))
             startPhone(byCable: true)
         }
     }
@@ -432,6 +441,7 @@ final class Store: ObservableObject {
     // ---------- 控制 ----------
     func control(_ path: String, _ body: [String: Any] = [:]) async {
         guard let api = api else { return }
+        if isPhone, path == "/v1/play" || path == "/v1/resume" || (path == "/v1/toggle" && state?.playing != true) { hushComputer() }
         do {
             let r: ControlResult = try await api.post(path, body)
             if let s = r.state { apply(s) }
@@ -447,6 +457,37 @@ final class Store: ObservableObject {
             }
         } catch {
             say(error.localizedDescription)
+        }
+    }
+
+    /// 同一时间只从一个地方出声：转盘接在手机上、在手机上点了放，电脑那边要是还在放，请它暂停。
+    /// 问到了回答（在放、没在放都算）、暂停也请成了，这次手机直连就不再问：之后有人在电脑上又点了播放，那是他要听。
+    /// 没问到（刚插上线网络正在换、电脑没开）或者暂停没请动：不记，下一次点放再来。另起一条线做，不耽误手机这边放
+    private func hushComputer() {
+        guard !hushed, !hushing, PhoneMode.plugged, !PhoneMode.localOnly, let c = computer, let u = API.normalize(c) else { return }
+        hushing = true
+        if hushAPI?.base != u { hushAPI = API(base: u) }
+        guard let a = hushAPI else { hushing = false; return }
+        Task { [weak self] in
+            defer { self?.hushing = false }
+            guard let s: PlayerState = try? await a.get("/v1/state", timeout: 3) else {
+                DirectLog.add("the computer did not answer when asked whether it is playing")
+                return
+            }
+            guard s.playing else {
+                self?.hushed = true
+                DirectLog.add("the computer was asked: it is not playing")
+                return
+            }
+            do {
+                let _: ControlResult = try await a.post("/v1/pause", timeout: 5)
+                self?.hushed = true
+                DirectLog.add("the computer was playing: asked it to pause")
+                self?.say(L("电脑那边已暂停"))
+            } catch {
+                DirectLog.add("the computer was playing and could not be paused")
+                self?.say(L("电脑那边还在放"))
+            }
         }
     }
 
