@@ -19,7 +19,11 @@ final class Store: ObservableObject {
     private var positionS: Double?          // 播放位置单独放，进度条自己每半秒来取
     private var stateTime = Date()
     @Published var linkError: String?         // 连不上时播放栏上显示
-    @Published var albums: [AlbumBrief] = []
+    @Published var albums: [AlbumBrief] = [] {
+        didSet { if albums.isEmpty, !away.isEmpty { away = [] } }     // 墙清空的时候（换播放器、不连了）这一份跟着清
+    }
+    /// 走一面墙、电脑不在的时候：电脑里有、墙上现在没有的专辑（号是墙上的写法）。电脑在就是空的
+    @Published private(set) var away: [AlbumBrief] = []
     @Published var albumsRev = -1
     @Published var albumsError: String?
     @Published private(set) var albumsStamp = 0     // 专辑墙每换一份加一（“分类”那一栏凭它知道该重排了）
@@ -73,6 +77,7 @@ final class Store: ObservableObject {
                 computer = server
                 joined = true
                 PhoneMode.set(joined: true)
+                PhoneShelf.shared.set(gentle: true)
                 PhoneShelf.shared.set(computer: server, others: alternates)
                 api = API(base: PhoneMode.url)
             } else {
@@ -119,6 +124,31 @@ final class Store: ObservableObject {
     var computerAPI: API? { joined ? PhoneShelf.shared.target : (api?.isLocal == false ? api : nil) }
     private var farOn = false               // 走一面墙时：上一秒电脑在不在（它回来了要重新问它是谁）
 
+    /// 电脑不在的时候，敢不敢说它“没开”。手机和它在同一个网里、它不答话，多半是电脑关了或者 MIAOW 没开；
+    /// 手机没连 Wi-Fi、和它不在一个网里，就只说连不上
+    var awayUnsure: Bool {
+        guard let (mine, mask) = Discovery.localNet() else { return true }
+        let host = (PhoneShelf.shared.address.flatMap { URL(string: $0) } ?? API.normalize(server))?.host
+        guard let ip = ConnectDiagnosis.ip(host), ip >> 24 != 127 else { return false }      // 写的是电脑名：比不了，当作在一个网里
+        return ip & mask != mine & mask
+    }
+    /// 墙顶那一行
+    var awayLine: String {
+        awayUnsure ? L("连不上电脑，电脑里的 \(away.count) 张暂时不在墙上。") : L("电脑没开，电脑里的 \(away.count) 张暂时不在墙上。")
+    }
+    /// 点了灰着的专辑说的那一句
+    var awayTap: String { awayUnsure ? L("连不上电脑，连上了就能放") : L("电脑没开，开了 MIAOW 就能放") }
+    /// 搜索、分类最后那一行：电脑里对得上的还有 n 张
+    func awayMore(_ n: Int) -> String { awayUnsure ? L("电脑里还有 \(n) 张，连不上电脑") : L("电脑里还有 \(n) 张，电脑没开") }
+
+    /// 界面上开着的专辑页（开着的时候，电脑不在了也先不收墙）。每一页凭自己的号来说开了、关了，说重了也不会数错
+    private var pages = Set<UUID>()
+    func albumPage(_ key: UUID, open: Bool) {
+        if open { pages.insert(key) } else { pages.remove(key) }
+        PhoneShelf.shared.hold(!pages.isEmpty)
+    }
+    private var awayRev = -1                // 走一面墙、状态问不到的时候：上次照哪一版重取的墙
+
     private static func joinable(_ i: ServerInfo) -> Bool {
         oneWall && PhoneMode.available && i.offline == 1 && i.lib?.isEmpty == false
     }
@@ -127,6 +157,7 @@ final class Store: ObservableObject {
         if joined != on { joined = on }
         UserDefaults.standard.set(on, forKey: "joined")
         PhoneMode.set(joined: on)
+        PhoneShelf.shared.set(gentle: on)
     }
 
     /// 进手机直连之前连着的那台电脑：退出手机直连就回到它
@@ -292,6 +323,7 @@ final class Store: ObservableObject {
     func forget() {
         stop()
         PhoneShelf.shared.set(computer: nil)
+        PhoneShelf.dropSaved()
         if phoneOn { PhoneMode.leave(); phoneOn = false }
         setJoined(false)
         computer = nil
@@ -404,6 +436,12 @@ final class Store: ObservableObject {
             guard self.api === api else { return }      // 上一台没答上，和现在这台无关
             let note = lostNote ?? error.localizedDescription
             if !relocating, linkError != note { linkError = note }
+            // 墙变了没有是凭状态里的版本号知道的。电脑不在，状态就问不到了，可墙还会变（电脑的专辑过一会儿要收起来，
+            // 手机里的也可能添了、删了）：这时直接看版本
+            if joined {
+                let r = PhoneLibrary.shared.revision + PhoneShelf.shared.revision
+                if r != awayRev { awayRev = r; Task { await reloadAlbums() } }
+            }
             fails += 1
             // 连着 3 次（约 3 秒）连不上：多半是电脑换了 IP，去找它。找不到的话 30 秒后再找
             if fails >= 3, !relocating, Date().timeIntervalSince(lastRelocate) > 30 {
@@ -524,6 +562,7 @@ final class Store: ObservableObject {
             do {
                 let page: AlbumsPage = try await api.get("/v1/albums", ["sort": sort], timeout: 20)
                 albums = page.albums
+                if away != page.away ?? [] { away = page.away ?? [] }
                 albumsStamp += 1
                 albumsRev = page.rev ?? 0
                 albumsError = nil

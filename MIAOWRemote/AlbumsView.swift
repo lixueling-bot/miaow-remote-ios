@@ -8,6 +8,7 @@ struct AlbumsView: View {
     @Environment(\.dynamicTypeSize) private var type
     @State private var filter = ""
     @State private var recent: [AlbumBrief] = []
+    @State private var showAway = false
     @Environment(\.navPath) private var path
     @State private var shotAlbum: Int64? = {
         let v = UserDefaults.standard.integer(forKey: "shotAlbum")   // 截图自检用：-shotAlbum 12
@@ -26,8 +27,17 @@ struct AlbumsView: View {
         return hSize == .regular ? (big ? 220 : 160) : (big ? 160 : 120)
     }
 
+    /// 电脑不在的时候，电脑里对得上现在这几个字的专辑有几张（没在找就是 0）
+    private var awayMatches: Int {
+        let q = filter.trimmingCharacters(in: .whitespaces)
+        guard store.joined, !q.isEmpty else { return 0 }
+        return store.away.filter { ($0.title ?? "").localizedCaseInsensitiveContains(q) || ($0.artist ?? "").localizedCaseInsensitiveContains(q) }.count
+    }
+
     var body: some View {
         ScrollView {
+            // 电脑不在：墙上只有现在能放的，顶上说一声电脑里的那些去哪了
+            if filter.isEmpty, store.joined, !store.away.isEmpty { awayNote }
             if filter.isEmpty, !recent.isEmpty {
                 recentShelf
                 if !store.albums.isEmpty {
@@ -39,7 +49,7 @@ struct AlbumsView: View {
 
             if let e = store.albumsError, store.albums.isEmpty {
                 NoteView(icon: "wifi.exclamationmark", text: e) { Task { await store.reloadAlbums() } }
-            } else if store.albums.isEmpty, store.isPhone, store.albumsRev >= 0 {
+            } else if store.albums.isEmpty, store.isPhone || store.joined, store.albumsRev >= 0 {
                 NoteView(icon: "iphone", text: L("手机里还没有歌。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。"))
             } else if store.albums.isEmpty {
                 ProgressView().padding(60)
@@ -47,9 +57,19 @@ struct AlbumsView: View {
                 AlbumWall(albums: shown)
                     .padding(.horizontal)
                     .padding(.bottom, 20)
+                    // 墙正被滑着：告诉那边一声，电脑不在了也等停下来再收墙
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { _ in
+                        if store.joined { PhoneShelf.shared.stir() }
+                    }
+            }
+            if awayMatches > 0 {
+                Text(verbatim: store.awayMore(awayMatches)).font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal).padding(.bottom, 20)
             }
         }
         .navigationTitle("专辑")
+        .sheet(isPresented: $showAway) { AwayAlbumsView().environmentObject(store) }
         .onAppear { if let a = shotAlbum { shotAlbum = nil; path.wrappedValue.append(AlbumRoute(id: a)) } }
         .searchable(text: $filter, prompt: "在专辑墙里找")
         .toolbar {
@@ -63,6 +83,15 @@ struct AlbumsView: View {
         // 换了一张专辑在放、资料改过、换了播放器，就重排一次；同一张里换歌顺序不变，不用问
         .task(id: "\(store.server)|\(store.albumsRev)|\(store.state?.track?.albumId ?? 0)") { await loadRecent() }
         .task { if store.albums.isEmpty { await store.reloadAlbums() } }
+    }
+
+    private var awayNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(verbatim: store.awayLine).font(.footnote).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("看看") { showAway = true }.font(.footnote)
+        }
+        .padding(.horizontal).padding(.top, 8)
     }
 
     private var recentShelf: some View {
@@ -84,14 +113,68 @@ struct AlbumsView: View {
 
     /// 放过的专辑，最后放的在最前，一张只出现一次。播放器一次最多给最近 500 首
     private func loadRecent() async {
-        guard let api = store.api, let plays: [HistoryItem] = try? await api.get("/v1/history", ["n": "500"]) else { return }
+        guard let api = store.api else { return }
         let known = Dictionary(store.albums.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // 走一面墙时这一排只摆墙上现在有的：电脑不在，它的专辑这会儿放不了，不在墙上，也不留在这一排里
+        let wallOnly = store.joined
+        guard let plays: [HistoryItem] = try? await api.get("/v1/history", ["n": "500"]) else {
+            if wallOnly, !Task.isCancelled {
+                let l = recent.filter { known[$0.id] != nil }
+                if l != recent { recent = l }
+            }
+            return
+        }
         var seen = Set<Int64>()
         let list: [AlbumBrief] = plays.compactMap { p in
             guard let id = p.track.albumId, seen.insert(id).inserted else { return nil }
+            if wallOnly { return known[id] }
             return known[id] ?? AlbumBrief(id: id, title: p.track.album, artist: p.track.artist, cover: p.track.cover)
         }
         if !Task.isCancelled, list != recent { recent = list }
+    }
+}
+
+/// 电脑不在的时候，电脑里有、墙上暂时没有的专辑：灰着列出来，只是看看，点了说一句为什么放不了。电脑回来了这一页自己收起来
+struct AwayAlbumsView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var said: String?
+    @State private var hide: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(store.away) { a in
+                        Button { say(store.awayTap) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(a.name).foregroundStyle(.secondary).lineLimit(2)
+                                let sub = [a.artist, a.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                                if !sub.isEmpty { Text(sub).font(.caption).foregroundStyle(.tertiary).lineLimit(1) }
+                            }
+                        }
+                    }
+                } header: {
+                    Text(verbatim: store.awayLine).textCase(nil)
+                }
+            }
+            .navigationTitle("电脑里的专辑")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            // 这一页盖在主界面上面，主界面的轻提示露不出来：自己摆一个
+            .overlay(alignment: .top) { if let t = said { ToastView(text: t).padding(.top, 8) } }
+            .animation(.easeOut(duration: 0.2), value: said)
+        }
+        .onChange(of: store.away.isEmpty) { if $0 { dismiss() } }
+    }
+
+    private func say(_ text: String) {
+        said = text
+        hide?.cancel()
+        hide = Task {
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if !Task.isCancelled { said = nil }
+        }
     }
 }
 

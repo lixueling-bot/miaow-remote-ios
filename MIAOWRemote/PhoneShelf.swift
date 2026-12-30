@@ -33,6 +33,11 @@ final class PhoneShelf: @unchecked Sendable {
     private var hurry = false                   // 下一眼不管隔了多久，曲库变了就重取清单（刚在手机上改了它的资料、封面）
     private var busy = false                    // 正在看它（不叠着看）
     private var quick = true                    // 手机没在自己放歌（当遥控器）：它的曲库一变就重取清单；手机自己放歌时最多 30 秒一次
+    // 上次见到它时留在手机上的那份清单和归类字段：刚打开 App、电脑关着的时候，凭它说“电脑里的 N 张暂时不在墙上”
+    private var last: (lib: String, list: [[String: Any]], tags: [Int64: [String: Any]])?
+    private var gentle = false                  // 走一面墙：收墙要挑时候（下面两样）。老办法里电脑一不在就收
+    private var held = false                    // 界面上开着专辑页：这时不收墙
+    private var stirred = Date.distantPast      // 专辑墙上次被滑动是什么时候：正滑着也不收
 
     /// 连不上以后，它的专辑还在墙上留多久（Wi-Fi 晃一下不算）。自检里会改短
     static var linger: TimeInterval = 60
@@ -64,6 +69,7 @@ final class PhoneShelf: @unchecked Sendable {
         offAt = nil
         lingered = false
         hurry = false
+        last = url.flatMap { PhoneShelf.saved(for: $0) }
         if online { online = false }
         changes += 1
         guard api != nil else { return }
@@ -291,7 +297,9 @@ final class PhoneShelf: @unchecked Sendable {
             if fails >= 2, online { online = false; greeted = false; offAt = Date() }
             // 一上来就连不上（刚打开 App，电脑关着）：没有清单可留，直接算收过了
             if fails >= 2, !online, offAt == nil { offAt = Date(); lingered = true; changes += 1 }
-            if let t = offAt, !lingered, Date().timeIntervalSince(t) >= PhoneShelf.linger { lingered = true; changes += 1 }
+            // 过了一分钟也挑个时候收：用户正滑着墙、开着专辑页的时候不动它（这里 10 秒看一眼，下一眼再说）
+            let calm = !gentle || (!held && Date().timeIntervalSince(stirred) >= 3)
+            if let t = offAt, !lingered, calm, Date().timeIntervalSince(t) >= PhoneShelf.linger { lingered = true; changes += 1 }
         }
     }
 
@@ -301,8 +309,71 @@ final class PhoneShelf: @unchecked Sendable {
     /// 连不上那台电脑已经过了一分钟（或者这一轮一上来就连不上）：墙上现在没有它的专辑
     var away: Bool { lock.lock(); defer { lock.unlock() }; return api != nil && !online && lingered }
 
-    /// 它不在的时候，上次见到的专辑清单（专辑号还是电脑上的）。“电脑里的 N 张暂时不在墙上”用
-    func missed() -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return api != nil && !online && lingered ? list : [] }
+    /// 它不在的时候，上次见到的专辑清单和归类字段（专辑号还是电脑上的）。“电脑里的 N 张暂时不在墙上”用。
+    /// 这次打开 App 见过它，就是那时的；一直没见到，是上次留在手机上的那份。它在、从没见过它，就是 nil
+    func missed() -> (lib: String, list: [[String: Any]], tags: [Int64: [String: Any]])? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard api != nil, !online, lingered else { return nil }
+        if let l = libId, !list.isEmpty { return (l, list, tagList) }
+        return last
+    }
+
+    /// 走不走一面墙（Store 说的）：走，收墙就挑用户没在滑、没开着专辑页的时候
+    func set(gentle g: Bool) { lock.lock(); gentle = g; lock.unlock() }
+
+    /// 界面上开着专辑页（开着的时候不收墙）
+    func hold(_ on: Bool) { lock.lock(); held = on; lock.unlock() }
+
+    /// 专辑墙刚被滑了一下
+    func stir() { lock.lock(); stirred = Date(); lock.unlock() }
+
+    // ---------- 留一份在手机上 ----------
+
+    private static let briefKeys = ["id", "title", "artist", "year", "tracks", "duration_s"]
+    private static let tagKeys = ["artist", "composers", "conductors", "performers", "labels", "genre", "instrument"]
+    private static var file: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("phone", isDirectory: true).appendingPathComponent("shelf.json")
+    }
+
+    /// 清单取到了新的一份：存起来（只留名字这几样和归类字段）。地址是 Store 给的那个，下次打开 App 凭它对上
+    private func save() {
+        lock.lock()
+        let at = first, l = libId, albums = list, tags = tagList
+        lock.unlock()
+        guard let u = at, let lib = l else { return }
+        let rows = albums.map { b -> [String: Any] in
+            var x: [String: Any] = [:]
+            for k in PhoneShelf.briefKeys where b[k] != nil && !(b[k] is NSNull) { x[k] = b[k] }
+            if let id = (b["id"] as? NSNumber)?.int64Value, let t = tags[id] {
+                var y: [String: Any] = [:]
+                for k in PhoneShelf.tagKeys where t[k] != nil && !(t[k] is NSNull) { y[k] = t[k] }
+                if !y.isEmpty { x["tags"] = y }
+            }
+            return x
+        }
+        let o: [String: Any] = ["address": u.absoluteString, "lib": lib, "albums": rows]
+        guard let d = try? JSONSerialization.data(withJSONObject: o) else { return }
+        let f = PhoneShelf.file
+        try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? d.write(to: f, options: .atomic)
+    }
+
+    private static func saved(for url: URL) -> (lib: String, list: [[String: Any]], tags: [Int64: [String: Any]])? {
+        guard let d = try? Data(contentsOf: file), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+              o["address"] as? String == url.absoluteString, let lib = o["lib"] as? String, let rows = o["albums"] as? [[String: Any]] else { return nil }
+        var tags: [Int64: [String: Any]] = [:]
+        let list = rows.map { r -> [String: Any] in
+            var x = r
+            if let t = x.removeValue(forKey: "tags") as? [String: Any], let id = (r["id"] as? NSNumber)?.int64Value { tags[id] = t }
+            return x
+        }
+        return (lib, list, tags)
+    }
+
+    /// 不连这台电脑了：留的那份也不要了
+    static func dropSaved() { try? FileManager.default.removeItem(at: file) }
 
     /// 看一眼电脑：在不在、曲库变了没有。变了就把专辑清单重取一份。回 true = 电脑在
     private func refresh(_ a: API, _ mine: Int) async -> Bool {
@@ -340,6 +411,7 @@ final class PhoneShelf: @unchecked Sendable {
             ok = true
         }
         seen(mine, ok: ok, lib: lib, rev: rev, fresh: fresh, canTag: canTag, tags: tags, info: info)
+        if ok, fresh != nil { save() }
         return ok
     }
 

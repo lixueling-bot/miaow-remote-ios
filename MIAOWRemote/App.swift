@@ -122,8 +122,9 @@ struct MainView: View {
         }
         .fullScreenCover(isPresented: $showNowPlaying) { NowPlayingView().environmentObject(store) }
         // 电脑在出声时点了只在手机里的专辑：电脑放不了它，问一句
-        .confirmationDialog("这张专辑只在手机里", isPresented: Binding(get: { store.phoneOnly != nil }, set: { if !$0 { store.phoneOnly = nil } }),
-                            titleVisibility: .visible, presenting: store.phoneOnly) { p in
+        // （用居中的提示框：宽屏上从下面升起来的那种会变成一个小气泡，没有“取消”，还挡着播放栏）
+        .alert("这张专辑只在手机里", isPresented: Binding(get: { store.phoneOnly != nil }, set: { if !$0 { store.phoneOnly = nil } }),
+               presenting: store.phoneOnly) { p in
             Button("用手机放") { store.playOnPhone(p) }
             if p.canSend { Button("存到电脑再放") { store.sendThenPlay(p) } }
             Button("取消", role: .cancel) {}

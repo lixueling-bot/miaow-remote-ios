@@ -776,6 +776,7 @@ enum PhoneSelfTest {
         // ---- 4. 电脑回来了：点另一张专辑页上的一首 ----
         log("DESKTOP up")
         check(await wait(45) { onWall(-two.id) }, "the computer is back: its album is on the wall again")
+        check(await wait(5) { store.away.isEmpty }, "and nothing is listed as missing any more")
         guard let p4 = await page(-two.id), p4.tracks.count >= 3 else { check(false, "the other album's page"); return }
         asked = Date()
         await store.playTrack(p4.tracks[1].id)
@@ -879,7 +880,8 @@ enum PhoneSelfTest {
         await store.reloadAlbums()
         check(await wait(15) { onWall(-one.id) && onWall(-two.id) && onWall(own.id) }, "as a remote, the wall has the computer's two albums and the phone's own")
         log("on the wall: " + store.albums.map { "\($0.id) \($0.name)" }.joined(separator: ", "))
-        check(!store.albums.contains { $0.id == one.id || $0.id == two.id }, "the computer's albums are there once, under negative numbers")
+        // 手机自己的专辑有自己的正号，也可能是 1、2：凭名字分开
+        check(!store.albums.contains { ($0.id == one.id && $0.title == one.title) || ($0.id == two.id && $0.title == two.title) }, "the computer's albums are there once, under negative numbers")
         let shown = store.album(-one.id)
         check(shown?.cover != nil && shown?.tracks == one.tracks && shown?.title == one.title, "with the name, cover and number of songs the computer gives")
         let p1 = await page(-one.id)
@@ -1016,16 +1018,27 @@ enum PhoneSelfTest {
         store.leavePhone()
         check(await wait(6) { !store.isPhone && store.state != nil }, "back to the computer as the player")
 
-        // ---- 9. 电脑不在了：说一声；它的专辑过一会儿才从墙上收起来；这时点手机里的专辑不问 ----
+        // ---- 9. 电脑不在了：说一声；它的专辑过一会儿才从墙上收起来（开着专辑页的时候不收）；墙顶说还有几张；这时点手机里的专辑不问 ----
+        check(store.away.isEmpty, "while the computer is there, nothing is listed as missing from the wall")
+        NotificationCenter.default.post(name: show, object: "album \(own.id)")       // 开着一张专辑页
+        await sleep(1.5)
         log("DESKTOP down")
         check(await wait(20) { store.linkError != nil }, "the computer goes away: the play bar says it cannot be reached (\(store.linkError ?? "-"))")
         check(await wait(45) { PhoneShelf.shared.computer == nil }, "the phone notices")
         let noticed = Date()
         await sleep(8)
         check(onWall(-two.id), "for the first moments its albums stay on the wall (20 s in this run, 60 s normally)")
-        check(await wait(50) { !onWall(-two.id) && !onWall(-one.id) }, "then they leave the wall")
-        log("left the wall \(f1(Date().timeIntervalSince(noticed))) s after the phone noticed")
+        await sleep(27)
+        check(onWall(-two.id) && onWall(-one.id), "35 s on they are still there: the wall is left alone while an album page is open")
+        NotificationCenter.default.post(name: show, object: "albums")                // 回到墙上
+        let back = Date()
+        check(await wait(40) { !onWall(-two.id) && !onWall(-one.id) }, "back on the wall, they leave it")
+        log("left the wall \(f1(Date().timeIntervalSince(noticed))) s after the phone noticed, \(f1(Date().timeIntervalSince(back))) s after the album page was closed")
         check(onWall(own.id) && onWall(mine.id), "the phone's own album and the fetched one stay")
+        check(await wait(5) { store.away.map { $0.id } == [-two.id] }, "the line on top of the wall counts what is missing: the computer's other album, not the one the phone has (\(store.away.map { $0.id }))")
+        log("the line: \(store.awayLine)")
+        let lost: SearchPage? = try? await front.get("/v1/search", ["q": String(two.name.prefix(2))])
+        check(lost?.away == 1 && lost?.albums.contains(where: { $0.id == -two.id }) == false, "searching for it finds nothing to play and says one more is on the computer (\(lost?.away ?? 0))")
         await store.playAlbum(own.id)
         check(store.phoneOnly == nil && store.isPhone, "picking the phone's album with the computer away: no question, the phone plays")
         check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.albumId == own.id }, "it plays (\(state()))")
@@ -1035,6 +1048,7 @@ enum PhoneSelfTest {
         // ---- 10. 电脑回来了 ----
         log("DESKTOP up")
         check(await wait(45) { onWall(-two.id) }, "the computer is back: its album is on the wall again")
+        check(await wait(5) { store.away.isEmpty }, "and nothing is listed as missing any more")
         check(store.state?.playing == true, "the phone's music went on (\(state()))")
         check(store.info?.lib == libId, "it is still the same computer")
         await store.stopPlay()

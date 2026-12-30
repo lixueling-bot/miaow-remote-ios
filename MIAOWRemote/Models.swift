@@ -187,6 +187,7 @@ struct AlbumsPage: Codable {
     var total: Int?
     var offset: Int?
     var albums: [AlbumBrief]
+    var away: [AlbumBrief]?     // 走一面墙、电脑不在的时候：电脑里有、墙上现在没有的专辑
 }
 
 struct ArtistItem: Codable, Identifiable, Hashable {
@@ -205,6 +206,7 @@ struct SearchPage: Codable {
     var artists: [ArtistItem]
     var albums: [AlbumBrief]
     var tracks: [Track]
+    var away: Int?              // 走一面墙、电脑不在的时候：电脑里对得上的专辑还有几张
 }
 
 struct Slot: Codable, Identifiable {

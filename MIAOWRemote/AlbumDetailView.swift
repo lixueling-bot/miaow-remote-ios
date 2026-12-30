@@ -16,6 +16,7 @@ struct AlbumDetailView: View {
     private var nowId: Int64 { moved ?? albumId }
     @State private var album: AlbumDetail?
     @State private var error: String?
+    @State private var pageKey = UUID()     // 这一页自己的号：开着的时候告诉 Store（电脑不在了，开着专辑页先不收墙）
     @State private var showEdit = false
     @State private var showIdentify = UserDefaults.standard.bool(forKey: "shotIdentify")   // 截图自检用
     @State private var photo: PhotosPickerItem?
@@ -42,6 +43,8 @@ struct AlbumDetailView: View {
         // 标题一开始就要有字：空着的话系统先不留标题栏的位置，取到名字后标题栏才冒出来，整页往下掉一截
         .navigationTitle(album?.name ?? store.album(nowId)?.name ?? " ")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { store.albumPage(pageKey, open: true) }
+        .onDisappear { store.albumPage(pageKey, open: false) }
         // 手机直连时菜单里只有“从手机移除”；文件夹里的专辑连这一项也没有，就不放菜单
         .toolbar { ToolbarItem(placement: .primaryAction) { if let a = album, !(manageId(a) == nil && phoneItem(a) == .none) { menu(a) } } }
         .sheet(isPresented: $showEdit) {

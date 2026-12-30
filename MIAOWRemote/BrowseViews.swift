@@ -49,6 +49,8 @@ struct SearchView: View {
                         }
                     }
                 }
+                // 电脑不在：它那边对得上的专辑不在墙上，最后说一句还有几张
+                if let n = p.away, n > 0 { Text(verbatim: store.awayMore(n)).font(.footnote).foregroundStyle(.secondary) }
             } else if let e = error {
                 NoteView(icon: "exclamationmark.triangle", text: e)
             } else {

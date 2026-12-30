@@ -210,7 +210,7 @@ struct NowPlayingControls: View {
                     row("square.and.arrow.down", "正在准备", p.name)
                 }
                 if let n = s?.nextPick {
-                    row("text.line.first.and.arrowtriangle.forward", "下一首", n.name + (n.artist.map { " · " + $0 } ?? ""))
+                    row("text.line.first.and.arrowtriangle.forward", "下一首", n.name + (n.artist.flatMap { $0.isEmpty ? nil : " · " + $0 } ?? ""))
                 } else if let n = s?.nextName {
                     row("text.line.first.and.arrowtriangle.forward", "下一首", n)
                 }
