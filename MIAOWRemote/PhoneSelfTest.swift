@@ -29,6 +29,7 @@ enum PhoneSelfTest {
         let joined = UserDefaults.standard.bool(forKey: "selfTestJoined")
         if !joined {
             Store.oneWallForced = false
+            PhoneShelf.linger = 0                   // 老办法里电脑一不在，它的专辑马上从墙上收起来
             if store.joined { store.forget() }      // 上一次跑的是一面墙，留着那台电脑：从头来
         }
         let cable = UserDefaults.standard.bool(forKey: "selfTestCable")
@@ -42,7 +43,8 @@ enum PhoneSelfTest {
         let groups = UserDefaults.standard.bool(forKey: "selfTestGroups")
         let background = UserDefaults.standard.bool(forKey: "selfTestBackground")
         Task {
-            if background { await runBackground(store) }
+            if joined { await runJoined(store, desktop: desktop) }
+            else if background { await runBackground(store) }
             else if groups { await runGroups(store, desktop: desktop) }
             else if wall { await runWall(store, desktop: desktop) }
             else if covers { await runCovers() }
@@ -836,6 +838,195 @@ enum PhoneSelfTest {
             check(bad == nil, "every song of it decodes to the audio the desktop prepared (frame count and SHA)" + (bad.map { ": " + $0 } ?? ""))
         }
         lib.remove(album: other.id)
+    }
+
+    /// 第十三种跑法（-selfTestJoined 1；电脑的替身和 -selfTestWall 那次一样有两张专辑，外面的脚本看到 DESKTOP down / DESKTOP up 就关、开它。
+    /// 这次它还要会放歌：/v1/play、/v1/toggle、/v1/pause、/v1/stop 照实回在 /v1/state 里；会改资料：/v1/album/edit，改了曲库版本要加一）：
+    /// 一面墙。连着电脑时 App 始终问手机这边：当遥控器时墙上也有手机里的专辑，电脑的专辑照旧由电脑放；
+    /// 转盘插到手机上只换出声的地方，墙和开着的专辑页不动；只在手机里的专辑点了放先问一句；
+    /// 电脑不在了，它的专辑过一会儿才从墙上收起来，这时点手机里的专辑不问、直接由手机放
+    private static func runJoined(_ store: Store, desktop: String) async {
+        let lib = PhoneLibrary.shared
+        log("start (one wall), desktop \(desktop), direct \(UserDefaults.standard.string(forKey: "shotDirect") ?? "-")")
+        guard PhoneMode.available else { log("this build has no direct module: skipped"); return }
+        PhoneShelf.linger = 20
+        store.forget()
+        guard let own = await ownAlbum(lib) else { return }
+        guard let u = API.normalize(desktop) else { check(false, "the desktop's address"); return }
+        // 直接问那台假电脑：看它那边到底怎么样了
+        let far = API(base: u)
+        func farState() async -> PlayerState? { try? await far.get("/v1/state", timeout: 4) }
+        func farAlbum(_ id: Int64) async -> AlbumDetail? { try? await far.get("/v1/album", ["id": String(id)]) }
+        func onWall(_ id: Int64) -> Bool { store.albums.contains { $0.id == id } }
+        func page(_ id: Int64) async -> AlbumDetail? {
+            guard let api = store.api else { return nil }
+            return try? await api.get("/v1/album", ["id": String(id)])
+        }
+        func state() -> String { "\(store.state?.state ?? "-") / \(store.state?.output ?? "-") / \(store.state?.track?.title ?? "-")" }
+        func hushes() -> Int { DirectLog.text().components(separatedBy: "the computer was playing: asked it to pause").count - 1 }
+
+        // ---- 1. 连上电脑：走一面墙 ----
+        do { try await store.connect(desktop) } catch { check(false, "connect to the desktop player: \(error.localizedDescription)"); return }
+        check(store.joined && store.api?.isPhone == true && !store.isPhone, "connected to a desktop that prepares songs for the phone: the app asks the phone-side front, and the computer is the player")
+        guard let libId = store.info?.lib, let front = store.api else { check(false, "the front passes on the computer's library id"); return }
+        check(store.info?.offline == 1 && store.hasComputer && store.server == u.absoluteString, "the info shown is the computer's (\(store.info?.host ?? "-"), \(store.info?.build ?? "-"))")
+        check(UserDefaults.standard.bool(forKey: "joined"), "and it is remembered for the next launch")
+        guard let listed: AlbumsPage = try? await far.get("/v1/albums", ["sort": "title"]), listed.albums.count >= 2 else { check(false, "the desktop has two albums"); return }
+        let one = listed.albums[0], two = listed.albums[1]
+        for a in lib.albums where a.kind == .downloaded && a.lib == libId { lib.remove(album: a.id) }
+
+        // ---- 2. 当遥控器：墙上是电脑的两张（负号）加手机里的 ----
+        await store.reloadAlbums()
+        check(await wait(15) { onWall(-one.id) && onWall(-two.id) && onWall(own.id) }, "as a remote, the wall has the computer's two albums and the phone's own")
+        log("on the wall: " + store.albums.map { "\($0.id) \($0.name)" }.joined(separator: ", "))
+        check(!store.albums.contains { $0.id == one.id || $0.id == two.id }, "the computer's albums are there once, under negative numbers")
+        let shown = store.album(-one.id)
+        check(shown?.cover != nil && shown?.tracks == one.tracks && shown?.title == one.title, "with the name, cover and number of songs the computer gives")
+        let p1 = await page(-one.id)
+        let t1 = p1?.tracks ?? []
+        check(p1?.id == -one.id && t1.count == (one.tracks ?? -1) && t1.allSatisfy({ $0.id < 0 && $0.albumId == -one.id }),
+              "its album page is the computer's own page, numbers written the wall's way (\(t1.count) songs)")
+        guard t1.count >= 3 else { check(false, "the album has three songs"); return }
+        let pic = try? await front.data(front.coverURL(album: -one.id, size: 300, rev: p1?.cover))
+        check(pic.flatMap { UIImage(data: $0) } != nil, "its cover comes through the front")
+        let found: SearchPage? = try? await front.get("/v1/search", ["q": String(two.name.prefix(2))])
+        check(found?.albums.contains(where: { $0.id == -two.id }) == true, "searching finds the computer's album")
+        let mineToo: SearchPage? = try? await front.get("/v1/search", ["q": own.title])
+        check(mineToo?.albums.contains(where: { $0.id == own.id }) == true, "and the phone's own album (\(mineToo?.albums.count ?? -1) albums for its name)")
+        check(await wait(6) { store.state != nil && store.linkError == nil }, "the state comes from the computer (\(state()))")
+        await shot("30-joined-wall", page: "albums")
+
+        // ---- 3. 点电脑的专辑：电脑放 ----
+        await store.playAlbum(-one.id)
+        check(await wait(8) { store.state?.playing == true && store.state?.track?.albumId == -one.id }, "picking the computer's album: the state shows it playing, numbers the wall's way (\(state()))")
+        var fs = await farState()
+        check(fs?.playing == true && fs?.track?.albumId == one.id, "and it is the computer that plays it (\(fs?.state ?? "-"), album \(fs?.track?.albumId ?? 0))")
+        check(!store.isPhone && lib.downloaded(lib: libId, remote: one.id) == nil, "the phone did not take over and fetched nothing")
+        await store.playTrack(t1[1].id)
+        check(await wait(8) { store.state?.track?.id == t1[1].id }, "picking one of its songs (\(state()))")
+        fs = await farState()
+        check(fs?.track?.id == -t1[1].id, "the computer plays that song (\(fs?.track?.id ?? 0))")
+        await store.toggle()
+        check(await wait(6) { store.state?.state == "paused" }, "pause from the phone (\(state()))")
+        fs = await farState()
+        check(fs?.state == "paused", "the computer is paused (\(fs?.state ?? "-"))")
+        await store.toggle()
+        check(await wait(6) { store.state?.playing == true }, "and goes on again (\(state()))")
+        await shot("31-joined-computer-plays", page: "now")
+
+        // ---- 4. 只在手机里的专辑：电脑放不了，问一句 ----
+        await store.playAlbum(own.id)
+        check(store.phoneOnly?.album == own.id, "picking an album that is only on the phone while the computer plays: a question comes up")
+        check(store.phoneOnly?.canSend == (store.info?.import == 1), "it offers to save the album to the computer when the computer takes folders (import \(store.info?.import ?? 0))")
+        fs = await farState()
+        check(!store.isPhone && fs?.playing == true, "until it is answered nothing changes: the computer goes on playing")
+        await shot("32-joined-phone-only-question", page: "album \(own.id)")
+        store.phoneOnly = nil
+
+        // ---- 5. 转盘插到手机上：只换出声的地方 ----
+        let before = hushes()
+        store.forgetCableChoice()
+        store.followsCable = true
+        check(await wait(8) { store.isPhone }, "the transport is plugged into the phone: the phone becomes the player by itself (toast: \(store.toast ?? "-"))")
+        check(store.api === front && store.joined && store.info?.lib == libId, "the app goes on asking the same front and still knows the computer")
+        check(await wait(15) { store.state?.output == "cart" && (store.state?.status ?? "x").isEmpty }, "transport connected (no notice): \(store.state?.status ?? "-")")
+        check(await wait(8) { onWall(-one.id) && onWall(-two.id) && onWall(own.id) }, "the wall is the same as before")
+        let p2 = await page(-one.id)
+        check(p2?.tracks.count == t1.count, "an album page opened before still answers under the same number")
+        var asked = Date()
+        await store.playAlbum(-one.id)
+        guard let mine = lib.downloaded(lib: libId, remote: one.id) else { check(false, "a pick of the computer's album is now fetched by the phone"); return }
+        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.output == "cart" && store.state?.track?.albumId == mine.id },
+              "the pick sounds from the transport on the phone (\(state()))")
+        log("first sound \(f1(Date().timeIntervalSince(asked))) s after the tap")
+        check(await wait(8) { hushes() > before }, "the computer, which was playing, was asked to pause")
+        fs = await farState()
+        check(fs?.playing != true, "so the two never sound together (the computer: \(fs?.state ?? "-"))")
+        await shot("33-joined-on-transport", page: "now")
+
+        // ---- 6. 插着转盘、手机放着歌，电脑的专辑照样改得了（转给电脑），歌不停 ----
+        let renamed = (two.title ?? "") + " (edited)"
+        func edit(_ id: Int64, _ title: String) async -> String? {
+            do {
+                let _: OkResult = try await front.post("/v1/album/edit", ["id": id, "title": title, "artist": two.artist ?? "", "year": two.year ?? "", "label": "", "genre": ""])
+                return nil
+            } catch { return error.localizedDescription }
+        }
+        let e1 = await edit(-two.id, renamed)
+        check(e1 == nil, "changing the title of the computer's album while the phone plays" + (e1.map { ": " + $0 } ?? ""))
+        let fa = await farAlbum(two.id)
+        check(fa?.title == renamed, "the computer has the new title (\(fa?.title ?? "-"))")
+        check(await wait(20) { store.album(-two.id)?.title == renamed }, "and the wall shows it (\(store.album(-two.id)?.title ?? "-"))")
+        check(store.state?.playing == true && store.state?.track?.albumId == mine.id, "the music goes on (\(state()))")
+        let e2 = await edit(own.id, "x")
+        check(e2 == L("手机里的专辑没有这一项"), "the same for an album of the phone is refused (\(e2 ?? "no error"))")
+        _ = await edit(-two.id, two.title ?? "")
+        check(await wait(20) { store.album(-two.id)?.title == two.title }, "the title is put back")
+
+        // ---- 7. 拔掉转盘：回到电脑出声，墙不动，什么都不自己响 ----
+        store.followsCable = false
+        store.leavePhone(byHand: false)
+        check(!store.isPhone && store.api === front && store.joined, "the transport is unplugged: the computer is the player again, the same front")
+        check(await wait(8) { store.state != nil && store.state?.playing != true && store.state?.output != nil }, "nothing starts by itself (\(state()))")
+        check(await wait(10) { onWall(-one.id) && !onWall(mine.id) && onWall(-two.id) && onWall(own.id) }, "the album fetched meanwhile is on the wall once, as the computer's")
+        let p3 = await page(mine.id)
+        check(p3?.id == -one.id, "its page opened under the phone's number shows the computer's album (\(p3?.id ?? 0))")
+        await store.playAlbum(-one.id)
+        check(await wait(8) { store.state?.playing == true && store.state?.track?.albumId == -one.id }, "a pick now plays on the computer again (\(state()))")
+        fs = await farState()
+        check(fs?.playing == true && !store.isPhone, "the computer plays, the phone does not (\(fs?.state ?? "-"))")
+
+        // ---- 8. 那一问答“用手机放” ----
+        await store.playAlbum(own.id)
+        guard let q = store.phoneOnly else { check(false, "the question comes up again"); return }
+        store.phoneOnly = nil
+        asked = Date()
+        store.playOnPhone(q)
+        check(await wait(60) { store.isPhone && store.state?.playing == true && store.state?.preparing != true && store.state?.track?.albumId == own.id },
+              "answered 'play on the phone': the phone plays the album (\(state()))")
+        log("first sound \(f1(Date().timeIntervalSince(asked))) s after the answer")
+        var quiet = false
+        for _ in 0..<16 where !quiet {
+            fs = await farState()
+            quiet = fs != nil && fs?.playing != true
+            if !quiet { await sleep(0.5) }
+        }
+        check(quiet, "and the computer was asked to pause (\(fs?.state ?? "-"))")
+        await store.stopPlay()
+        check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        store.leavePhone()
+        check(await wait(6) { !store.isPhone && store.state != nil }, "back to the computer as the player")
+
+        // ---- 9. 电脑不在了：说一声；它的专辑过一会儿才从墙上收起来；这时点手机里的专辑不问 ----
+        log("DESKTOP down")
+        check(await wait(20) { store.linkError != nil }, "the computer goes away: the play bar says it cannot be reached (\(store.linkError ?? "-"))")
+        check(await wait(45) { PhoneShelf.shared.computer == nil }, "the phone notices")
+        let noticed = Date()
+        await sleep(8)
+        check(onWall(-two.id), "for the first moments its albums stay on the wall (20 s in this run, 60 s normally)")
+        check(await wait(50) { !onWall(-two.id) && !onWall(-one.id) }, "then they leave the wall")
+        log("left the wall \(f1(Date().timeIntervalSince(noticed))) s after the phone noticed")
+        check(onWall(own.id) && onWall(mine.id), "the phone's own album and the fetched one stay")
+        await store.playAlbum(own.id)
+        check(store.phoneOnly == nil && store.isPhone, "picking the phone's album with the computer away: no question, the phone plays")
+        check(await wait(60) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.albumId == own.id }, "it plays (\(state()))")
+        check(await wait(6) { store.linkError == nil }, "and the play bar no longer complains (\(store.linkError ?? "-"))")
+        await shot("34-joined-computer-away", page: "albums")
+
+        // ---- 10. 电脑回来了 ----
+        log("DESKTOP up")
+        check(await wait(45) { onWall(-two.id) }, "the computer is back: its album is on the wall again")
+        check(store.state?.playing == true, "the phone's music went on (\(state()))")
+        check(store.info?.lib == libId, "it is still the same computer")
+        await store.stopPlay()
+        store.leavePhone()
+        check(await wait(10) { !store.isPhone && store.linkError == nil && store.state != nil }, "back to the computer as the player (\(store.linkError ?? "-"))")
+        check(await wait(10) { onWall(-one.id) && !onWall(mine.id) }, "and the wall lists the computer's copy again")
+
+        // ---- 11. 不连这台了 ----
+        lib.remove(album: mine.id)
+        store.forget()
+        check(!store.joined && store.api == nil && !UserDefaults.standard.bool(forKey: "joined"), "forgetting the computer ends it")
     }
 
     /// 第六种跑法（-selfTestHandover 1，-shotDirect 指着一台还没开的假转盘；外面的脚本看到 BOARD up / BOARD down 这两行就开、关它）：

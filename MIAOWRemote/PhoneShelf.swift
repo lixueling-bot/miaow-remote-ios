@@ -34,8 +34,8 @@ final class PhoneShelf: @unchecked Sendable {
     private var busy = false                    // 正在看它（不叠着看）
     private var quick = true                    // 手机没在自己放歌（当遥控器）：它的曲库一变就重取清单；手机自己放歌时最多 30 秒一次
 
-    /// 连不上以后，它的专辑还在墙上留多久（Wi-Fi 晃一下不算）
-    static let linger: TimeInterval = 60
+    /// 连不上以后，它的专辑还在墙上留多久（Wi-Fi 晃一下不算）。自检里会改短
+    static var linger: TimeInterval = 60
 
     /// 手机直连开始时 Store 来说 Wi-Fi 上那台电脑的地址（others：它的其他地址，换了 IP 时试）；结束时、没有电脑时给 nil
     func set(computer: String?, others list: [String] = []) {
