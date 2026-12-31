@@ -1,8 +1,7 @@
 MIAOW is a companion app for the MIAOW music player, a free desktop app for Windows and macOS (https://github.com/lixueling-bot/miaow-player/releases). From version 1.1.0 it can also play music on the iPhone or iPad itself.
 
-NEW IN 1.1.2
-- "More" is shorter: Recently played (top of Albums) and the play queue (on the Now Playing page) are no longer listed twice, the Cartridges page is gone; version, privacy policy and licenses are in More > "About MIAOW".
-- More albums in folders on the device are recognized. What is sent is unchanged.
+NEW IN 1.1.3
+- Only for the optional transport hardware: changing songs while it plays is faster and no longer goes silent. Nothing else changed; without the hardware, review works as before.
 
 NEW IN 1.1.1
 - When the device plays by itself, one second of silence follows a song that ends quietly, so that the listener hears the song change.

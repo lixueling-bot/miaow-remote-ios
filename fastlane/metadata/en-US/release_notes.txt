@@ -1,3 +1,3 @@
-The More page is tidier: only what you need is left, and the version and privacy policy are in “About MIAOW”. Recently played albums are at the top of Albums, and the play queue is on the Now Playing page.
+When the transport is plugged into your iPhone or iPad, changing songs is quicker and smoother. Tap Next several times in a row and the current song keeps playing until the new one is ready. Previously it could stay silent for up to half a minute.
 
-For folders on this device, albums with names like “HQCD” or “24K” now find their cover and credits too. Albums that were not recognized are looked up again after 7 days.
+Resuming after a pause no longer breaks off a few seconds later.
