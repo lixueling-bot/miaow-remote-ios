@@ -189,7 +189,7 @@ struct NowPlayingControls: View {
                 .equatable()
                 Spacer()
                 if s?.output == "cart_offline" {
-                    Label("卡带库没连上", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warn)
+                    Label("转盘没连上", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warn)
                 } else if store.isPhone, s?.output == "local" {
                     // 手机直连时没接转盘：说一声声音是从手机自己出的
                     Label("手机自己的声音", systemImage: "iphone").foregroundStyle(.secondary)

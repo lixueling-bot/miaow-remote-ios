@@ -161,7 +161,7 @@
 "不循环" = "Repeat off";
 "整张循环" = "Repeat album";
 "单曲循环" = "Repeat track";
-"卡带库没连上" = "Cartridge library not connected";
+"转盘没连上" = "Transport not connected";
 "正在准备" = "Getting ready";
 "下一首" = "Next";
 "播放队列（%lld 首）" = "Play queue (%lld)";
