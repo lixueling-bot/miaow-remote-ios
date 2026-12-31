@@ -532,6 +532,9 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// 去 MIAOW 识别问的办法改进一次就加一（2 = 1.1.2：去掉专辑名里的版本字样，识别服务自己收的专辑也用）
+    private static let lookupRules = 2
+
     private func coverPass() async {
         await ownCovers()
         #if canImport(MiaowDirect)
@@ -544,15 +547,25 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         #endif
         let wifi = await PhoneLibrary.onWiFi()
         guard wifi || testing else { return }
+        // 问法改进过：以前没认出来的，升级后头一回马上再问一遍，不等 7 天
+        if UserDefaults.standard.integer(forKey: "lookupRules") < PhoneLibrary.lookupRules {
+            change { i in
+                for k in i.albums.indices where i.albums[k].kind == .folder && i.albums[k].release == nil {
+                    if i.albums[k].coverAsked != nil { i.albums[k].coverAsked = 1 }
+                    if i.albums[k].lookAsked != nil { i.albums[k].lookAsked = 1 }
+                }
+            }
+            UserDefaults.standard.set(PhoneLibrary.lookupRules, forKey: "lookupRules")
+        }
         var tried: Set<Int64> = []
         while PhoneLibrary.findsCovers, !askedAgain {
             let now = Int64(Date().timeIntervalSince1970)
             guard let a = albums.first(where: { a in
                 guard a.kind == .folder, !tried.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
                 guard let asked = a.coverAsked else { return true }
-                // 问过了：已经用着它给的封面的不再问（老版本没记来源：问过又有封面的就是）；说没有的 30 天后再问
+                // 问过了：已经用着它给的封面的不再问（老版本没记来源：问过又有封面的就是）；没认出是哪张的 7 天后再问（和电脑上一样），认出来了只是没有图的 30 天
                 if a.coverSource == "id" || a.coverSource == "pc" || (a.coverSource == nil && a.hasCover) { return false }
-                return now - asked > 30 * 86400
+                return now - asked > (a.release == nil ? 7 : 30) * 86400
             }) else { break }
             tried.insert(a.id)
             let ask = CoverLookup.Album(title: a.title, artist: a.artist, frames: a.tracks.map { $0.frames },
@@ -608,7 +621,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             guard let a = albums.first(where: { a in
                 guard a.kind == .folder, a.twin == nil, !seen.contains(a.id), !a.tracks.isEmpty, a.tracks.allSatisfy({ $0.known }) else { return false }
                 guard let asked = a.lookAsked else { return true }
-                return a.looked == nil && now - asked > 30 * 86400
+                return a.looked == nil && now - asked > (a.release == nil ? 7 : 30) * 86400
             }) else { break }
             seen.insert(a.id)
             guard await askCredits(a, known: nil) else { return }
@@ -620,7 +633,7 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     #if canImport(MiaowDirect)
     /// 这张专辑是谁作的曲、谁指挥、谁演奏、哪家出版的：去 MIAOW 识别问（“分类”那一栏用；歌里自己写了的以歌里的为准）。
     /// known 是认出来的唱片（唱片号、它有几碟、几首）；没给就先去认一次（只问、不取图）。只问、不传任何东西上去；
-    /// 问过了说没有的 30 天内不再问。几十碟的大套装只问得到出版社（带着演职员的回答有好几兆，服务器也吃力）。
+    /// 没认出来的 7 天内不再问，认出来了但没有这些资料的 30 天内不再问。几十碟的大套装只问得到出版社（带着演职员的回答有好几兆，服务器也吃力）。
     /// 回 false = 那边忙、连不上：这一轮先停
     private func askCredits(_ a: PhoneAlbum, known: (id: String, discs: Int, tracks: Int)?) async -> Bool {
         let ask = CoverLookup.Album(title: a.title, artist: a.artist, frames: a.tracks.map { $0.frames },

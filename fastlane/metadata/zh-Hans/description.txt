@@ -18,9 +18,6 @@ MIAOW 让 iPhone 和 iPad 变成 MIAOW 音乐播放器（Windows / Mac）的遥�
 • 能读 FLAC、ALAC、WAV、AIFF、MP3、AAC、APE、WavPack、TTA、DSD，带 CUE 的整轨专辑会分轨
 • 缺封面和作曲、指挥等资料的专辑，在 Wi-Fi 下自动补上
 
-卡带库
-• 用 MIAOW 卡带库硬件听歌时，写卡由播放器自己安排；想看每个卡位，在“更多 → 卡带库”里
-
 整理曲库
 • 改专辑资料，从相册里选图换封面
 • 没认出来的专辑，可以逐轨对照候选

@@ -158,6 +158,7 @@ struct PlayerState: Codable, Hashable {
 struct ServerInfo: Codable {
     var name: String?
     var api: Int?
+    var version: String?        // “1.8.5”；老版本的播放器只给编译时间（build）
     var build: String?
     var host: String?
     var urls: [String]?
@@ -204,30 +205,6 @@ struct SearchPage: Codable {
     var artists: [ArtistItem]
     var albums: [AlbumBrief]
     var tracks: [Track]
-}
-
-struct Slot: Codable, Identifiable {
-    var n: Int
-    var group: String?
-    var state: String?          // BLANK / READY / ……（卡带库报的原样）
-    var routedTo: String?       // A / B = 接在播放机的哪个口
-    var title: String?
-    var track: Track?
-    var part: Int?
-    var current: Bool?
-    var protected: Bool?
-    var writingPct: Int?
-    var erasingS: Double?
-    var id: Int { n }
-}
-
-struct CardsPage: Codable {
-    var connected: Bool
-    var wanted: Bool?
-    var firmware: String?
-    var writing: String?
-    var slots: [Slot]
-    var ready: [Track]
 }
 
 struct QueuePage: Codable {
