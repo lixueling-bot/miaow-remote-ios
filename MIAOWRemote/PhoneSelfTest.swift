@@ -1469,6 +1469,8 @@ enum PhoneSelfTest {
             await store.playTrack(ids[0], single: false)
             check(await wait(4) { store.state?.awaitingCloud == true && store.state?.showsPause == true }, "a song in the cloud is being waited for: the button shows pause")
             check(CloudTransfers.shared.waiting(u.path) == 1, "and its download is known to be running")
+            await shot("44-local-cloud-wait", page: "now")
+            check((store.state?.cloudPct ?? 0) > 0, "how far the download is, is shown (\(store.state?.cloudPct ?? -1) %)")
             await store.toggle()
             check(await wait(4) { store.state?.showsPause != true && store.state?.preparing != true }, "pressing it stops the waiting")
             check(await wait(3) { CloudTransfers.shared[u.path] == nil }, "and the download")
@@ -1480,6 +1482,7 @@ enum PhoneSelfTest {
             PhoneLibrary.pretend(cloud: u.path, seconds: nil)
             await lib.rescan(fid)
 
+            await shot("45-local-go-back", page: "album \(a.id)")
             // 来电话：停；挂了、系统说可以接着来：从停下的地方自己接着放。系统没这么说的、人自己按了暂停的：停着
             func call(_ began: Bool, resume: Bool = false) {
                 var i: [AnyHashable: Any] = [AVAudioSessionInterruptionTypeKey: (began ? AVAudioSession.InterruptionType.began : .ended).rawValue]
