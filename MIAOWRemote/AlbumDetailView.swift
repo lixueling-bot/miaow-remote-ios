@@ -122,7 +122,7 @@ struct AlbumDetailView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     // 有的歌还在云上、没读过长度：总时长先不写
-                    Text((a.durationS == nil ? L("\(a.tracks.count) 首") : L("\(a.tracks.count) 首 · \(timeText(a.durationS))")) + (a.quality.map { " · " + $0 } ?? ""))
+                    Text((a.durationS == nil ? L("\(a.tracks.count) 首") : L("\(a.tracks.count) 首 · \(timeText(a.durationS))")) + (a.quality.map { $0.isEmpty ? "" : " · " + $0 } ?? ""))
                     if let n = a.notes, !n.isEmpty { Text(n) }
                 }
             }

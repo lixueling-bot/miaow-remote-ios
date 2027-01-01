@@ -154,7 +154,8 @@ struct MainView: View {
             paths[tab] = NavigationPath()
             if p.count > 1, let id = Int64(p[1]) {
                 let at = tab
-                DispatchQueue.main.async { paths[at].append(AlbumRoute(id: id)) }
+                // 隔开一点：两步挨得太近，系统会并成一步，留在原来那页
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { paths[at].append(AlbumRoute(id: id)) }
             }
         case "songs", "folder":
             PhoneSelfTest.songsEnd = what == "songs end"

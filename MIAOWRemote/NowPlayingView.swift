@@ -213,7 +213,7 @@ struct NowPlayingControls: View {
                     row("externaldrive", "电脑", w)
                 }
                 if let n = s?.nextPick {
-                    row("text.line.first.and.arrowtriangle.forward", "下一首", n.name + (n.artist.map { " · " + $0 } ?? ""))
+                    row("text.line.first.and.arrowtriangle.forward", "下一首", n.name + (n.artist.map { $0.isEmpty ? "" : " · " + $0 } ?? ""))
                 } else if let n = s?.nextName {
                     row("text.line.first.and.arrowtriangle.forward", "下一首", n)
                 }

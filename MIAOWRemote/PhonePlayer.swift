@@ -383,6 +383,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             local = true
             localOnlyFlag = false
             dropFetch()
+            keepFetching(nil)
             idle = true
             st = PhonePlayer.atRest
             stopAt = nil
@@ -1102,6 +1103,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             lastPlayed = ""
             give(e, play: one ? 0 : k)
         case "/v1/toggle":
+            // 等着云上那首的时候按暂停：不等了，但接着下，再点播放就快；点了停、点了别的专辑才不下了
             if fetching != nil { dropFetch(); idle = true; break }
             switch st.phase {
             case .playing, .preparing: e.pause()
@@ -1122,6 +1124,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 give(e, play: 0)
             } else {
                 dropFetch()
+                keepFetching(nil)
                 e.stop()
                 idle = true
             }
