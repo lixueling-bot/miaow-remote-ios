@@ -21,7 +21,7 @@ struct MiniPlayer: View {
                 if !sub.isEmpty {      // 没有第二行时不留空行，第一行才在正中
                     Text(sub).font(.caption).foregroundStyle(store.linkError == nil ? Color.secondary : Theme.warn).lineLimit(1)
                         // 等云上的歌的那一句要整句看得到：字号调大一档放不下时，缩一点，不截断
-                        .minimumScaleFactor(s?.cloudS != nil ? 0.8 : 1)
+                        .minimumScaleFactor(s?.cloudS != nil || s?.notice == PhoneMode.cloudFailed ? 0.8 : 1)
                 }
             }
             Spacer(minLength: 4)
@@ -52,6 +52,7 @@ struct MiniPlayer: View {
         if s.preparing == true, let w = s.waitText, !w.isEmpty { return w }     // 电脑在等硬盘转起来
         if s.preparing == true, let p = s.pending { return L("正在准备：\(p.name)") }
         if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") { return L("演示模式 · 不会出声") }
+        if store.isPhone, s.notice == PhoneMode.cloudFailed { return PhoneMode.cloudFailedShort }
         if store.isPhone, let n = s.notice { return n }       // 转盘没接上、转盘出错
         if let n = s.nextName { return L("下一首：\(n)") }
         return [s.track?.artist, s.track?.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -144,12 +145,18 @@ struct NowPlayingControls: View {
 
     var body: some View {
         let s = store.state
-        let t = s?.track
+        // 等云上的歌、这会儿没有声音：大标题就是它的歌名，下面说下载到哪了；别的“正在准备”照旧
+        let coming = store.isPhone && s?.awaitingCloud == true && s?.playing != true ? s?.pending : nil
+        let t = s?.track ?? coming
         VStack(spacing: 18) {
             VStack(spacing: 6) {
                 Text(t?.name ?? (s?.pending != nil ? L("正在准备…") : L("没有在放"))).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
                 Text(t?.artist ?? "").font(.body).foregroundStyle(Theme.accentText).multilineTextAlignment(.center)
                 Text(t?.album ?? "").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                if coming != nil {
+                    Text(PhoneMode.cloudWaitShort(percent: s?.cloudPct, seconds: s?.cloudS)).font(.subheadline).multilineTextAlignment(.center).padding(.top, 2)
+                    if let f = s?.cloudPct { ProgressView(value: Double(f) / 100).tint(Theme.accent).frame(maxWidth: 260) }
+                }
                 if let f = t?.formatText, !f.isEmpty { Text(f).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.top, 2) }
             }
 
@@ -205,7 +212,7 @@ struct NowPlayingControls: View {
             .font(.footnote)
 
             VStack(alignment: .leading, spacing: 10) {
-                if s?.preparing == true, let p = s?.pending {
+                if coming == nil, s?.preparing == true, let p = s?.pending {
                     row("square.and.arrow.down", "正在准备", p.name)
                     if s?.awaitingCloud == true, let f = s?.cloudPct { ProgressView(value: Double(f) / 100).tint(Theme.accent) }
                 }
@@ -220,7 +227,7 @@ struct NowPlayingControls: View {
                 if let q = s?.queuedAlbum {
                     row("rectangle.stack", "接着放这张", q.name)
                 }
-                if let st = s?.notice {
+                if coming == nil, let st = s?.notice {
                     row("info.circle", "播放器", st)
                 }
             }

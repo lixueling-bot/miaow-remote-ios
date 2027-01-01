@@ -87,6 +87,10 @@ enum PhoneMode {
         }
     }
 
+    /// 云上的歌取不下来：专辑页“播放”下面说整句，留到下一次点播放；底部播放栏只有一行，说短的
+    static var cloudFailed: String { L("这首歌还在云上，现在取不下来。请看看手机的网络，再点一次播放。") }
+    static var cloudFailedShort: String { L("从云上取不下来，看看网络") }
+
     /// 等云上的歌时说的话。“正在播放”整页里说长的；底部播放栏只有一行（上一行是歌名），说短的
     static var cloudWait: String { L("正在从云上下载这首歌，长歌可能要一分钟左右。下好会自动放，不用再点。") }
     static func cloudWait(percent: Int) -> String { L("正在从云上下载这首歌，已下载 \(percent)%。下好会自动放，不用再点。") }
@@ -671,7 +675,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             give(e, play: at)
         } else {
             DirectLog.add("! could not fetch: \(error.map { AudioTags.text($0) } ?? "?")")
-            fetchNote = L("这首歌还在云上，现在取不下来。请看看手机的网络")
+            fetchNote = PhoneMode.cloudFailed
             idle = true
             settle()
             keepAwake()

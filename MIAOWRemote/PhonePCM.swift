@@ -446,7 +446,7 @@ enum PhonePCMError: LocalizedError, Equatable {
         case .length: return L("这首歌的长度和记下的不一样，请重新扫描文件夹或重新下载")
         case .changed: return L("这首歌解出来和电脑上的不一样，请重新下载")
         case .garbled: return L("这首歌转出来的声音和原来的对不上，没有放。")
-        case .cloud: return L("这首歌还在云上，现在取不下来。请看看手机的网络")
+        case .cloud: return L("这首歌还在云上，现在取不下来。请看看手机的网络，再点一次播放。")
         }
     }
 }

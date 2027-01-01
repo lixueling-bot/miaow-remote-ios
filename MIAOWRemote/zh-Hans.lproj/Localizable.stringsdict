@@ -533,14 +533,14 @@
 			<string>这块转盘手机还驱动不了，已回到电脑</string>
 		</dict>
 	</dict>
-	<key>这首歌还在云上，现在取不下来。请看看手机的网络</key>
+	<key>这首歌还在云上，现在取不下来。请看看手机的网络，再点一次播放。</key>
 	<dict>
 		<key>NSStringDeviceSpecificRuleType</key>
 		<dict>
 			<key>ipad</key>
-			<string>这首歌还在云上，现在取不下来。请看看 iPad 的网络</string>
+			<string>这首歌还在云上，现在取不下来。请看看 iPad 的网络，再点一次播放。</string>
 			<key>other</key>
-			<string>这首歌还在云上，现在取不下来。请看看手机的网络</string>
+			<string>这首歌还在云上，现在取不下来。请看看手机的网络，再点一次播放。</string>
 		</dict>
 	</dict>
 	<key>转盘里的固件和它的板子对不上，手机放不了，已回到电脑</key>

@@ -393,7 +393,7 @@ enum PhoneSelfTest {
         // 没有网：取不下来，说清楚，不卡在“正在准备”
         PhoneLibrary.pretendOffline = true
         await store.playAlbum(away.id)
-        check(await wait(15) { store.state?.preparing != true && store.state?.state == "stopped" && store.state?.status == L("这首歌还在云上，现在取不下来。请看看手机的网络") },
+        check(await wait(15) { store.state?.preparing != true && store.state?.state == "stopped" && store.state?.status == PhoneMode.cloudFailed },
               "without a network it says that the song cannot be fetched (\(store.state?.status ?? "-"))")
         await shot("15-cloud-offline", page: "album \(away.id)")
         PhoneLibrary.pretendOffline = false
