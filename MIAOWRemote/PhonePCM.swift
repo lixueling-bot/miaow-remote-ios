@@ -429,28 +429,17 @@ final class PhonePCM {
 }
 
 enum PhonePCMError: LocalizedError, Equatable {
-    case unreadable, length, changed, garbled, cloud, computer
+    case unreadable, length, changed, garbled, cloud
     /// 解到一半，人改点了别的歌，这首没人要了就停下了（PhonePCM.drop）。不是这首歌有毛病，不报给人
     case dropped
-    /// 电脑答了话，但给不出这首歌（源文件不在了、它转不了这种格式）：带着电脑说的原因。
-    /// skip：电脑说这个文件它读不出来（再问也一样），接着放的时候跳过这首；不是的话（它一直没备好）停在这首
-    case source(String, skip: Bool)
 
     /// 要原话告诉人的（别的只说“读不出来”）
     var told: Bool {
         switch self {
-        case .garbled, .cloud, .computer, .source: return true
+        case .garbled, .cloud: return true
         default: return false
         }
     }
-    /// 是电脑里的歌取不过来（不是云上的歌）
-    var far: Bool {
-        switch self {
-        case .computer, .source: return true
-        default: return false
-        }
-    }
-
     var errorDescription: String? {
         switch self {
         case .unreadable, .dropped: return L("手机读不了这个文件")
@@ -458,8 +447,6 @@ enum PhonePCMError: LocalizedError, Equatable {
         case .changed: return L("这首歌解出来和电脑上的不一样，请重新下载")
         case .garbled: return L("这首歌转出来的声音和原来的对不上，没有放。")
         case .cloud: return L("这首歌还在云上，现在取不下来。请看看手机的网络")
-        case .computer: return L("这首歌在电脑上，现在取不过来。请确认电脑上的 MIAOW 开着，和手机在同一个 Wi-Fi")
-        case .source(let why, _): return L("电脑没能把这首歌备好：\(why)")
         }
     }
 }

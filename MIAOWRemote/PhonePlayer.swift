@@ -9,12 +9,6 @@ import UIKit
 protocol LocalBackend: AnyObject {
     /// 和 HTTP 一样：给请求，回（内容, 状态码）
     func handle(_ req: URLRequest) -> (Data, Int)
-    /// 答之前要先上网问别处的（手机直连时问 Wi-Fi 上那台电脑）走这里；不用的就是 handle
-    func answer(_ req: URLRequest) async -> (Data, Int)
-}
-
-extension LocalBackend {
-    func answer(_ req: URLRequest) async -> (Data, Int) { handle(req) }
 }
 
 enum PhoneMode {
@@ -59,15 +53,6 @@ enum PhoneMode {
         #endif
     }
 
-    /// 把边放边取留下的歌清掉（正在放、排着队的那几张不动）
-    static func clearBorrowed() {
-        #if canImport(MiaowDirect)
-        PhonePlayer.shared.clearBorrowed()
-        #else
-        PhoneLibrary.shared.clearBorrowed()
-        #endif
-    }
-
     /// 转盘现在是不是接在这台手机上
     static var plugged: Bool {
         #if canImport(MiaowDirect)
@@ -104,7 +89,13 @@ enum PhoneMode {
 
     /// 等云上的歌时说的话。“正在播放”整页里说长的；底部播放栏只有一行（上一行是歌名），说短的
     static var cloudWait: String { L("正在从云上下载这首歌，长歌可能要一分钟左右。下好会自动放，不用再点。") }
-    static var cloudWaitShort: String { L("下载中，下好自动放") }
+    static func cloudWait(percent: Int) -> String { L("正在从云上下载这首歌，已下载 \(percent)%。下好会自动放，不用再点。") }
+    static func cloudWait(seconds: Int) -> String { L("正在从云上下载这首歌，已等 \(seconds) 秒，长歌可能要一分钟左右。下好会自动放，不用再点。") }
+    static func cloudWaitShort(percent: Int?, seconds: Int?) -> String {
+        if let p = percent { return L("已下载 \(p)%，下好自动放") }
+        if let s = seconds, s > 0 { return L("下载中，已等 \(s) 秒") }
+        return L("下载中，下好自动放")
+    }
 
     #if DEBUG
     /// 自检用：手机自己出声时，提前取后面的歌要等现在这首响多少秒、这首剩下多少秒就不等了（平时是 30 和 90）
@@ -232,7 +223,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private var fetchRound = 0              // 每次重新安排要放什么就加一：过时的“取到了”不算数
     private var fetchNote: String?          // 取不下来时给人看的话
     private var ahead: Set<String> = []     // 正在提前取的后面几首
-    private var aheadBad: [String: Date] = [:]      // 提前取的时候电脑说读不出来的：一分钟内不再提前去问，先取它后面的
+    private var tickets: [String: CloudTicket] = [:]        // 正在从云上取的每一首的票，名字和 ahead 里的一样。人点了别的，用不上的就不取了
     // 手机自己出声时，后面的歌不急着取：等现在这首响够 aheadAfter 秒；这首剩下不到 aheadNear 秒就不等了（短歌后面才接得上）。
     // 人点开一张专辑听几秒又换一张的时候，上一张“提前取的下一首”就不会和新点的那首抢着下载。
     // 2026-12-28 真手机上量到：两个下载同时跑，新点的那首等了 80 秒，单独下只要 25 秒左右
@@ -243,8 +234,6 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     #endif
     private var aheadRound = 0              // 每看一次要不要提前取就加一：早先排的“过一会儿再来看”就不算数了
     private var aheadSaid = ""              // 记录里已经为哪首歌写过“过一会儿再取”
-    private var skipNote: String?           // 跳过了一首电脑读不出来的歌：这句话留到跳到的那首放完，或者人点了别的
-    private var skipFor = ""                // 跳到的那首
     /// 要放的歌得先取，这边先叫正在出声的那一边停下（fetchThenPlay）：记下是什么时候叫的。它那一下“停了”报回来之前，
     /// 报来的都是上一串的旧状态，不算数；那一下“停了”本身也不是“这一串放完了”。
     /// （歌要是几毫秒就取到、或者电脑马上说读不出来，下一串已经交出去了，那一下“停了”才到，以前会被当成放完）
@@ -313,6 +302,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         items = []
         idle = true
         dropFetch()
+        keepFetching(nil)
         given = 0
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
         PhoneKeeper.shared.set(false)
@@ -434,9 +424,6 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         if fetching == nil, !old, s.phase == .playing, let t = s.track, t.key != lastPlayed {
             lastPlayed = t.key
             if let e = items.first(where: { $0.track.key == t.key }) { remember(e) }
-            if skipNote != nil {
-                if skipFor.isEmpty { skipFor = t.key } else if skipFor != t.key { skipNote = nil }
-            }
             // 放到“接着放这张”的那张了
             if let q = queuedAlbum, items.indices.contains(pos), items[pos].album == q { queuedAlbum = nil }
         }
@@ -520,6 +507,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         fetchRound += 1
         fetching = nil
         fetchNote = nil
+        keepFetching(at)
         guard ready(items[at]) else { fetchThenPlay(at); return }
         if repeatMode == "track" {
             base = at
@@ -648,13 +636,20 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         fetching = at
         // 别让上一首接着响。它正出着声（或正在准备）的话，会报回来一下“停了”：见 stopAt
         if st.phase == .playing || st.phase == .preparing || st.phase == .paused { stopAt = Date() }
+        keepAwake()
         out?.stop()
         DirectLog.add("fetching from the cloud: \(it.track.title)")
-        let album = it.album, k = it.k
+        let album = it.album, k = it.k, name = "\(it.album)/\(it.k)"
+        // 正好是正在提前取的那首：那一份接着取，这边一起等它
+        let ticket = CloudTicket()
+        ahead.remove(name)
+        let before = tickets[name]
+        tickets[name] = ticket
+        defer { if let b = before { DispatchQueue.global().asyncAfter(deadline: .now() + 2) { b.cancel() } } }
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
-                let t = try await self.lib.resolve(album: album, track: k)
+                let t = try await self.lib.resolve(album: album, track: k, ticket: ticket)
                 self.fetched(round, at, t, nil)
             } catch {
                 self.fetched(round, at, nil, error)
@@ -668,28 +663,17 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         if let t = t { update(t) }
         guard round == fetchRound, fetching == at, let e = out else { return }          // 等的时候人已经点了别的
         fetching = nil
+        if items.indices.contains(at) { tickets["\(items[at].album)/\(items[at].k)"] = nil }
         if let t = t, items.indices.contains(at), ready(items[at]) {
             DirectLog.add("fetched: \(t.title), \(t.frames) frames")
             lastPlayed = ""
             give(e, play: at)
         } else {
             DirectLog.add("! could not fetch: \(error.map { AudioTags.text($0) } ?? "?")")
-            // 电脑里的歌取不过来，说的是电脑那头的事；别的是云上的歌
-            let why = (error as? PhonePCMError).flatMap { $0.far ? $0.localizedDescription : nil } ?? L("这首歌还在云上，现在取不下来。请看看手机的网络")
-            // 电脑说这首歌它读不出来（文件坏了、这种格式它转不了）：等也没用，跳过去放下一首，话留在界面上。
-            // 只点了这一首、单曲循环、后面没有歌了：停在这里
-            if case .source(_, skip: true)? = error as? PhonePCMError, !single, repeatMode != "track", items.indices.contains(at), items.indices.contains(at + 1) {
-                let title = items[at].track.title
-                DirectLog.add("the computer cannot read it: on to the next song")
-                lastPlayed = ""
-                give(e, play: at + 1)
-                skipNote = L("跳过了“\(title)”。\(why)")
-                skipFor = ""
-                return
-            }
-            fetchNote = why
+            fetchNote = L("这首歌还在云上，现在取不下来。请看看手机的网络")
             idle = true
             settle()
+            keepAwake()
         }
     }
 
@@ -700,7 +684,6 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         for at in (pos + 1)..<min(items.count, pos + 3) where !ready(items[at]) {
             let it = items[at]
             let name = "\(it.album)/\(it.k)"
-            if let said = aheadBad[name], Date().timeIntervalSince(said) < 60 { continue }
             guard ahead.isEmpty else { return }
             if let wait = aheadTooEarly() {
                 // 还早：过一会儿再来看（暂停着就不排，接着放的时候 apply 会再叫到这里）
@@ -721,15 +704,15 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             ahead.insert(name)
             DirectLog.add("fetching ahead: \(it.track.title)")
             let album = it.album, k = it.k, title = it.track.title
+            let ticket = CloudTicket()
+            tickets[name] = ticket
             Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
                 do {
-                    let t = try await self.lib.resolve(album: album, track: k)
-                    self.aheadDone(name, title, t, bad: false)
+                    let t = try await self.lib.resolve(album: album, track: k, ticket: ticket)
+                    self.aheadDone(name, title, t, ticket)
                 } catch {
-                    var bad = false
-                    if case .source(_, skip: true)? = error as? PhonePCMError { bad = true }
-                    self.aheadDone(name, title, nil, bad: bad)
+                    self.aheadDone(name, title, nil, ticket)
                 }
             }
             return
@@ -752,18 +735,30 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         return moving ? wait : 0
     }
 
-    private func aheadDone(_ name: String, _ title: String, _ t: PhoneTrack?, bad: Bool) {
+    private func aheadDone(_ name: String, _ title: String, _ t: PhoneTrack?, _ ticket: CloudTicket) {
         lock.lock()
         defer { lock.unlock() }
+        let changed = t.map { update($0) } ?? false     // 不要了、却正好取完的：取到了就是有了
+        guard tickets[name] === ticket else { return }  // 已经叫停了的：往前取的早由新的那一串接手了
+        tickets[name] = nil
         ahead.remove(name)
         guard let t = t else {
-            DirectLog.add("! could not fetch ahead: \(title)" + (bad ? " (the computer cannot read it)" : ""))
-            // 电脑读不出来的那首先放一边，接着取它后面的：轮到它时跳过去，后面那首就已经在手机上了
-            if bad { aheadBad[name] = Date(); prefetch() }
+            DirectLog.add("! could not fetch ahead: \(title)")
             return
         }
         DirectLog.add("fetched ahead: \(t.title), \(t.frames) frames")
-        if update(t) { regive() }
+        if changed { regive() }
+    }
+
+    /// 现在要放的是 items 里的第 at 首（nil：不放了）。还在从云上取的别的歌，除了紧跟着它的两首，都不取了：网留给它
+    private func keepFetching(_ at: Int?) {
+        var keep = Set<String>()
+        if let at = at { for i in at..<min(items.count, at + 3) { keep.insert("\(items[i].album)/\(items[i].k)") } }
+        for (name, t) in tickets where !keep.contains(name) {
+            t.cancel()
+            tickets[name] = nil
+            ahead.remove(name)
+        }
     }
 
     /// 人点了停、暂停、别的歌：不等云上那首了
@@ -771,7 +766,6 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         fetchRound += 1
         fetching = nil
         fetchNote = nil
-        skipNote = nil
         waitingCart = false
     }
 
@@ -803,295 +797,37 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
 
     // ---------- 入口 ----------
 
-    /// 墙上除了手机里的歌，还有 Wi-Fi 上那台电脑里的（PhoneShelf）。电脑里的专辑号、曲目号在这边都写成负数：
-    /// 看它的专辑页、封面要现去问电脑；点了播放，先在手机里给这张专辑记一笔（PhoneLibrary.borrow），再照手机里的专辑放，
-    /// 放到哪首从电脑取哪首。这些要等网络的事都在这里做完，不占着播放那把锁
-    func answer(_ req: URLRequest) async -> (Data, Int) {
-        guard let url = req.url, let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return handle(req) }
-        var q: [String: String] = [:]
-        for i in c.queryItems ?? [] { q[i.name] = i.value ?? "" }
-        let shelf = PhoneShelf.shared
-        func local(_ path: String, _ query: [String: String]) -> (Data, Int) {
-            var n = c
-            n.path = path
-            n.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-            return handle(URLRequest(url: n.url ?? url))
-        }
-        if req.httpMethod != "POST" {
-            switch c.path {
-            case "/v1/cover":
-                guard let n = Int64(q["album"] ?? "") else { break }
-                if n > 0 {
-                    // 手机这份没有封面、电脑里有同一张：用电脑那张的封面
-                    guard let a = lib.album(n), !a.hasCover, let there = twins()?.far[n] else { break }
-                    let r = q["rev"] ?? ""
-                    guard let d = await shelf.cover(album: there, size: Int(q["size"] ?? "") ?? 0, rev: r.hasPrefix("pc") ? String(r.dropFirst(2)) : nil) else { return fail(404, L("没有封面")) }
-                    return (d, 200)
-                }
-                guard let d = await shelf.cover(album: -n, size: Int(q["size"] ?? "") ?? 0, rev: q["rev"]) else { return fail(404, L("没有封面")) }
-                return (d, 200)
-            case "/v1/album":
-                guard let n = Int64(q["id"] ?? ""), n < 0 else { break }
-                // 已经在手机里记过一笔的（点过播放）：就是手机里的那张
-                // （电脑这会儿不在也一样：从墙上点进来的那一页还在用电脑上的号）
-                if let l = shelf.lib, let a = lib.downloaded(lib: l, remote: -n) { return local("/v1/album", ["id": String(a.id)]) }
-                // 手机文件夹里另有同一张的：也是手机里的那张
-                if let a = twins()?.near[-n] { return local("/v1/album", ["id": String(a)]) }
-                guard let m = await shelf.manifest(-n) else { return fail(404, L("电脑上的这张专辑现在取不到")) }
-                return json(remoteDetail(n, m))
-            case "/v1/albums/tags":
-                // 听过几次要现问电脑（放歌不改它曲库的版本号）；问完照常在 handle 里拼
-                await shelf.loadTags()
-            case "/v1/search":
-                // 专辑、艺人在 handle 里就搜了（电脑的专辑清单手上有）；歌要问电脑
-                let (d, code) = handle(req)
-                let more = await shelf.tracks(matching: (q["q"] ?? "").trimmingCharacters(in: .whitespaces))
-                guard code == 200, !more.isEmpty, var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return (d, code) }
-                let from = shelf.lib
-                // 手机里已经有的（下载的、和手机文件夹里是同一张的）：歌在 handle 里按手机这份搜过了，电脑那份不再列
-                let mine = Set(lib.albums.filter { $0.kind == .downloaded && $0.lib == from }.compactMap { $0.remoteId }).union(twins()?.hidden ?? [])
-                var tracks = o["tracks"] as? [[String: Any]] ?? []
-                for t in more {
-                    guard let id = (t["id"] as? NSNumber)?.int64Value, let a = (t["album_id"] as? NSNumber)?.int64Value, !mine.contains(a) else { continue }
-                    var x = t
-                    x["id"] = -id
-                    x["album_id"] = -a
-                    x["load"] = ["state": "none", "pct": 0, "wait_s": 0.0, "need_erase": false] as [String: Any]
-                    tracks.append(x)
-                }
-                o["tracks"] = Array(tracks.prefix(50))
-                return json(o)
-            default:
-                break
-            }
-            return handle(req)
-        }
-        guard c.path == "/v1/play" || c.path == "/v1/queue_album",
-              var b = req.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] else { return handle(req) }
-        let album = (b["album"] as? NSNumber)?.int64Value ?? 0, track = (b["track"] as? NSNumber)?.int64Value ?? 0
-        guard album < 0 || track < 0 else { return handle(req) }
-        // 点的是电脑里的专辑（或者其中一首）
-        let remote = album < 0 ? -album : shelf.album(ofTrack: -track) ?? 0
-        guard remote > 0 else { return fail(404, L("没有这首歌")) }
-        let a: PhoneAlbum
-        if let l = shelf.lib, let have = lib.downloaded(lib: l, remote: remote) {
-            a = have                // 手机里已经记过这张了（页面上还是电脑上的号）
-        } else if track >= 0, let near = twins()?.near[remote], let have = lib.album(near) {
-            a = have                // 手机文件夹里另有同一张：放手机里这一份，不从电脑取
-        } else {
-            guard let at = shelf.computer, let got = try? await lib.borrow(remote: remote, lib: at.lib, api: at.api) else {
-                return fail(503, L("电脑上的这张专辑现在取不到"))
-            }
-            a = got
-            lib.trimBorrowed(keep: holding.union([a.id]))
-        }
-        if album < 0 { b["album"] = a.id }
-        if track < 0 {
-            guard let k = a.tracks.firstIndex(where: { $0.file == "\(-track).flac" }) else { return fail(404, L("没有这首歌")) }
-            b["track"] = a.id * 1000 + Int64(k)
-        }
-        var n = req
-        n.httpBody = try? JSONSerialization.data(withJSONObject: b)
-        return handle(n)
-    }
+    /// 歌库变过几次（界面看它变了就重拉专辑墙）
+    private var rev: Int { lib.revision }
 
-    /// 正在放、排着队的是哪几张专辑
-    private var holding: Set<Int64> { lock.lock(); defer { lock.unlock() }; return Set(items.map { $0.album }) }
-
-    func clearBorrowed() { lib.clearBorrowed(keep: holding) }
-
-    /// 歌库加上电脑那边，一共变过几次（界面看它变了就重拉专辑墙）
-    private var rev: Int { lib.revision + PhoneShelf.shared.revision }
-
-    /// 墙上的专辑：手机里的，加上 Wi-Fi 上那台电脑里的（已经在手机里的那几张不重复列）
+    /// 墙上的专辑：手机里的
     private func wall() -> [[String: Any]] {
-        let there = PhoneShelf.shared.albums()
-        let all = lib.albums
-        let tw = there.map { twins($0.list, lib: $0.lib, phone: all) }
-        var out: [[String: Any]] = []
-        for a in all {
-            // 以前的版本里边放边取留下的：现在不再从电脑取歌，开 App 时就清掉了（Store.init），清完之前也不列
-            if a.kind == .downloaded, a.auto == true { continue }
+        // 以前的版本里边放边取留下的：开 App 时就清掉了（Store.init），清完之前也不列
+        lib.albums.filter { !($0.kind == .downloaded && $0.auto == true) }.map { a in
             var d = brief(a)
-            dress(&d, a, tw)
-            out.append(d)
-        }
-        guard let s = there else { return out }
-        let mine = Set(all.filter { $0.kind == .downloaded && $0.lib == s.lib }.compactMap { $0.remoteId })
-        for var b in s.list {
-            // 手机里另有一份的（下载过的、手机文件夹里是同一张的）不重复列
-            guard let id = (b["id"] as? NSNumber)?.int64Value, !mine.contains(id), tw?.hidden.contains(id) != true else { continue }
-            b["id"] = -id
-            b["id_state"] = "matched"       // 手机直连时没有“识别”这回事
-            out.append(b)
-        }
-        return out
-    }
-
-    /// 手机和电脑里的同一张专辑配成的对。墙上只留手机这一份，转盘接在手机上，放的也是手机这一份
-    private struct Twins {
-        var hidden = Set<Int64>()               // 电脑上的专辑号：墙上不列
-        var like: [Int64: [String: Any]] = [:]  // 手机里的专辑号 → 电脑清单里它那一条（名字、艺人、年份、没有封面时的封面照它的）
-        var far: [Int64: Int64] = [:]           // 手机里的专辑号 → 电脑上的专辑号
-        var near: [Int64: Int64] = [:]          // 电脑上的专辑号 → 手机里的专辑号
-        var part = Set<Int64>()                 // 手机里的专辑号：电脑把套装的几碟并成了一张，这是其中一碟
-    }
-
-    private let twinLock = NSLock()
-    private var twinMemo: (rev: Int, lib: String, value: Twins)?
-    private var folderKeys: [String: String] = [:]
-
-    /// 目录指纹，算法和电脑一样：目录最后两级用 / 连起来，NFC，UTF-8，SHA-256 的小写十六进制前 32 位
-    static func folderKey(_ path: String) -> String {
-        SHA256.hash(data: Data(Groups.folderPath(path).utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
-    }
-
-    /// 电脑的专辑清单里，手机上另有一份的是哪些（手机文件夹里的、从别的电脑下载的）。两种认法：
-    /// 一、按目录：电脑给每张专辑所在目录的指纹和里面入库的文件数（1.8.1 起），手机这个目录的指纹一样、音频文件数也一样。
-    ///     手机上还在云里没读过的歌只知道这些。套装的几碟电脑可能并成一张：那张的每个目录手机上都有才算；
-    ///     一个目录里电脑分出了两张：文件数加起来比，名字就不照搬了。
-    /// 二、按名字和时长：首数一样、总时长差不到两秒，专辑名或艺人有一样对得上（要手机这份每首都读过）。
-    /// 文件数对不上（电脑没收进坏文件之类）就不算：宁可显示两张，也不认错
-    private func twins(_ far: [[String: Any]], lib s: String, phone all: [PhoneAlbum]) -> Twins {
-        let now = rev
-        twinLock.lock()
-        defer { twinLock.unlock() }
-        if let m = twinMemo, m.rev == now, m.lib == s { return m.value }
-        var out = Twins()
-        defer { twinMemo = (now, s, out) }
-        func num(_ b: [String: Any]) -> Int64? { (b["id"] as? NSNumber)?.int64Value }
-        let names = Dictionary(lib.folders.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        var byKey: [String: [PhoneAlbum]] = [:], files: [Int64: Int] = [:], byCount: [Int: [PhoneAlbum]] = [:]
-        for a in all where !(a.kind == .downloaded && a.lib == s) && !a.tracks.isEmpty {
-            if a.kind == .folder, let f = a.folder, let n = names[f], let p = a.path, !p.isEmpty {
-                let path = n + "/" + p
-                let k: String
-                if let had = folderKeys[path] { k = had } else { k = PhonePlayer.folderKey(path); folderKeys[path] = k }
-                byKey[k, default: []].append(a)
-                files[a.id] = Set(a.tracks.map { $0.file }).count
-            }
-            if a.tracks.allSatisfy({ $0.known }) { byCount[a.tracks.count, default: []].append(a) }
-        }
-        guard !byKey.isEmpty || !byCount.isEmpty else { return out }
-        let tags = PhoneShelf.shared.tags()
-        var briefs: [Int64: [String: Any]] = [:]
-        var total: [String: Int] = [:], owners: [String: [Int64]] = [:], dirs: [Int64: [String]] = [:]
-        for b in far {
-            guard let id = num(b) else { continue }
-            briefs[id] = b
-            for f in tags[id]?["folders"] as? [[String: Any]] ?? [] {
-                guard let k = f["key"] as? String, let n = (f["files"] as? NSNumber)?.intValue, n > 0 else { continue }
-                total[k, default: 0] += n
-                if owners[k]?.contains(id) != true { owners[k, default: []].append(id) }
-                if dirs[id]?.contains(k) != true { dirs[id, default: []].append(k) }
-            }
-        }
-        var matched: [String: PhoneAlbum] = [:]
-        for (k, l) in byKey { if let t = total[k], let a = l.first(where: { files[$0.id] == t }) { matched[k] = a } }
-        for (id, ks) in dirs where ks.allSatisfy({ matched[$0] != nil }) {
-            out.hidden.insert(id)
-            if let a = matched[ks[0]] { out.near[id] = a.id }
-        }
-        for (k, a) in matched {
-            guard let o = owners[k], o.count == 1, out.hidden.contains(o[0]), let b = briefs[o[0]] else { continue }
-            out.like[a.id] = b
-            out.far[a.id] = o[0]
-            if (dirs[o[0]]?.count ?? 0) > 1 { out.part.insert(a.id) }
-        }
-        for b in far {
-            guard let id = num(b), !out.hidden.contains(id), let n = (b["tracks"] as? NSNumber)?.intValue, n > 0, let l = byCount[n],
-                  let sec = (b["duration_s"] as? NSNumber)?.doubleValue else { continue }
-            let t = b["title"] as? String ?? "", ar = b["artist"] as? String ?? ""
-            guard let a = l.first(where: { out.like[$0.id] == nil && Groups.sameAlbum(title: $0.title, artist: $0.artist, tracks: n, seconds: $0.seconds,
-                                                                                       title2: t, artist2: ar, tracks2: n, seconds2: sec) }) else { continue }
-            out.hidden.insert(id)
-            out.like[a.id] = b
-            out.far[a.id] = id
-            out.near[id] = a.id
-        }
-        keep(out, lib: s, tags: tags, phone: all)
-        return out
-    }
-
-    /// 认出来的这些记到手机上（电脑关着的时候墙上、分类里照这样摆）；手机这份没有封面的，把电脑那张存一份下来。
-    /// 不在这条线上做：这里正拿着锁，记下来又会让墙重排
-    private func keep(_ tw: Twins, lib s: String, tags: [Int64: [String: Any]], phone all: [PhoneAlbum]) {
-        let lib = self.lib
-        let byId = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        // 电脑该给的还没到齐时（刚连上、归类字段没取到），对不上的先不忘
-        let forget = PhoneShelf.shared.settled() && PhoneShelf.shared.albums()?.lib == s
-        var twins: [Int64: PhoneTwin] = [:], fields: [Int64: AlbumTags] = [:], covers: [(mine: Int64, far: Int64, rev: String)] = []
-        for (mine, b) in tw.like {
-            guard let far = tw.far[mine] else { continue }
-            twins[mine] = PhoneTwin(lib: s, id: far, title: b["title"] as? String ?? "", artist: b["artist"] as? String ?? "", year: b["year"] as? String ?? "",
-                                    part: tw.part.contains(mine) ? true : nil)
-            if let t = tags[far], let d = try? JSONSerialization.data(withJSONObject: t), var g = try? JSONDecoder.snake.decode(AlbumTags.self, from: d) {
-                g.folders = nil         // 目录指纹只在认的时候用，不用存
-                fields[mine] = g
-            }
-            // 手机这份没有封面：电脑那张存一份下来。存过的，电脑那边换了封面就跟着换
-            if let c = b["cover"] as? String, let a = byId[mine], !a.hasCover || (a.coverSource == "pc" && a.pcCover != c) { covers.append((mine, far, c)) }
-        }
-        let pairs = twins, said = fields, wanted = covers
-        DispatchQueue.global(qos: .utility).async {
-            lib.remember(twins: pairs, tags: said, lib: s, forget: forget)
-            guard !wanted.isEmpty, self.startCovers() else { return }
-            Task.detached(priority: .utility) {
-                defer { self.endCovers() }
-                // 一张一张取，不抢正在放的歌的网
-                for c in wanted {
-                    guard let a = lib.album(c.mine), !a.hasCover || (a.coverSource == "pc" && a.pcCover != c.rev), PhoneShelf.shared.albums()?.lib == s else { continue }
-                    if let d = await PhoneShelf.shared.cover(album: c.far, size: 1200, rev: c.rev) { lib.keepTwinCover(c.mine, d, rev: c.rev) }
-                    try? await Task.sleep(nanoseconds: 150_000_000)
-                }
-            }
+            dress(&d, a)
+            return d
         }
     }
 
-    private var fetchingCovers = false
-    private func startCovers() -> Bool { twinLock.lock(); defer { twinLock.unlock() }; if fetchingCovers { return false }; fetchingCovers = true; return true }
-    private func endCovers() { twinLock.lock(); fetchingCovers = false; twinLock.unlock() }
-
-    private func twins() -> Twins? { PhoneShelf.shared.albums().map { twins($0.list, lib: $0.lib, phone: lib.albums) } }
-
-    /// 手机里这张和电脑里的是同一张：名字、艺人、年份照电脑的（电脑认过，写得全；手机上没读过的歌只有目录名），
-    /// 手机这份没有封面就用电脑那张的（封面的版本前面加 pc，要封面时凭它知道去问电脑）
-    private func dress(_ d: inout [String: Any], _ a: PhoneAlbum, _ tw: Twins?) {
-        guard let b = tw?.like[a.id] else {
-            // 电脑不在：照上次记下的（封面那时已经存到手机上了）
-            guard let t = a.twin else { return }
-            if !t.title.isEmpty { d["title"] = t.part == true ? t.title + " · " + ((a.path ?? "") as NSString).lastPathComponent : t.title }
-            if !t.artist.isEmpty { d["artist"] = t.artist }
-            if !t.year.isEmpty { d["year"] = t.year }
-            return
-        }
-        if let t = b["title"] as? String, !t.isEmpty {
-            // 电脑把套装的几碟并成了一张：手机上还是一碟一张，名字后面带上这一碟的目录名
-            d["title"] = tw?.part.contains(a.id) == true ? t + " · " + ((a.path ?? "") as NSString).lastPathComponent : t
-        }
-        for k in ["artist", "year"] { if let v = b[k] as? String, !v.isEmpty { d[k] = v } }
-        if !a.hasCover, let c = b["cover"] as? String { d["cover"] = "pc" + c }
+    /// 1.1.0 记下过“电脑里也有这张”的：名字、艺人、年份照那时电脑说的（电脑认过，写得全；手机上没读过的歌只有目录名）
+    private func dress(_ d: inout [String: Any], _ a: PhoneAlbum) {
+        guard let t = a.twin else { return }
+        if !t.title.isEmpty { d["title"] = t.part == true ? t.title + " · " + ((a.path ?? "") as NSString).lastPathComponent : t.title }
+        if !t.artist.isEmpty { d["artist"] = t.artist }
+        if !t.year.isEmpty { d["year"] = t.year }
     }
 
-    /// 墙上每张专辑归类用的字段（“分类”那一栏）。手机里的：从这台电脑下载的、和电脑里是同一张的，照电脑现在说的
-    /// （电脑不在：下载的照下载时带的那份）；别的文件夹里的只有艺人和流派（标签里写的流派归到那九类里）。电脑里的照电脑说的，号写成负的。
-    /// 听过几次 = 手机自己放的次数 + 电脑上放的次数
+    /// 墙上每张专辑归类用的字段（“分类”那一栏）。从电脑下载的照下载时带的那份；文件夹里的照歌里写的和 MIAOW 识别认出的。
+    /// 听过几次 = 手机自己放的次数
     private func tagRows() -> [[String: Any]] {
-        let there = PhoneShelf.shared.albums(), far = PhoneShelf.shared.tags(), plays = PhonePlays.shared.all(), tw = twins()
+        let plays = PhonePlays.shared.all()
         let fields = ["artist", "composers", "conductors", "performers", "labels", "genre", "instrument"]
-        func count(_ d: inout [String: Any], _ mine: (n: Int, last: Int64)?, _ theirs: [String: Any]?) {
-            let n = (mine?.n ?? 0) + ((theirs?["plays"] as? NSNumber)?.intValue ?? 0)
-            guard n > 0 else { return }
-            d["plays"] = n
-            d["last_played"] = max(mine?.last ?? 0, (theirs?["last_played"] as? NSNumber)?.int64Value ?? 0)
-        }
         var out: [[String: Any]] = []
         for a in lib.albums {
             var d: [String: Any] = ["id": a.id, "artist": a.artist]
             var theirs: [String: Any]?
-            if a.kind == .downloaded, let r = a.remoteId, a.lib == there?.lib { theirs = far[r] }
-            if theirs == nil, let r = tw?.far[a.id] { theirs = far[r] }         // 和电脑里是同一张的：归类照电脑的
-            if theirs == nil, let t = a.tags, let x = try? JSONEncoder.snake.encode(t) { theirs = (try? JSONSerialization.jsonObject(with: x)) as? [String: Any] }
+            if let t = a.tags, let x = try? JSONEncoder.snake.encode(t) { theirs = (try? JSONSerialization.jsonObject(with: x)) as? [String: Any] }
             if let t = theirs {
                 for k in fields where t[k] != nil && !(t[k] is NSNull) { d[k] = t[k] }
                 // 电脑记下的名字归在那边的艺人名下（电脑不在时这张专辑显示的也是那个名字）
@@ -1105,18 +841,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
                 if let l = pick(a.own?.labels ?? a.label.flatMap { $0.isEmpty ? nil : [$0] }, a.looked?.labels) { d["labels"] = l }
                 if let g = Groups.genreKey(ofTag: a.genre) { d["genre"] = g }
             }
-            count(&d, plays[a.id], theirs)
-            out.append(d)
-        }
-        guard let s = there else { return out }
-        let here = Set(lib.albums.filter { $0.kind == .downloaded && $0.lib == s.lib }.compactMap { $0.remoteId })
-        for b in s.list {
-            // 手机里另有一份的不在墙上（见 wall），这里也不列
-            guard let id = (b["id"] as? NSNumber)?.int64Value, !here.contains(id), tw?.hidden.contains(id) != true else { continue }
-            var d: [String: Any] = ["id": -id, "artist": b["artist"] as? String ?? ""]
-            let t = far[id]
-            for k in fields where t?[k] != nil && !(t?[k] is NSNull) { d[k] = t?[k] }
-            count(&d, nil, t)
+            if let p = plays[a.id], p.n > 0 {
+                d["plays"] = p.n
+                d["last_played"] = p.last
+            }
             out.append(d)
         }
         return out
@@ -1135,30 +863,6 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         default: l.sort { text($0, "title").localizedStandardCompare(text($1, "title")) == .orderedAscending }
         }
         return l.filter { $0["cover"] is String } + l.filter { !($0["cover"] is String) }
-    }
-
-    /// 电脑里一张专辑的专辑页（还没在手机里记过）：清单里的那一条，加上每首歌。号都写成负的
-    private func remoteDetail(_ id: Int64, _ m: [String: Any]) -> [String: Any] {
-        var d = PhoneShelf.shared.brief(-id) ?? [:]
-        for k in ["title", "artist", "year", "cover", "genre", "label"] where m[k] != nil && !(m[k] is NSNull) { d[k] = m[k] }
-        let list = m["tracks"] as? [[String: Any]] ?? []
-        d["id"] = id
-        d["id_state"] = "matched"
-        d["rev"] = rev
-        d["cover_source"] = "folder"
-        d["candidates"] = 0
-        d["queued"] = false
-        d["playing_track"] = NSNull()
-        d["duration_s"] = list.reduce(0.0) { $0 + (($1["duration_s"] as? NSNumber)?.doubleValue ?? 0) }
-        d["tracks"] = list.map { t -> [String: Any] in
-            var x: [String: Any] = [:]
-            for k in ["title", "artist", "album", "cover", "track_no", "disc_no", "duration_s", "format", "sample_rate", "bits", "lossless"] { x[k] = t[k] ?? NSNull() }
-            x["id"] = -((t["id"] as? NSNumber)?.int64Value ?? 0)
-            x["album_id"] = id
-            x["load"] = ["state": "none", "pct": 0, "wait_s": 0.0, "need_erase": false] as [String: Any]
-            return x
-        }
-        return d
     }
 
     func handle(_ req: URLRequest) -> (Data, Int) {
@@ -1205,8 +909,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         var d: [String: Any] = [
             "id": t.id, "title": t.title, "artist": (t.artist?.isEmpty == false ? t.artist! : a.artist), "album_id": a.id, "album": a.title,
             "cover": coverRev(a), "track_no": t.trackNo, "disc_no": t.discNo, "duration_s": opt(t.length),
-            // 边放边取、还没取到的歌：电脑在就和别的歌一样，电脑不在才标出来“不在手机上”
-            "cloud": t.cloud == true || (a.kind == .downloaded && !t.known && PhoneShelf.shared.api(lib: a.lib ?? "") == nil),
+            "cloud": t.cloud == true,
             "format": a.kind == .downloaded ? "flac" : (t.format ?? "").lowercased(),
             "sample_rate": a.kind == .downloaded ? 44100 : opt(t.known ? (t.sampleRate ?? 44100) : nil),
             "bits": a.kind == .downloaded ? 16 : opt(t.known ? (t.bits ?? 16) : nil), "lossless": true,
@@ -1232,7 +935,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func detail(_ a: PhoneAlbum) -> [String: Any] {
         lib.wantCover(a.id)                 // 还没有封面的（歌都在云上）：趁打开这张专辑，把目录里那张封面图取下来
         var d = brief(a)
-        dress(&d, a, twins())
+        dress(&d, a)
         d["rev"] = rev
         d["genre"] = opt(a.genre)
         d["label"] = opt(a.label)
@@ -1247,17 +950,36 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     /// 现在这首（正在放、暂停着、正在准备的）
     private var current: Entry? { !idle && items.indices.contains(pos) ? items[pos] : nil }
 
+    /// 正等着的那首从云上取到哪了：百分之几（系统肯说的话）、等了几秒
+    private func cloud(_ at: Int) -> (percent: Int?, seconds: Int)? {
+        guard items.indices.contains(at), let a = lib.album(items[at].album), a.tracks.indices.contains(items[at].k),
+              let u = lib.fileURL(a, a.tracks[items[at].k]), let i = CloudTransfers.shared[u.path] else { return nil }
+        // 五个一跳：每变一次，开着的页面都要重画一次，正打开的菜单会受影响
+        return (i.fraction.map { min(99, Int($0 * 20) * 5) }, Int(Date().timeIntervalSince(i.since) / 5) * 5)
+    }
+
+    /// 这会儿是不是在等云上的歌，等的是第几首
+    private var cloudAt: Int? {
+        if let at = fetching { return waitingCart ? nil : at }
+        return fetchNote == nil && st.error == nil && st.phase == .preparing && PhoneLibrary.fetching > 0 ? pos : nil
+    }
+
+    private func cloudNotice(_ at: Int) -> String {
+        guard let c = cloud(at) else { return PhoneMode.cloudWait }
+        if let p = c.percent { return PhoneMode.cloudWait(percent: p) }
+        return c.seconds > 0 ? PhoneMode.cloudWait(seconds: c.seconds) : PhoneMode.cloudWait
+    }
+
     private var notice: String {
         if let at = fetching {
             if waitingCart { return L("正在连接转盘") }
-            return items.indices.contains(at) && lib.album(items[at].album)?.kind == .downloaded ? L("正在从电脑取这首歌") : PhoneMode.cloudWait
+            return cloudNotice(at)
         }
         if let n = fetchNote { return n }
-        if let n = skipNote { return n }
         // 接着一块手机驱动不了的转盘：声音走手机自己的输出，但要说清楚为什么没走转盘
         let board = cart.info["safe"] != nil ? L("转盘里的固件和它的板子对不上，放不了歌。请给转盘换上对应的固件") : L("这种转盘手机还不能直接驱动")
         switch st.error ?? (cart.error == "board" ? "board" : nil) {
-        case nil: return st.phase == .preparing && PhoneLibrary.fetching > 0 ? PhoneMode.cloudWait : ""
+        case nil: return st.phase == .preparing && PhoneLibrary.fetching > 0 ? cloudNotice(pos) : ""
         case "board": return board
         case "read": return readNote.value ?? L("这首歌手机读不出来")
         case "noarm": return L("转盘的播放部分没有反应。请看看转盘的电源")
@@ -1266,8 +988,13 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     }
 
     /// 转盘接在手机上、手上有一串歌（在放、暂停着、在等下一首取过来）：手机放一路无声的声音占着，
-    /// 这样切到后台、锁了屏，系统也不会把 App 停下（PhoneKeeper）。手机自己出声的时候不用
-    private func keepAwake() { PhoneKeeper.shared.set(engine != nil && !local && !idle && !suspended) }
+    /// 这样切到后台、锁了屏，系统也不会把 App 停下（PhoneKeeper）。手机自己出声的时候不用，
+    /// 除非正停着等下一首从云上下载：那会儿没有声音，不占着的话锁屏以后就等不到它了
+    private func keepAwake() {
+        let waiting = fetching != nil && !idle && !suspended
+        if engine != nil { speaker.holding = local && waiting }
+        PhoneKeeper.shared.set(engine != nil && !idle && !suspended && (!local || waiting))
+    }
 
     private func state() -> [String: Any] {
         keepAwake()
@@ -1279,7 +1006,9 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             position = min(st.position + (st.phase == .playing ? Date().timeIntervalSince(stAt) : 0), t.seconds)
         }
         let next = repeatMode != "track" && !single && items.indices.contains(pos + 1) && cur != nil ? track(items[pos + 1]) : nil
+        let far = cloudAt.map { cloud($0) ?? (nil, 0) }
         return [
+            "cloud_s": opt(far?.seconds), "cloud_pct": opt(far?.percent),
             "rev": rev, "output": local ? "local" : "cart",
             "state": st.phase == .playing ? "playing" : st.phase == .paused ? "paused" : "stopped",
             "preparing": preparing, "position_s": position, "duration_s": cur?.track.seconds ?? 0, "can_seek": st.phase == .playing || st.phase == .paused,
@@ -1358,7 +1087,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
     private func post(_ path: String, _ b: [String: Any]) -> (Data, Int) {
         func num(_ k: String) -> Int64 { (b[k] as? NSNumber)?.int64Value ?? 0 }
         guard engine != nil, let e = out else { return fail(503, L("手机直连没有打开")) }
-        if path != "/v1/open_album", path != "/v1/repeat" { lost = nil; skipNote = nil }      // 人点了别的：转盘接回来也不自己接着放了
+        if path != "/v1/open_album", path != "/v1/repeat" { lost = nil }      // 人点了别的：转盘接回来也不自己接着放了
         defer { settle() }
         switch path {
         case "/v1/play":
@@ -1413,6 +1142,7 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
             }
         case "/v1/stop":
             dropFetch()
+            keepFetching(nil)
             e.stop()
             idle = true
         case "/v1/seek":

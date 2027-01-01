@@ -66,6 +66,7 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     private var at = 0                       // 正在响的那首响到第几帧（上一块响完时）
     private var mark = Date()                // 那是什么时候
     private var watching = false
+    private var interrupted: Date?           // 放着的时候被打断（来电话）停下的：什么时候。打断完了系统说可以接着来，就自己接着放
     private var observers: [NSObjectProtocol] = []
 
     #if DEBUG
@@ -127,7 +128,7 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         }
     }
 
-    func pause() { queue.async { self.pauseNow() } }
+    func pause() { queue.async { self.interrupted = nil; self.pauseNow() } }
 
     /// 暂停时排着的那些已经放掉了：从停下的地方重新排
     func resume() {
@@ -183,6 +184,9 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         feedDone = false
         feedFailed = false
         gapLeft = 0
+        // 上一串的“下一首”可能还在转：往后用不上的就别转了，手机只有两个快的核，让给现在点的这首
+        if !warmed.isEmpty, warmed != tracks[i].key, !(tracks.indices.contains(i + 1) && tracks[i + 1].key == warmed) { PhonePCM.shared.drop(warmed) }
+        interrupted = nil
         warmed = ""                         // 下一首再提前读一次：上回读出来的那份可能已经被腾掉了；还在的话一下就读完
         queued = 0
         at = frame
@@ -195,7 +199,7 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         fill()
     }
 
-    private func pauseNow() {
+    private func pauseNow(interrupted: Bool = false) {
         guard phase == .playing || phase == .preparing else { return }
         // 记下响到哪里，排着的都放掉（来电话时系统会把这一路停掉，排着的本来也留不住）；接着放的时候从这里重新排
         at = positionFrame()
@@ -204,12 +208,15 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         queued = 0
         phase = .paused
         publish()
-        rest()
+        // 被打断停下的：声音这一路不自己关，不然电话挂了系统不一定来说一声
+        rest(release: !interrupted)
     }
 
     /// 停下，什么都不放
     private func halt() {
         gen += 1
+        if !warmed.isEmpty { PhonePCM.shared.drop(warmed); warmed = "" }
+        interrupted = nil
         queued = 0
         feedDone = true
         phase = .idle
@@ -228,12 +235,32 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
     }
 
     /// 不出声了：把声音这一路关掉，让给别的 App（它们被打断的声音可以接着响）
-    private func rest() {
+    private func rest(release: Bool = true) {
         guard wired else { return }
         node.stop()
         engine.stop()
+        if release, !holding { letGo() }
+    }
+
+    private func letGo() {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
+
+    /// 下一首还在从云上下载：声音这一路先不交还。锁着屏的时候一交还，系统就把 App 停下，下好了也放不出来。
+    /// 这段时间由 PhoneKeeper 放着无声占着。不等了、又什么都没在放：过一下再交还（等 PhoneKeeper 先停下）
+    var holding: Bool {
+        get { holdLock.lock(); defer { holdLock.unlock() }; return held }
+        set {
+            holdLock.lock()
+            let was = held
+            held = newValue
+            holdLock.unlock()
+            guard was, !newValue else { return }
+            queue.asyncAfter(deadline: .now() + 0.5) { if self.wired, !self.holding, self.phase == .idle { self.letGo() } }
+        }
+    }
+    private let holdLock = NSLock()
+    private var held = false
 
     /// 现在响到这首的第几帧：上一块响完时的位置，加上从那以后过去的时间
     private func positionFrame() -> Int {
@@ -266,14 +293,35 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         return true
     }
 
+    /// 来电话、别的 App 要出声：停一下，记着是被打断的
+    private func broken() {
+        guard phase == .playing || phase == .preparing else { return }
+        pauseNow(interrupted: true)
+        interrupted = Date()
+        DirectLog.add("the phone's own sound was interrupted (a call or another app)")
+    }
+
+    /// 打断完了。系统说可以接着来（电话挂了），而且这当中人没有自己按过暂停、没点过别的：从停下的地方接着放。
+    /// 系统没这么说的（别的 App 开始放它的东西了）就停着
+    private func mended(_ may: Bool) {
+        guard let at = interrupted, phase == .paused, tracks.indices.contains(index) else { return }
+        interrupted = nil
+        DirectLog.add(String(format: "the interruption is over after %.0f s: ", Date().timeIntervalSince(at)) + (may ? "playing on" : "the system does not ask to play on"))
+        if may { begin(index, frame: self.at) }
+    }
+
     /// 来电话、拔耳机：停一下。声音这一路被系统重新配过（比如换了输出）：从响到的地方接着来
     private func watch() {
         guard !watching else { return }
         watching = true
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] n in
-            guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt, AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-            self?.queue.async { self?.pauseNow() }
+            guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            let may = AVAudioSession.InterruptionOptions(rawValue: n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0).contains(.shouldResume)
+            self?.queue.async {
+                guard let self else { return }
+                if type == .began { self.broken() } else { self.mended(may) }
+            }
         })
         observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] n in
             guard let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }

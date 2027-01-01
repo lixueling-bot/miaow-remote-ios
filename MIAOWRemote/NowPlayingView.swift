@@ -21,15 +21,15 @@ struct MiniPlayer: View {
                 if !sub.isEmpty {      // 没有第二行时不留空行，第一行才在正中
                     Text(sub).font(.caption).foregroundStyle(store.linkError == nil ? Color.secondary : Theme.warn).lineLimit(1)
                         // 等云上的歌的那一句要整句看得到：字号调大一档放不下时，缩一点，不截断
-                        .minimumScaleFactor(sub == PhoneMode.cloudWaitShort ? 0.8 : 1)
+                        .minimumScaleFactor(s?.cloudS != nil ? 0.8 : 1)
                 }
             }
             Spacer(minLength: 4)
             if s?.preparing == true { ProgressView() }
             Button { Task { await store.toggle() } } label: {
-                Image(systemName: s?.playing == true ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36)
+                Image(systemName: s?.showsPause == true ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36)
             }
-            .accessibilityLabel(s?.playing == true ? "暂停" : "播放")
+            .accessibilityLabel(s?.showsPause == true ? "暂停" : "播放")
             if !narrow {
                 Button { Task { await store.next() } } label: {
                     Image(systemName: "forward.fill").font(.body).frame(width: 36, height: 36)
@@ -48,7 +48,8 @@ struct MiniPlayer: View {
     private func subtitle(_ s: PlayerState?) -> String {
         guard let s = s else { return L("正在连接…") }
         // 等云上的歌：这一行放不下整句，说短的（等的是哪首，上一行写着）
-        if store.isPhone, s.preparing == true, s.status == PhoneMode.cloudWait { return PhoneMode.cloudWaitShort }
+        if store.isPhone, s.preparing == true, let n = s.cloudS { return PhoneMode.cloudWaitShort(percent: s.cloudPct, seconds: n) }
+        if s.preparing == true, let w = s.waitText, !w.isEmpty { return w }     // 电脑在等硬盘转起来
         if s.preparing == true, let p = s.pending { return L("正在准备：\(p.name)") }
         if store.isDemo && !UserDefaults.standard.bool(forKey: "shotNoBanner") { return L("演示模式 · 不会出声") }
         if store.isPhone, let n = s.notice { return n }       // 转盘没接上、转盘出错
@@ -173,7 +174,7 @@ struct NowPlayingControls: View {
             HStack(spacing: 44) {
                 Button { Task { await store.prev() } } label: { Image(systemName: "backward.fill").font(.title) }
                 Button { Task { await store.toggle() } } label: {
-                    Image(systemName: s?.playing == true ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 64))
+                    Image(systemName: s?.showsPause == true ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 64))
                 }
                 Button { Task { await store.next() } } label: { Image(systemName: "forward.fill").font(.title) }
             }
@@ -196,6 +197,9 @@ struct NowPlayingControls: View {
                 } else if store.isPhone, s?.output == "cart" {
                     // 转盘接在手机上：说一声声音是从它出的（不是电脑那边）
                     Label("从手机上的转盘出声", systemImage: "cable.connector").foregroundStyle(.secondary)
+                } else if !store.isDemo, s?.output == "cart", s?.playing == true || s?.preparing == true {
+                    // 遥控电脑时：声音是从接在电脑上的转盘出的
+                    Label("正在由转盘放", systemImage: "cable.connector").foregroundStyle(.secondary)
                 }
             }
             .font(.footnote)
@@ -203,6 +207,10 @@ struct NowPlayingControls: View {
             VStack(alignment: .leading, spacing: 10) {
                 if s?.preparing == true, let p = s?.pending {
                     row("square.and.arrow.down", "正在准备", p.name)
+                    if s?.awaitingCloud == true, let f = s?.cloudPct { ProgressView(value: Double(f) / 100).tint(Theme.accent) }
+                }
+                if s?.preparing == true, let w = s?.waitText, !w.isEmpty {
+                    row("externaldrive", "电脑", w)
                 }
                 if let n = s?.nextPick {
                     row("text.line.first.and.arrowtriangle.forward", "下一首", n.name + (n.artist.map { " · " + $0 } ?? ""))

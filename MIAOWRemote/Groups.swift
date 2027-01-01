@@ -18,7 +18,7 @@ struct AlbumTags: Codable, Hashable {
     var folders: [AlbumFolder]? // 电脑上这张专辑在哪几个目录里（指纹）、各有几个文件：合并的专辑墙去重用
 }
 
-/// key：目录最后两级的指纹（Groups.folderPath 那一串的 SHA-256 前 32 位）；files：这个目录里属于这张专辑的音频文件数（整轨 + CUE 算一个）
+/// key：目录最后两级的指纹（SHA-256 前 32 位）；files：这个目录里属于这张专辑的音频文件数（整轨 + CUE 算一个）
 struct AlbumFolder: Codable, Hashable { var key: String; var files: Int }
 
 struct AlbumTagsPage: Codable { var rev: Int?; var albums: [AlbumTags] }
@@ -248,23 +248,6 @@ enum Groups {
             if !i.isEmpty, i != "other" { has.insert(.instrument) }
         }
         return GroupKind.allCases.filter { has.contains($0) }
-    }
-
-    /// 手机和电脑里是不是同一张专辑（合并的专辑墙去重用）：首数一样、总时长差不到两秒，专辑名或者艺人有一样对得上。
-    /// 名字只比字母、数字和汉字，不管大小写、空格和标点。电脑认过的专辑名字可能改过，所以两样里对上一样就算
-    static func sameAlbum(title: String, artist: String, tracks: Int, seconds: Double,
-                          title2: String, artist2: String, tracks2: Int, seconds2: Double) -> Bool {
-        guard tracks > 0, tracks == tracks2, seconds > 0, abs(seconds - seconds2) < 2 else { return false }
-        let t = plain(title), t2 = plain(title2), a = plain(artist), a2 = plain(artist2)
-        return (!t.isEmpty && t == t2) || (!a.isEmpty && a == a2)
-    }
-
-    /// 目录的最后两级，用 / 连起来（“CD/蔡琴 - 老歌”“某套装/CD1”），只有一级就是一级；字符的拆合写法统一成合起来的（NFC），大小写不动。
-    /// 电脑给每张专辑的目录指纹就是这一串的 SHA-256（遥控接口不带路径，只给指纹），手机照同样的算法算自己的目录来比：
-    /// 还在云里、没读过的专辑不知道长度和标签，只能凭目录和里面的文件数认它和电脑里的是不是同一张
-    static func folderPath(_ path: String) -> String {
-        let parts = path.precomposedStringWithCanonicalMapping.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
-        return parts.suffix(2).joined(separator: "/")
     }
 
     static func plain(_ s: String) -> String {

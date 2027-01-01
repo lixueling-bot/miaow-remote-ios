@@ -348,12 +348,20 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
 
     /// 这个文件的内容要是还在云上，现在把它取下来，一直等到取完。取不下来（没有网、等了很久没动静）就报错。
     /// 会等很久，别在主线程、也别在 async 函数里直接叫（用 fetched）
-    static func fetch(_ u: URL) throws {
+    /// ticket：不要了（人改点了别的专辑）就报 dropped。同一个文件没有别处还在等的话，让系统也别再下它，网留给新点的那首
+    static func fetch(_ u: URL, ticket: CloudTicket? = nil) throws {
+        let size = (try? URL(fileURLWithPath: u.path).resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         #if DEBUG
         if let seconds = pretended(u) {
             // 两处同时要同一个文件：先来的“下载”完了，后来的也就有了
-            let end = Date().addingTimeInterval(seconds)
-            while pretended(u) != nil, Date() < end { Thread.sleep(forTimeInterval: 0.1) }
+            let begun = Date(), end = begun.addingTimeInterval(seconds)
+            CloudTransfers.shared.begin(u.path, bytes: size)
+            defer { CloudTransfers.shared.end(u.path) }
+            while pretended(u) != nil, Date() < end {
+                if ticket?.cancelled == true { throw PhonePCMError.dropped }
+                if seconds >= 4 { CloudTransfers.shared.set(u.path, fraction: Date().timeIntervalSince(begun) / seconds) }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
             if pretendOffline { throw PhonePCMError.cloud }
             pretend(cloud: u.path, seconds: nil)
             return
@@ -364,15 +372,29 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         // iCloud：直接请它下载。别家的云盘：按规矩“协调着读”一下，系统会让那家把文件送来
         try? FileManager.default.startDownloadingUbiquitousItem(at: u)
         let asked = Asked()
+        let coordinator = NSFileCoordinator()
         DispatchQueue.global(qos: .userInitiated).async {
             var e: NSError?
-            NSFileCoordinator().coordinate(readingItemAt: u, options: [], error: &e) { _ in }
+            coordinator.coordinate(readingItemAt: u, options: [], error: &e) { _ in }
             asked.finish(failed: e != nil)
+        }
+        CloudTransfers.shared.begin(u.path, bytes: size)
+        let meter = CloudMeter(u)
+        defer {
+            meter.stop()
+            CloudTransfers.shared.end(u.path)
         }
         let started = Date()
         var idle = Date()               // 上一次看到它还在动是什么时候
         while true {
             if here() { return }
+            if ticket?.cancelled == true {
+                coordinator.cancel()
+                // 还没下完、也没有别处在等它：请系统停下。这只是不要手机上没下完的那一点，云上的原件不动
+                if CloudTransfers.shared.waiting(u.path) < 2, !here() { try? FileManager.default.evictUbiquitousItem(at: u) }
+                DirectLog.add("stopped fetching from the cloud: \(u.lastPathComponent)")
+                throw PhonePCMError.dropped
+            }
             Thread.sleep(forTimeInterval: 0.5)
             let v = try? URL(fileURLWithPath: u.path).resourceValues(forKeys: [.ubiquitousItemIsDownloadingKey, .ubiquitousItemDownloadingErrorKey])
             if v?.ubiquitousItemDownloadingError != nil { throw PhonePCMError.cloud }
@@ -400,23 +422,22 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     private static func counting(_ d: Int) { countLock.lock(); count += d; countLock.unlock() }
 
     /// fetch 的 async 版：等的时候不占着 Swift 自己那几条线程
-    static func fetched(_ u: URL) async throws {
+    static func fetched(_ u: URL, ticket: CloudTicket? = nil) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
-                do { try fetch(u); c.resume() } catch { c.resume(throwing: error) }
+                do { try fetch(u, ticket: ticket); c.resume() } catch { c.resume(throwing: error) }
             }
         }
     }
 
     /// 专辑的第 k 首内容还在云上：取下来；没读过的读出长度和标签，记进歌库，返回读好的。
     /// 在手机上的原样返回。位置不动：编号是按位置来的，放着的时候不能变
-    func resolve(album id: Int64, track k: Int) async throws -> PhoneTrack {
+    func resolve(album id: Int64, track k: Int, ticket: CloudTicket? = nil) async throws -> PhoneTrack {
         guard let a = album(id), a.tracks.indices.contains(k) else { throw PhonePCMError.unreadable }
         let t = a.tracks[k]
         if t.known, t.cloud != true { return t }
-        if a.kind == .downloaded { return try await pull(album: a, track: k) }
         guard let f = a.folder, let u = fileURL(a, t) else { throw PhonePCMError.unreadable }
-        try await PhoneLibrary.fetched(u)
+        try await PhoneLibrary.fetched(u, ticket: ticket)
         let values = try? URL(fileURLWithPath: u.path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let key = "f\(f)/\(t.file)|\(Int64(values?.fileSize ?? 0))|\(Int(values?.contentModificationDate?.timeIntervalSince1970 ?? 0))"
         // 读过的歌被系统收回云上、现在取回来了，文件也没变：只把“在云上”的记号去掉
@@ -846,47 +867,11 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         }
     }
 
-    // ---------- 电脑里也有的专辑：记下电脑怎么写它 ----------
-
-    /// 手机直连、电脑也在的时候，认出了哪些专辑两边都有（PhonePlayer.twins）：把电脑那边的名字、归类用的字段记到专辑上，
-    /// 电脑关着也照这样摆。lib 这台电脑上已经对不上的（那边删了、文件数变了）就忘掉；别的电脑记下的不动。
-    /// tags 没给（1.8.0 的电脑不说这些）就不动原来记的。forget = false：只记不忘（电脑的清单还没到齐）
-    func remember(twins: [Int64: PhoneTwin], tags: [Int64: AlbumTags], lib s: String, forget: Bool) {
-        func differs(_ a: PhoneAlbum) -> Bool {
-            if let t = twins[a.id] { return a.twin != t || (tags[a.id] != nil && a.tags != tags[a.id]) }
-            return forget && a.twin?.lib == s
-        }
-        guard albums.contains(where: { $0.kind == .folder && differs($0) }) else { return }
-        change { i in
-            for k in i.albums.indices where i.albums[k].kind == .folder {
-                let id = i.albums[k].id
-                if let t = twins[id] {
-                    i.albums[k].twin = t
-                    if let g = tags[id] { i.albums[k].tags = g }
-                } else if forget, i.albums[k].twin?.lib == s {
-                    i.albums[k].twin = nil
-                    i.albums[k].tags = nil
-                }
-            }
-        }
-    }
-
-    /// 手机这份自己没有封面，电脑那张有：存一份下来（电脑关着也在）；rev 是电脑那张封面的版本，那边换了封面就再存一次。
-    /// 手机这份有自己的封面（歌里带的、目录里的、MIAOW 识别给的）就不动
-    func keepTwinCover(_ id: Int64, _ data: Data, rev: String) {
-        func wanted(_ a: PhoneAlbum) -> Bool { a.kind == .folder && (!a.hasCover || a.coverSource == "pc") }
-        guard let a = album(id), wanted(a), let jpg = UIImage(data: data)?.scaledJPEG(maxSide: 1200) else { return }
-        change { i in
-            guard let k = i.albums.firstIndex(where: { $0.id == id }), wanted(i.albums[k]),
-                  (try? jpg.write(to: coverURL(id, .folder), options: .atomic)) != nil else { return }
-            i.albums[k].hasCover = true
-            i.albums[k].coverRev += 1
-            i.albums[k].coverSource = "pc"
-            i.albums[k].pcCover = rev
-        }
-    }
-
     #if DEBUG
+    /// 自检用：给一张专辑记上“电脑怎么写它”，像 1.1.0 记下的那样
+    func selfTestRemember(_ id: Int64, _ t: PhoneTwin) {
+        change { i in if let k = i.albums.firstIndex(where: { $0.id == id }) { i.albums[k].twin = t } }
+    }
     /// 自检用：把记下的“电脑怎么写它”都忘掉，照电脑那张存下来的封面也去掉（每一轮自检都从头来）
     func selfTestForgetTwins() {
         change { i in
@@ -956,8 +941,6 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
 
     /// 下载的歌一共占了多少
     var bytesDownloaded: Int64 { albums.filter { $0.kind == .downloaded && $0.auto != true }.reduce(0) { $0 + $1.bytes } }
-    /// 边放边取的歌一共占了多少
-    var bytesBorrowed: Int64 { albums.filter { $0.kind == .downloaded && $0.auto == true }.reduce(0) { $0 + $1.bytes } }
 
     // ---------- 改 ----------
 
@@ -1088,105 +1071,21 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
     /// 出过错的那条提示，看过了
     func clearJob(_ key: String) { setJob(key, nil) }
 
-    // ---------- 边放边取：手机直连时放电脑里的专辑 ----------
+    /// 以前的版本（1.1.0）手机直连时边放边从电脑取过来的歌：用不上了，打开 App 时清掉
+    func clearBorrowed() {
+        for a in albums where a.kind == .downloaded && a.auto == true { remove(album: a.id) }
+    }
 
-    /// 边放边取的歌最多占这么多，多了清掉最久没取过的专辑
-    static let borrowedCap: Int64 = 3 << 30
-
-    /// 手机直连时点了电脑里的一张专辑：在手机里给它记一笔（歌一首都还没取），放到哪首再从电脑取哪首。
-    /// 已经在手机里的（下载过的、以前边放边取过的）原样返回
-    func borrow(remote: Int64, lib: String, api: API) async throws -> PhoneAlbum {
-        if let a = downloaded(lib: lib, remote: remote) { return a }
-        let m: OfflineAlbum = try await api.get("/v1/offline/album", ["id": String(remote)], timeout: 8)
-        guard !m.tracks.isEmpty else { throw APIError(message: L("电脑上的这张专辑现在取不到")) }
+    #if DEBUG
+    /// 自检用：做一笔以前的版本边放边取留下的
+    func selfTestLeftover(remote: Int64, lib: String) -> PhoneAlbum {
         let id = newId()
-        let now = Int64(Date().timeIntervalSince1970)
-        let tracks = m.tracks.enumerated().map { n, t in
-            PhoneTrack(id: id * 1000 + Int64(n), title: t.title ?? "", artist: t.artist, trackNo: t.trackNo ?? n + 1, discNo: t.discNo ?? 0, frames: 0,
-                       file: "\(t.id).flac", key: "", sha: nil, format: t.format, sampleRate: t.sampleRate, bits: t.bits, about: t.durationS)
-        }
-        // 封面先取好（就在同一个网里，一下就到）：这张专辑从记下的那一刻起就有封面，不会在墙上先掉到“没封面”的最后面去
-        let dir = root.appendingPathComponent("dl/\(id)", isDirectory: true)
-        var hasCover = false
-        if let d = try? await api.data(api.url("/v1/cover", ["album": String(remote), "size": "1200"])) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            hasCover = (try? d.write(to: dir.appendingPathComponent("cover.jpg"), options: .atomic)) != nil
-        }
-        var a = PhoneAlbum(id: id, kind: .downloaded, title: m.title ?? "", artist: m.artist ?? "", year: m.year ?? "", genre: m.genre, label: m.label,
-                           added: now, tracks: tracks, hasCover: hasCover, coverRev: hasCover ? 1 : 0, lib: lib, remoteId: remote, auto: true, played: now)
-        a.tags = m.tags
-        var mine = false
-        change { i in
-            // 等清单、等封面的这一会儿，另一处（连点了两下）可能已经记好了
-            guard !i.albums.contains(where: { $0.kind == .downloaded && $0.lib == lib && $0.remoteId == remote }) else { return }
-            i.albums.append(a)
-            mine = true
-        }
-        if mine { return a }
-        try? FileManager.default.removeItem(at: dir)
-        guard let there = downloaded(lib: lib, remote: remote) else { throw APIError(message: L("电脑上的这张专辑现在取不到")) }
-        return there
+        let t = PhoneTrack(id: id * 1000, title: "leftover", artist: nil, trackNo: 1, discNo: 0, frames: 0, file: "1.flac", key: "", sha: nil)
+        let a = PhoneAlbum(id: id, kind: .downloaded, title: "leftover", artist: "", year: "", added: 1, tracks: [t], lib: lib, remoteId: remote, auto: true)
+        change { $0.albums.append(a) }
+        return a
     }
-
-    /// 边放边取的专辑里的一首：从电脑取下来（电脑现转，要等几秒到几十秒），核对大小，记下长度
-    private func pull(album a: PhoneAlbum, track k: Int) async throws -> PhoneTrack {
-        let t = a.tracks[k]
-        guard let lib = a.lib, let remote = a.remoteId, let rid = Int64((t.file as NSString).deletingPathExtension),
-              let api = await PhoneShelf.shared.reach(lib: lib) else { throw PhonePCMError.computer }
-        let dir = root.appendingPathComponent("dl/\(a.id)", isDirectory: true)
-        let dest = dir.appendingPathComponent(t.file)
-        var frames = 0, key = "", sha: String?
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            // 电脑正在转的时候最多让连接等 50 秒：60 秒没有一点动静就是它不在了
-            try await fetch(api.url("/v1/offline/track", ["id": String(rid)]), to: dest, session: api.session, patience: 120, idle: 60)
-            // 帧数、SHA 要电脑转完才有：取完再问一次清单
-            let m: OfflineAlbum = try await api.get("/v1/offline/album", ["id": String(remote)])
-            guard let r = m.tracks.first(where: { $0.id == rid }), let n = r.frames, n > 0 else { throw APIError(message: L("电脑没有给出这首歌的长度")) }
-            if let b = r.bytes, b != Self.size(dest) {
-                try? FileManager.default.removeItem(at: dest)
-                throw APIError(message: L("下载到的文件大小不对，请再下一次"))
-            }
-            (frames, key, sha) = (n, r.key ?? "", r.sha)
-        } catch {
-            DirectLog.add("! \(t.title): not fetched from the computer: \((error as? APIError)?.message ?? error.localizedDescription)")
-            // 电脑没连上、半路断了：是“取不过来”；电脑答了话但给不出这首（源文件不在了、读不出来）：是这首歌的事。
-            // 它回 500 是说这个文件它读不出来、转不了，再问也一样：放到这首时跳过去
-            if let e = error as? APIError, !e.unreachable { throw PhonePCMError.source(e.message, skip: e.status == 500) }
-            throw PhonePCMError.computer
-        }
-        var out = t
-        let size = Self.size(dest)
-        change { i in
-            guard let ai = i.albums.firstIndex(where: { $0.id == a.id }), i.albums[ai].tracks.indices.contains(k), i.albums[ai].tracks[k].file == t.file else { return }
-            if !i.albums[ai].tracks[k].known { i.albums[ai].bytes += size }
-            i.albums[ai].tracks[k].frames = frames
-            i.albums[ai].tracks[k].key = key
-            i.albums[ai].tracks[k].sha = sha
-            i.albums[ai].tracks[k].cloud = nil
-            i.albums[ai].played = Int64(Date().timeIntervalSince1970)
-            out = i.albums[ai].tracks[k]
-        }
-        guard out.known else { throw PhonePCMError.unreadable }
-        return out
-    }
-
-    /// 边放边取的歌占得太多了：清掉最久没取过的专辑。一首都没取到的那几笔也清掉（再点还会再记）。
-    /// keep：正在放、排着队的专辑，不动
-    func trimBorrowed(keep: Set<Int64>) {
-        let mine = albums.filter { $0.kind == .downloaded && $0.auto == true && !keep.contains($0.id) }
-        for a in mine where !a.tracks.contains(where: { $0.known }) { remove(album: a.id) }
-        var total = bytesBorrowed
-        for a in mine.filter({ $0.bytes > 0 }).sorted(by: { ($0.played ?? $0.added) < ($1.played ?? $1.added) }) where total > PhoneLibrary.borrowedCap {
-            remove(album: a.id)
-            total -= a.bytes
-        }
-    }
-
-    /// 把边放边取的歌都清掉（keep 里的不动）
-    func clearBorrowed(keep: Set<Int64> = []) {
-        for a in albums where a.kind == .downloaded && a.auto == true && !keep.contains(a.id) { remove(album: a.id) }
-    }
+    #endif
 
     // ---------- 存到电脑 ----------
 
@@ -2176,5 +2075,81 @@ struct AudioTags {
             t.composers = names(got[0]); t.conductors = names(got[1]); t.labels = names(got[2])
         }
         return t
+    }
+}
+
+/// 一次“从云上取下来”的票：人改点了别的，这首不要了，就 cancel
+final class CloudTicket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gone = false
+    var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return gone }
+    func cancel() { lock.lock(); gone = true; lock.unlock() }
+}
+
+/// 正在从云上取的文件：各有几处在等、从什么时候起、取到了多少（系统肯说的话）。界面照这个说进度
+final class CloudTransfers: @unchecked Sendable {
+    static let shared = CloudTransfers()
+    struct Item { var waiting = 0; var since = Date(); var bytes = 0; var fraction: Double? }
+    private let lock = NSLock()
+    private var items: [String: Item] = [:]
+
+    func begin(_ path: String, bytes: Int) {
+        lock.lock(); defer { lock.unlock() }
+        var i = items[path] ?? Item()
+        i.waiting += 1
+        i.bytes = max(i.bytes, bytes)
+        items[path] = i
+    }
+    func end(_ path: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard var i = items[path] else { return }
+        i.waiting -= 1
+        items[path] = i.waiting > 0 ? i : nil
+    }
+    /// 只往前走，不往回跳
+    func set(_ path: String, fraction f: Double) {
+        lock.lock(); defer { lock.unlock() }
+        guard items[path] != nil, f > 0, f <= 1 else { return }
+        items[path]!.fraction = max(items[path]!.fraction ?? 0, f)
+    }
+    func waiting(_ path: String) -> Int { lock.lock(); defer { lock.unlock() }; return items[path]?.waiting ?? 0 }
+    subscript(_ path: String) -> Item? { lock.lock(); defer { lock.unlock() }; return items[path] }
+}
+
+/// 问系统这个文件下载到了百分之几。iOS 上只有“文档”这一类（UIDocument）肯说，所以拿它开一下这个文件：
+/// 内容不读进来，也绝不往回写。它不说的时候界面上就只说等了多久
+private final class CloudMeter: @unchecked Sendable {
+    private final class Doc: UIDocument {
+        override func read(from url: URL) throws {}
+        override func contents(forType typeName: String) throws -> Any { throw CocoaError(.fileWriteNoPermission) }
+        override var hasUnsavedChanges: Bool { false }
+    }
+    private var doc: Doc?
+    private var timer: Timer?
+    private var stopped = false
+
+    init(_ u: URL) {
+        DispatchQueue.main.async {
+            guard !self.stopped else { return }
+            let d = Doc(fileURL: u)
+            self.doc = d
+            d.open { _ in }
+            var said = false
+            self.timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+                guard let p = d.progress, p.totalUnitCount > 0 else { return }
+                if !said { said = true; DirectLog.add("the system tells how far the download is") }
+                CloudTransfers.shared.set(u.path, fraction: p.fractionCompleted)
+            }
+        }
+    }
+
+    func stop() {
+        DispatchQueue.main.async {
+            self.stopped = true
+            self.timer?.invalidate()
+            self.timer = nil
+            if let d = self.doc, !d.documentState.contains(.closed) { d.close { _ in } }
+            self.doc = nil
+        }
     }
 }

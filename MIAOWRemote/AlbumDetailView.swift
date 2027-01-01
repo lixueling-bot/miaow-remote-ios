@@ -163,6 +163,17 @@ struct AlbumDetailView: View {
                 .padding(.top, 2)
             }
             phoneLine(a).padding(.top, 2)
+            if store.canGoBack {
+                // 遥控着电脑时点了手机里的专辑，手机就成了播放机：说一声，也给一条回去的路
+                VStack(alignment: align, spacing: 0) {
+                    Text("现在由手机自己放，不再遥控电脑").foregroundStyle(.secondary)
+                    Button { store.leavePhone() } label: {
+                        Text("回到电脑上的播放器").underline().foregroundStyle(Theme.accentText).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .font(.caption).multilineTextAlignment(textAlign).padding(.top, 2)
+            }
         }
         let now = waitText(a)
         let wait = Text(now ?? lastWait ?? " ").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(textAlign)

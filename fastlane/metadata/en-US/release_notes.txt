@@ -1,3 +1,10 @@
-When the transport is plugged into your iPhone or iPad, changing songs is quicker and smoother. Tap Next several times in a row and the current song keeps playing until the new one is ready; sometimes the song you picked just before is heard first. Previously it could stay silent for up to half a minute.
+When a song on your device is still in iCloud:
+• MIAOW shows how far the download is, or how long it has been waiting
+• You can press pause while it waits, and picking another album stops the download
+• With the screen locked, it waits for the download and then plays on
 
-Resuming after a pause sometimes starts sooner.
+After a phone call, the music goes on by itself from where it stopped.
+
+With the transport plugged into your iPhone or iPad, there is less silence after pausing or dragging near the end of a song, between very short songs, and after the cable was pulled and put back. A song that ends quietly is followed by one second of silence.
+
+When you switch from controlling the computer to playing on the device, MIAOW says so, and the album page takes you back with one tap. Plus small fixes.
