@@ -2,6 +2,7 @@
 // 在模拟器上跑：-phoneSelfTest http://电脑播放器 -shotDirect 假转盘的地址:端口 -selfTestFolder 一个放着歌的文件夹
 // 日志是给开发看的，所以写英文，不进界面，也不翻译。
 #if DEBUG
+import AVFoundation
 import Foundation
 import UIKit
 #if canImport(MiaowDirect)
@@ -358,7 +359,7 @@ enum PhoneSelfTest {
         // 整张从头放：第一首先取再放，后面的提前取，一首接一首
         var asked = Date()
         await store.playAlbum(a.id)
-        check(store.state?.preparing == true && store.state?.pending?.id == ids[0] && store.state?.status == PhoneMode.cloudWait,
+        check(store.state?.preparing == true && store.state?.pending?.id == ids[0] && store.state?.awaitingCloud == true && store.state?.status.map { s in !s.isEmpty } == true,
               "says that it is getting the song from the cloud (\(store.state?.status ?? "-"))")
         check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[0] }, "the first song is fetched, then plays")
         log("first sound \(f1(Date().timeIntervalSince(asked))) s after play")
@@ -381,7 +382,7 @@ enum PhoneSelfTest {
         check(await wait(180) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == sid[0] }, "slow album: the first song plays")
         check(await wait(40) { store.state?.preparing == true && store.state?.pending?.id == sid[1] }, "its next song is not there in time: the player waits for it")
         log("  waiting, notice: \(store.state?.status ?? "-")")
-        check(store.state?.status == PhoneMode.cloudWait, "while it waits it says that the song is being downloaded and will play by itself")
+        check(store.state?.awaitingCloud == true && store.state?.status.map { s in !s.isEmpty } == true, "while it waits it says that the song is being downloaded and will play by itself")
         // 底部播放栏这时候说的是短的那一句
         await shot("14b-cloud-wait", page: "album \(slow.id)")
         check(await wait(120) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == sid[1] }, "and plays it when it has arrived")
@@ -392,8 +393,9 @@ enum PhoneSelfTest {
         // 没有网：取不下来，说清楚，不卡在“正在准备”
         PhoneLibrary.pretendOffline = true
         await store.playAlbum(away.id)
-        check(await wait(15) { store.state?.preparing != true && store.state?.state == "stopped" && store.state?.status == L("这首歌还在云上，现在取不下来。请看看手机的网络") },
+        check(await wait(15) { store.state?.preparing != true && store.state?.state == "stopped" && store.state?.status == PhoneMode.cloudFailed },
               "without a network it says that the song cannot be fetched (\(store.state?.status ?? "-"))")
+        check(store.state?.failedAlbum == away.id, "and which album it belongs to, for the line on the album page")
         await shot("15-cloud-offline", page: "album \(away.id)")
         PhoneLibrary.pretendOffline = false
         await store.toggle()
@@ -632,7 +634,7 @@ enum PhoneSelfTest {
         } else { log("no Selftest Credits folder: reading the songs' own tags is not exercised") }
 
         // ---- 6. 以前的版本记下的“电脑怎么写这张”：还照它摆；现在不再去问电脑，记下的既不添也不忘 ----
-        lib.remember(twins: [deep.id: PhoneTwin(lib: libId, id: 11, title: "电脑认出的名字", artist: "电脑上的艺人", year: "1999", part: nil)], tags: [:], lib: libId, forget: false)     // 不翻译
+        lib.selfTestRemember(deep.id, PhoneTwin(lib: libId, id: 11, title: "电脑认出的名字", artist: "电脑上的艺人", year: "1999", part: nil))     // 不翻译
         await store.reloadAlbums()
         let kept = store.album(deep.id)
         check(kept?.title == "电脑认出的名字" && kept?.artist == "电脑上的艺人" && kept?.year == "1999",     // 不翻译
@@ -773,7 +775,7 @@ enum PhoneSelfTest {
         check(await wait(8) { !store.isPhone && store.info?.lib == libId }, "back to the computer once more")
 
         // ---- 6. 以前的版本边放边取留下的：不上墙，下次打开 App 时清掉 ----
-        guard let capi = store.api, let left = try? await lib.borrow(remote: two.id, lib: libId, api: capi) else { check(false, "a leftover of the old fetching is made"); return }
+        let left = lib.selfTestLeftover(remote: two.id, lib: libId)
         check(left.auto == true && lib.downloaded(lib: libId, remote: two.id)?.id == left.id, "a leftover of the old way (an album fetched while playing) is on the phone")
         store.startPhone()
         check(await wait(6) { store.isPhone && store.info != nil }, "phone mode entered a fourth time")
@@ -1454,6 +1456,62 @@ enum PhoneSelfTest {
             check(await wait(4) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[1] },
                   "another song while one is prepared: the one chosen last sounds without waiting for the first (\(f1(Date().timeIntervalSince(tapped))) s)")
             PhoneLibrary.pretend(cloud: u.path, seconds: nil)
+            await store.stopPlay()
+            check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
+        }
+        // 1.2.0：等云上那首的时候按钮是“暂停”，按了就停下、不再取；改点别的歌，原来那首也不再取
+        if let fid = a.folder, let al = lib.album(a.id), let u = lib.fileURL(al, a.tracks[0]) {
+            func away() async {
+                PhonePCM.shared.forget(PhoneLibrary.pcmKey(a.tracks[0]))
+                PhoneLibrary.pretend(cloud: u.path, seconds: 12)
+                await lib.rescan(fid)
+            }
+            await away()
+            await store.playTrack(ids[0], single: false)
+            check(await wait(4) { store.state?.awaitingCloud == true && store.state?.showsPause == true }, "a song in the cloud is being waited for: the button shows pause")
+            check(CloudTransfers.shared.waiting(u.path) == 1, "and its download is known to be running")
+            await shot("44-local-cloud-wait", page: "now")
+            check((store.state?.cloudPct ?? 0) > 0, "how far the download is, is shown (\(store.state?.cloudPct ?? -1) %)")
+            await store.toggle()
+            check(await wait(4) { store.state?.showsPause != true && store.state?.preparing != true }, "pressing it stops the waiting")
+            await sleep(1)
+            check(CloudTransfers.shared.waiting(u.path) == 1, "but not the download: play will be quicker")
+            await store.playTrack(ids[0], single: false)
+            check(await wait(4) { store.state?.awaitingCloud == true }, "played again: it waits again")
+            await store.playTrack(ids[1], single: true)
+            check(await wait(3) { CloudTransfers.shared[u.path] == nil }, "another song is picked: the download of the first stops")
+            check(await wait(5) { store.state?.playing == true && store.state?.preparing != true && store.state?.track?.id == ids[1] }, "and the one picked plays")
+            PhoneLibrary.pretend(cloud: u.path, seconds: nil)
+            await lib.rescan(fid)
+
+            await shot("45-local-go-back", page: "album \(a.id)")
+            // 来电话：停；挂了、系统说可以接着来：从停下的地方自己接着放。系统没这么说的、人自己按了暂停的：停着
+            func call(_ began: Bool, resume: Bool = false) {
+                var i: [AnyHashable: Any] = [AVAudioSessionInterruptionTypeKey: (began ? AVAudioSession.InterruptionType.began : .ended).rawValue]
+                if resume { i[AVAudioSessionInterruptionOptionKey] = AVAudioSession.InterruptionOptions.shouldResume.rawValue }
+                NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), userInfo: i)
+            }
+            func sounding() -> Bool { store.state?.playing == true && store.state?.preparing != true }
+            await sleep(1)
+            call(true)
+            check(await wait(4) { store.state?.playing != true }, "a phone call comes: it pauses")
+            let at = store.position(at: Date())
+            call(false, resume: true)
+            check(await wait(4) { sounding() }, "the call is over: it plays on by itself")
+            let on = store.position(at: Date())
+            check(on >= at - 0.5 && on < at + 5, "from where it stopped (\(f1(at)) s, now \(f1(on)) s)")
+            call(true)
+            check(await wait(4) { store.state?.playing != true }, "another interruption: it pauses")
+            call(false)
+            await sleep(2)
+            check(store.state?.playing != true, "the system does not ask to go on: it stays paused")
+            await store.toggle()
+            check(await wait(4) { sounding() }, "play goes on")
+            await store.toggle()
+            check(await wait(4) { store.state?.playing != true }, "paused by hand")
+            call(true); await sleep(0.5); call(false, resume: true)
+            await sleep(2)
+            check(store.state?.playing != true, "a call during a pause made by hand does not start the music")
             await store.stopPlay()
             check(await wait(5) { store.state?.state == "stopped" && store.state?.preparing != true }, "stop")
         }

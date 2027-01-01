@@ -1,0 +1,607 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- tools/make_stringsdict.py 生成的，别手改 -->
+<plist version="1.0">
+<dict>
+	<key>连不上播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>连不上播放器：确认电脑开着、遥控已打开、iPad 和电脑在同一个 Wi-Fi</string>
+			<key>other</key>
+			<string>连不上播放器：确认电脑开着、遥控已打开、手机和电脑在同一个 Wi-Fi</string>
+		</dict>
+	</dict>
+	<key>二维码里电脑的地址是 %@，但手机连不上它。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>二维码里电脑的地址是 %@，但 iPad 连不上它。</string>
+			<key>other</key>
+			<string>二维码里电脑的地址是 %@，但手机连不上它。</string>
+		</dict>
+	</dict>
+	<key>手机连不上 %@。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 连不上 %@。</string>
+			<key>other</key>
+			<string>手机连不上 %@。</string>
+		</dict>
+	</dict>
+	<key>手机现在没有连 Wi-Fi（可能在用蜂窝网络）。请把手机连到和电脑同一个 Wi-Fi，或者让电脑连这台手机的热点，再扫一次。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 现在没有连 Wi-Fi（可能在用蜂窝网络）。请把 iPad 连到和电脑同一个 Wi-Fi，或者让电脑连这台 iPad 的热点，再扫一次。</string>
+			<key>other</key>
+			<string>手机现在没有连 Wi-Fi（可能在用蜂窝网络）。请把手机连到和电脑同一个 Wi-Fi，或者让电脑连这台手机的热点，再扫一次。</string>
+		</dict>
+	</dict>
+	<key>手机（%@）和电脑（%@）不在同一个网络里，常见于连了不同的 Wi-Fi，或者一个连主网络、一个连访客网络。请让两边连同一个 Wi-Fi；也可以让电脑连这台手机的热点。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad（%@）和电脑（%@）不在同一个网络里，常见于连了不同的 Wi-Fi，或者一个连主网络、一个连访客网络。请让两边连同一个 Wi-Fi；也可以让电脑连这台 iPad 的热点。</string>
+			<key>other</key>
+			<string>手机（%@）和电脑（%@）不在同一个网络里，常见于连了不同的 Wi-Fi，或者一个连主网络、一个连访客网络。请让两边连同一个 Wi-Fi；也可以让电脑连这台手机的热点。</string>
+		</dict>
+	</dict>
+	<key>iPhone 没让 MIAOW 访问局域网。请到 iPhone 的 设置 → 隐私与安全性 → 本地网络，把 MIAOW 打开，再回来重试。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 没让 MIAOW 访问局域网。请到 iPad 的 设置 → 隐私与安全性 → 本地网络，把 MIAOW 打开，再回来重试。</string>
+			<key>other</key>
+			<string>iPhone 没让 MIAOW 访问局域网。请到 iPhone 的 设置 → 隐私与安全性 → 本地网络，把 MIAOW 打开，再回来重试。</string>
+		</dict>
+	</dict>
+	<key>手机（%@）和电脑在同一个网络里，但电脑一点回应都没有。最常见的两种原因：电脑的防火墙挡住了（在电脑上 MIAOW → 设置 → 手机遥控 点“修复连接”）；或者这是酒店、机场这类把设备互相隔开的 Wi-Fi（让电脑连这台手机的热点）。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad（%@）和电脑在同一个网络里，但电脑一点回应都没有。最常见的两种原因：电脑的防火墙挡住了（在电脑上 MIAOW → 设置 → 手机遥控 点“修复连接”）；或者这是酒店、机场这类把设备互相隔开的 Wi-Fi（让电脑连这台 iPad 的热点）。</string>
+			<key>other</key>
+			<string>手机（%@）和电脑在同一个网络里，但电脑一点回应都没有。最常见的两种原因：电脑的防火墙挡住了（在电脑上 MIAOW → 设置 → 手机遥控 点“修复连接”）；或者这是酒店、机场这类把设备互相隔开的 Wi-Fi（让电脑连这台手机的热点）。</string>
+		</dict>
+	</dict>
+	<key>手机和电脑要在同一个 Wi-Fi 里。iPhone 问“查找本地网络上的设备”时点“好”。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 和电脑要在同一个 Wi-Fi 里。iPad 问“查找本地网络上的设备”时点“好”。</string>
+			<key>other</key>
+			<string>手机和电脑要在同一个 Wi-Fi 里。iPhone 问“查找本地网络上的设备”时点“好”。</string>
+		</dict>
+	</dict>
+	<key>这种网络常常把设备互相隔开。可以用 USB 线把手机接到电脑，再打开个人热点。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>这种网络常常把设备互相隔开。可以用 USB 线把 iPad 接到电脑，再打开个人热点。</string>
+			<key>other</key>
+			<string>这种网络常常把设备互相隔开。可以用 USB 线把手机接到电脑，再打开个人热点。</string>
+		</dict>
+	</dict>
+	<key>转盘用 USB-C 线直接接在手机上时，看手机认不认它、连不连得上、数据走得多快。测完把记录拷贝出来发给我们。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘用 USB-C 线直接接在 iPad 上时，看 iPad 认不认它、连不连得上、数据走得多快。测完把记录拷贝出来发给我们。</string>
+			<key>other</key>
+			<string>转盘用 USB-C 线直接接在手机上时，看手机认不认它、连不连得上、数据走得多快。测完把记录拷贝出来发给我们。</string>
+		</dict>
+	</dict>
+	<key>没有找到。用 USB-C 线把转盘接到这台手机上，手机要解锁。线和转盘都没问题的话，多半是转盘的固件还不支持直接接手机。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>没有找到。用 USB-C 线把转盘接到这台 iPad 上，iPad 要解锁。线和转盘都没问题的话，多半是转盘的固件还不支持直接接 iPad。</string>
+			<key>other</key>
+			<string>没有找到。用 USB-C 线把转盘接到这台手机上，手机要解锁。线和转盘都没问题的话，多半是转盘的固件还不支持直接接手机。</string>
+		</dict>
+	</dict>
+	<key>正在下载到手机：%lld / %lld</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>正在下载到 iPad：%lld / %lld</string>
+			<key>other</key>
+			<string>正在下载到手机：%lld / %lld</string>
+		</dict>
+	</dict>
+	<key>正在下载到手机…</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>正在下载到 iPad…</string>
+			<key>other</key>
+			<string>正在下载到手机…</string>
+		</dict>
+	</dict>
+	<key>在手机里</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>在 iPad 里</string>
+			<key>other</key>
+			<string>在手机里</string>
+		</dict>
+	</dict>
+	<key>开始下载到手机。下完之前请让 MIAOW 留在前台</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>开始下载到 iPad。下完之前请让 MIAOW 留在前台</string>
+			<key>other</key>
+			<string>开始下载到手机。下完之前请让 MIAOW 留在前台</string>
+		</dict>
+	</dict>
+	<key>“%@”已经在手机里了</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>“%@”已经在 iPad 里了</string>
+			<key>other</key>
+			<string>“%@”已经在手机里了</string>
+		</dict>
+	</dict>
+	<key>已从手机移除</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>已从 iPad 移除</string>
+			<key>other</key>
+			<string>已从手机移除</string>
+		</dict>
+	</dict>
+	<key>下载到手机</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>下载到 iPad</string>
+			<key>other</key>
+			<string>下载到手机</string>
+		</dict>
+	</dict>
+	<key>从手机移除</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>从 iPad 移除</string>
+			<key>other</key>
+			<string>从手机移除</string>
+		</dict>
+	</dict>
+	<key>手机里还没有歌。先把转盘从手机上拔下来，连上电脑，在专辑页右上角的菜单里点“下载到手机”，再插回来；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 里还没有歌。先把转盘从 iPad 上拔下来，连上电脑，在专辑页右上角的菜单里点“下载到 iPad”，再插回来；也可以在 更多 → iPad 里的歌 里添加 iPad 上的文件夹。</string>
+			<key>other</key>
+			<string>手机里还没有歌。先把转盘从手机上拔下来，连上电脑，在专辑页右上角的菜单里点“下载到手机”，再插回来；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。</string>
+		</dict>
+	</dict>
+	<key>手机里还没有歌。先回到电脑上的播放器，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 里还没有歌。先回到电脑上的播放器，在专辑页右上角的菜单里点“下载到 iPad”；也可以在 更多 → iPad 里的歌 里添加 iPad 上的文件夹。</string>
+			<key>other</key>
+			<string>手机里还没有歌。先回到电脑上的播放器，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。</string>
+		</dict>
+	</dict>
+	<key>手机里还没有歌。先连上电脑上的播放器，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 里还没有歌。先连上电脑上的播放器，在专辑页右上角的菜单里点“下载到 iPad”；也可以在 更多 → iPad 里的歌 里添加 iPad 上的文件夹。</string>
+			<key>other</key>
+			<string>手机里还没有歌。先连上电脑上的播放器，在专辑页右上角的菜单里点“下载到手机”；也可以在 更多 → 手机里的歌 里添加手机上的文件夹。</string>
+		</dict>
+	</dict>
+	<key>手机里的歌</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 里的歌</string>
+			<key>other</key>
+			<string>手机里的歌</string>
+		</dict>
+	</dict>
+	<key>退出手机直连</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>退出 iPad 直连</string>
+			<key>other</key>
+			<string>退出手机直连</string>
+		</dict>
+	</dict>
+	<key>转盘接在手机上，歌就从转盘出声。想让电脑放，先把转盘从手机上拔下来。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘接在 iPad 上，歌就从转盘出声。想让电脑放，先把转盘从 iPad 上拔下来。</string>
+			<key>other</key>
+			<string>转盘接在手机上，歌就从转盘出声。想让电脑放，先把转盘从手机上拔下来。</string>
+		</dict>
+	</dict>
+	<key>现在用手机自己的声音放，在“手机里的歌”里可以改回转盘。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>现在用 iPad 自己的声音放，在“iPad 里的歌”里可以改回转盘。</string>
+			<key>other</key>
+			<string>现在用手机自己的声音放，在“手机里的歌”里可以改回转盘。</string>
+		</dict>
+	</dict>
+	<key>从手机上的转盘出声</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>从 iPad 上的转盘出声</string>
+			<key>other</key>
+			<string>从手机上的转盘出声</string>
+		</dict>
+	</dict>
+	<key>转盘接在这台手机上</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘接在这台 iPad 上</string>
+			<key>other</key>
+			<string>转盘接在这台手机上</string>
+		</dict>
+	</dict>
+	<key>点一下，用手机直接放</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>点一下，用 iPad 直接放</string>
+			<key>other</key>
+			<string>点一下，用手机直接放</string>
+		</dict>
+	</dict>
+	<key>手机读不了这个文件</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 读不了这个文件</string>
+			<key>other</key>
+			<string>手机读不了这个文件</string>
+		</dict>
+	</dict>
+	<key>这种转盘手机还不能直接驱动</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>这种转盘 iPad 还不能直接驱动</string>
+			<key>other</key>
+			<string>这种转盘手机还不能直接驱动</string>
+		</dict>
+	</dict>
+	<key>这首歌手机读不出来</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>这首歌 iPad 读不出来</string>
+			<key>other</key>
+			<string>这首歌手机读不出来</string>
+		</dict>
+	</dict>
+	<key>手机直连</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 直连</string>
+			<key>other</key>
+			<string>手机直连</string>
+		</dict>
+	</dict>
+	<key>这台手机</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>这台 iPad</string>
+			<key>other</key>
+			<string>这台手机</string>
+		</dict>
+	</dict>
+	<key>手机直连时没有这一项</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 直连时没有这一项</string>
+			<key>other</key>
+			<string>手机直连时没有这一项</string>
+		</dict>
+	</dict>
+	<key>手机直连没有打开</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 直连没有打开</string>
+			<key>other</key>
+			<string>手机直连没有打开</string>
+		</dict>
+	</dict>
+	<key>接在这台手机上</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>接在这台 iPad 上</string>
+			<key>other</key>
+			<string>接在这台手机上</string>
+		</dict>
+	</dict>
+	<key>没有接在手机上</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>没有接在 iPad 上</string>
+			<key>other</key>
+			<string>没有接在手机上</string>
+		</dict>
+	</dict>
+	<key>用手机直接放</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>用 iPad 直接放</string>
+			<key>other</key>
+			<string>用手机直接放</string>
+		</dict>
+	</dict>
+	<key>转盘接在这台手机上，手机就是播放机：放的是手机里的歌（下面的文件夹，和从电脑下载的专辑），不用开电脑。从转盘放的时候，请先让 MIAOW 留在前台、屏幕亮着。想回去遥控电脑，把转盘从手机上拔下来。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘接在这台 iPad 上，iPad 就是播放机：放的是 iPad 里的歌（下面的文件夹，和从电脑下载的专辑），不用开电脑。从转盘放的时候，请先让 MIAOW 留在前台、屏幕亮着。想回去遥控电脑，把转盘从 iPad 上拔下来。</string>
+			<key>other</key>
+			<string>转盘接在这台手机上，手机就是播放机：放的是手机里的歌（下面的文件夹，和从电脑下载的专辑），不用开电脑。从转盘放的时候，请先让 MIAOW 留在前台、屏幕亮着。想回去遥控电脑，把转盘从手机上拔下来。</string>
+		</dict>
+	</dict>
+	<key>平时手机是电脑的遥控器。想用手机听：在下面添加一个文件夹，点开里面的专辑就能放，声音从扬声器、耳机或蓝牙出来，锁屏也接着放；从电脑下载到手机的专辑也一样。用 USB-C 线把转盘接到手机上，手机要是问能不能连接配件，点“允许”，等十几秒，歌就改从转盘出声。过了一分钟这里还写着“没有接在手机上”，先拔下来再插一次；还不行，把转盘接到电脑上更新固件。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>平时 iPad 是电脑的遥控器。想用 iPad 听：在下面添加一个文件夹，点开里面的专辑就能放，声音从扬声器、耳机或蓝牙出来，锁屏也接着放；从电脑下载到 iPad 的专辑也一样。用 USB-C 线把转盘接到 iPad 上，iPad 要是问能不能连接配件，点“允许”，等十几秒，歌就改从转盘出声。过了一分钟这里还写着“没有接在 iPad 上”，先拔下来再插一次；还不行，把转盘接到电脑上更新固件。</string>
+			<key>other</key>
+			<string>平时手机是电脑的遥控器。想用手机听：在下面添加一个文件夹，点开里面的专辑就能放，声音从扬声器、耳机或蓝牙出来，锁屏也接着放；从电脑下载到手机的专辑也一样。用 USB-C 线把转盘接到手机上，手机要是问能不能连接配件，点“允许”，等十几秒，歌就改从转盘出声。过了一分钟这里还写着“没有接在手机上”，先拔下来再插一次；还不行，把转盘接到电脑上更新固件。</string>
+		</dict>
+	</dict>
+	<key>手机自己的声音</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 自己的声音</string>
+			<key>other</key>
+			<string>手机自己的声音</string>
+		</dict>
+	</dict>
+	<key>这次用手机自己的声音放</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>这次用 iPad 自己的声音放</string>
+			<key>other</key>
+			<string>这次用手机自己的声音放</string>
+		</dict>
+	</dict>
+	<key>转盘还没连上，先用手机自己的声音放</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘还没连上，先用 iPad 自己的声音放</string>
+			<key>other</key>
+			<string>转盘还没连上，先用手机自己的声音放</string>
+		</dict>
+	</dict>
+	<key>转盘断开了，已经停下。再点播放，就用手机自己的声音放</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘断开了，已经停下。再点播放，就用 iPad 自己的声音放</string>
+			<key>other</key>
+			<string>转盘断开了，已经停下。再点播放，就用手机自己的声音放</string>
+		</dict>
+	</dict>
+	<key>还没有下载。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>还没有下载。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到 iPad”。</string>
+			<key>other</key>
+			<string>还没有下载。连着电脑上的播放器时，在专辑页右上角的菜单里点“下载到手机”。</string>
+		</dict>
+	</dict>
+	<key>共 %lld 张，占 %@。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从手机移除，电脑上的不受影响。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>共 %lld 张，占 %@。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从 iPad 移除，电脑上的不受影响。</string>
+			<key>other</key>
+			<string>共 %lld 张，占 %@。下载的是电脑处理好的 FLAC，和电脑写进卡里的一模一样。往左划可以从手机移除，电脑上的不受影响。</string>
+		</dict>
+	</dict>
+	<key>手机上的文件夹</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 上的文件夹</string>
+			<key>other</key>
+			<string>手机上的文件夹</string>
+		</dict>
+	</dict>
+	<key>只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在手机直连时出现在专辑墙上。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在 iPad 直连时出现在专辑墙上。</string>
+			<key>other</key>
+			<string>只是引用：MIAOW 不拷贝，也不会删里面的文件。文件夹里的专辑在手机直连时出现在专辑墙上。</string>
+		</dict>
+	</dict>
+	<key>“存到电脑”把原文件原样传给电脑上的播放器，它收齐以后放进曲库、照常识别。手机上的文件不动。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>“存到电脑”把原文件原样传给电脑上的播放器，它收齐以后放进曲库、照常识别。iPad 上的文件不动。</string>
+			<key>other</key>
+			<string>“存到电脑”把原文件原样传给电脑上的播放器，它收齐以后放进曲库、照常识别。手机上的文件不动。</string>
+		</dict>
+	</dict>
+	<key>这台电脑上的播放器还不能收手机传来的专辑，请先把它更新到新版。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>这台电脑上的播放器还不能收 iPad 传来的专辑，请先把它更新到新版。</string>
+			<key>other</key>
+			<string>这台电脑上的播放器还不能收手机传来的专辑，请先把它更新到新版。</string>
+		</dict>
+	</dict>
+	<key>转盘接到手机上了，现在放手机里的歌</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘接到 iPad 上了，现在放 iPad 里的歌</string>
+			<key>other</key>
+			<string>转盘接到手机上了，现在放手机里的歌</string>
+		</dict>
+	</dict>
+	<key>这块转盘手机还驱动不了，已回到电脑</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>这块转盘 iPad 还驱动不了，已回到电脑</string>
+			<key>other</key>
+			<string>这块转盘手机还驱动不了，已回到电脑</string>
+		</dict>
+	</dict>
+	<key>这首歌还在云上，现在取不下来。请看看手机的网络，再点一次播放。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>这首歌还在云上，现在取不下来。请看看 iPad 的网络，再点一次播放。</string>
+			<key>other</key>
+			<string>这首歌还在云上，现在取不下来。请看看手机的网络，再点一次播放。</string>
+		</dict>
+	</dict>
+	<key>转盘里的固件和它的板子对不上，手机放不了，已回到电脑</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘里的固件和它的板子对不上，iPad 放不了，已回到电脑</string>
+			<key>other</key>
+			<string>转盘里的固件和它的板子对不上，手机放不了，已回到电脑</string>
+		</dict>
+	</dict>
+	<key>TAK 手机上读不了，请用电脑上的 MIAOW 放。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>TAK iPad 上读不了，请用电脑上的 MIAOW 放。</string>
+			<key>other</key>
+			<string>TAK 手机上读不了，请用电脑上的 MIAOW 放。</string>
+		</dict>
+	</dict>
+	<key>用手机自己的声音放</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>用 iPad 自己的声音放</string>
+			<key>other</key>
+			<string>用手机自己的声音放</string>
+		</dict>
+	</dict>
+	<key>手机自己放：没有接转盘，“手机里的歌”从手机自己出声。</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>iPad 自己放：没有接转盘，“iPad 里的歌”从 iPad 自己出声。</string>
+			<key>other</key>
+			<string>手机自己放：没有接转盘，“手机里的歌”从手机自己出声。</string>
+		</dict>
+	</dict>
+	<key>转盘拔掉了，已退出手机直连</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>转盘拔掉了，已退出 iPad 直连</string>
+			<key>other</key>
+			<string>转盘拔掉了，已退出手机直连</string>
+		</dict>
+	</dict>
+	<key>现在由手机自己放，不再遥控电脑</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>ipad</key>
+			<string>现在由 iPad 自己放，不再遥控电脑</string>
+			<key>other</key>
+			<string>现在由手机自己放，不再遥控电脑</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

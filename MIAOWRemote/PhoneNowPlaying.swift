@@ -75,8 +75,8 @@ final class PhoneNowPlaying {
                 return .success
             }
         }
-        c.playCommand.addTarget(handler: run { s in if s.state?.playing != true { await s.toggle() } })
-        c.pauseCommand.addTarget(handler: run { s in if s.state?.playing == true { await s.toggle() } })
+        c.playCommand.addTarget(handler: run { s in if s.state?.showsPause != true { await s.toggle() } })
+        c.pauseCommand.addTarget(handler: run { s in if s.state?.showsPause == true { await s.toggle() } })
         c.togglePlayPauseCommand.addTarget(handler: run { s in await s.toggle() })
         c.nextTrackCommand.addTarget(handler: run { s in await s.next() })
         c.previousTrackCommand.addTarget(handler: run { s in await s.prev() })

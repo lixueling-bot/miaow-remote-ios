@@ -109,7 +109,7 @@ final class API {
 
     func data(_ url: URL) async throws -> Data {
         if let local = local {
-            let (d, code) = await local.answer(URLRequest(url: url))
+            let (d, code) = local.handle(URLRequest(url: url))
             guard code == 200 else { throw APIError(message: L("没有封面")) }
             return d
         }
@@ -122,7 +122,7 @@ final class API {
         let data: Data, code: Int
         do {
             if let local = local {
-                (data, code) = await local.answer(req)
+                (data, code) = local.handle(req)
             } else {
                 let (d, resp) = try await session.data(for: req)
                 (data, code) = (d, (resp as? HTTPURLResponse)?.statusCode ?? 0)

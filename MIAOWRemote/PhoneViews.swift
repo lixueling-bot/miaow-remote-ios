@@ -110,7 +110,7 @@ struct PhoneSongsView: View {
                 // 颜色跟着这一段说明（页脚本来就是次要色）：再加一层次要色就暗得看不清了（对比度只剩 3:1）
                 Button { PhoneMode.pauseForTest(); showTest = true } label: {
                     Text("连接测试").font(.footnote).underline()
-                        .frame(minHeight: 36, alignment: .leading).contentShape(Rectangle())
+                        .frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

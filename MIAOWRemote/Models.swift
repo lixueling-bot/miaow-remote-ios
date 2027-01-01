@@ -126,8 +126,19 @@ struct PlayerState: Codable, Hashable {
     var busy: Bool?
     var firmwareBusy: Bool?
     var status: String?
+    // 手机自己放、正等着云上的歌：等了几秒、下载了百分之几（不知道就没有）。不在等是 nil
+    var cloudS: Int?
+    var cloudPct: Int?
+    var failedAlbum: Int64?     // 云上的歌取不下来：是哪张专辑里的
+
+    // 电脑要放的歌在等硬盘转起来：电脑写好的一句话（在等什么、还要几秒）。平时是空的
+    var waitText: String?
 
     var playing: Bool { state == "playing" }
+    /// 手机自己放、正等着云上的歌：再点一下播放键是不等了，所以按钮显示的是“暂停”，不是“播放”
+    var awaitingCloud: Bool { preparing == true && cloudS != nil }
+    /// 播放键现在该画成“暂停”
+    var showsPause: Bool { playing || awaitingCloud }
 
     /// 下一首的歌名。next_text 是电脑上“下一首”那一栏的原话：“下一首｜歌名｜写卡进度”，这里只要歌名。
     /// 播放器设成中文、日文时用“｜”隔开，别的语言用“ | ”

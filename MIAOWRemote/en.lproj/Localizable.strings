@@ -161,7 +161,7 @@
 "不循环" = "Repeat off";
 "整张循环" = "Repeat album";
 "单曲循环" = "Repeat track";
-"卡带库没连上" = "Cartridge library not connected";
+"转盘没连上" = "Transport not connected";
 "正在准备" = "Getting ready";
 "下一首" = "Next";
 "播放队列（%lld 首）" = "Play queue (%lld)";
@@ -286,7 +286,8 @@
 "这个文件夹是空的。" = "This folder is empty.";
 "其中 %lld 首还在云上，放到的时候才下载。" = "Still in the cloud, downloaded when played: %lld.";
 "还在云上" = "Still in the cloud";
-"这首歌还在云上，现在取不下来。请看看手机的网络" = "This track is still in the cloud and can't be downloaded right now. Check this device's network connection.";
+"这首歌还在云上，现在取不下来。请看看手机的网络，再点一次播放。" = "This track is still in the cloud and can't be downloaded right now. Check this device's network connection, then tap Play again.";
+"从云上取不下来，看看网络" = "Can't download. Check network.";
 "正在从云上下载这首歌，长歌可能要一分钟左右。下好会自动放，不用再点。" = "Downloading this track from the cloud. A long track can take about a minute. It plays by itself when it is ready, no need to tap again.";
 "下载中，下好自动放" = "Plays when ready";
 "转盘里的固件和它的板子对不上，手机放不了，已回到电脑" = "The transport's firmware doesn't match its board, so this device can't play through it. Back to the computer.";
@@ -310,11 +311,6 @@
 "用手机自己的声音放" = "Play through this device's own sound";
 "手机自己放：没有接转盘，“手机里的歌”从手机自己出声。" = "Playing by itself: no transport is connected, so Songs on This Device play through the device's own sound.";
 "转盘拔掉了，已退出手机直连" = "The transport was unplugged. Direct play has ended.";
-"正在从电脑取这首歌" = "Fetching this track from the computer";
-"电脑上的这张专辑现在取不到" = "This album on the computer can't be fetched right now";
-"这首歌在电脑上，现在取不过来。请确认电脑上的 MIAOW 开着，和手机在同一个 Wi-Fi" = "This track is on the computer and can't be fetched right now. Make sure MIAOW is running on the computer and is on the same Wi-Fi as this device.";
-"电脑没能把这首歌备好：%@" = "The computer could not prepare this track: %@";
-"跳过了“%@”。%@" = "Skipped “%@”. %@";
 "这张专辑不在现在连着的这一边，请返回" = "This album is not available where the app is connected now. Please go back.";
 "分类" = "Browse";
 "最爱听" = "Most played";
@@ -347,3 +343,10 @@
 "最爱听的在前" = "Most played first";
 "还没有放过歌。放过的专辑会按听的次数排在这里。" = "Nothing has been played yet. Albums you play will be listed here, most played first.";
 "%lld 张专辑 · 听过 %lld 次" = "Albums: %lld · Plays: %lld";
+// 1.2.0
+"下载中，已等 %lld 秒" = "Downloading, waited %lld s";
+"已下载 %lld%%，下好自动放" = "Downloaded %lld%%, plays when ready";
+"正在从云上下载这首歌，已下载 %lld%%。下好会自动放，不用再点。" = "Downloading this track from the cloud: %lld%%. It plays by itself when ready, no need to tap again.";
+"正在从云上下载这首歌，已等 %lld 秒，长歌可能要一分钟左右。下好会自动放，不用再点。" = "Downloading this track from the cloud, %lld s so far. A long one can take about a minute. It plays by itself when ready, no need to tap again.";
+"正在由转盘放" = "Playing through the transport";
+"现在由手机自己放，不再遥控电脑" = "This device now plays by itself and no longer controls the computer";
