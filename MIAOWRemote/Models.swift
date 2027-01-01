@@ -129,6 +129,7 @@ struct PlayerState: Codable, Hashable {
     // 手机自己放、正等着云上的歌：等了几秒、下载了百分之几（不知道就没有）。不在等是 nil
     var cloudS: Int?
     var cloudPct: Int?
+    var failedAlbum: Int64?     // 云上的歌取不下来：是哪张专辑里的
 
     // 电脑要放的歌在等硬盘转起来：电脑写好的一句话（在等什么、还要几秒）。平时是空的
     var waitText: String?

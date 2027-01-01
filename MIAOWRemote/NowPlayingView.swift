@@ -157,7 +157,7 @@ struct NowPlayingControls: View {
                     Text(PhoneMode.cloudWaitShort(percent: s?.cloudPct, seconds: s?.cloudS)).font(.subheadline).multilineTextAlignment(.center).padding(.top, 2)
                     if let f = s?.cloudPct { ProgressView(value: Double(f) / 100).tint(Theme.accent).frame(maxWidth: 260) }
                 }
-                if let f = t?.formatText, !f.isEmpty { Text(f).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.top, 2) }
+                if coming == nil, let f = t?.formatText, !f.isEmpty { Text(f).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.top, 2) }
             }
 
             TimelineView(.periodic(from: .now, by: 0.5)) { ctx in

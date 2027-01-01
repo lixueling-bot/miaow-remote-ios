@@ -1012,8 +1012,10 @@ final class PhonePlayer: LocalBackend, PCMProvider, @unchecked Sendable {
         }
         let next = repeatMode != "track" && !single && items.indices.contains(pos + 1) && cur != nil ? track(items[pos + 1]) : nil
         let far = cloudAt.map { cloud($0) ?? (nil, 0) }
+        // 取不下来的那首在哪张专辑里：那张的专辑页上要说清楚（这时已经停下，不算“正在放”的）
+        let failed = notice == PhoneMode.cloudFailed && items.indices.contains(pos) ? items[pos].album : nil
         return [
-            "cloud_s": opt(far?.seconds), "cloud_pct": opt(far?.percent),
+            "cloud_s": opt(far?.seconds), "cloud_pct": opt(far?.percent), "failed_album": opt(failed),
             "rev": rev, "output": local ? "local" : "cart",
             "state": st.phase == .playing ? "playing" : st.phase == .paused ? "paused" : "stopped",
             "preparing": preparing, "position_s": position, "duration_s": cur?.track.seconds ?? 0, "can_seek": st.phase == .playing || st.phase == .paused,

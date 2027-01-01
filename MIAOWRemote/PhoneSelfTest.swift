@@ -395,6 +395,7 @@ enum PhoneSelfTest {
         await store.playAlbum(away.id)
         check(await wait(15) { store.state?.preparing != true && store.state?.state == "stopped" && store.state?.status == PhoneMode.cloudFailed },
               "without a network it says that the song cannot be fetched (\(store.state?.status ?? "-"))")
+        check(store.state?.failedAlbum == away.id, "and which album it belongs to, for the line on the album page")
         await shot("15-cloud-offline", page: "album \(away.id)")
         PhoneLibrary.pretendOffline = false
         await store.toggle()

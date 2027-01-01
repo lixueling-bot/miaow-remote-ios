@@ -239,7 +239,7 @@ struct AlbumDetailView: View {
     /// 第一首要等一会儿才出声时说一声
     private func waitText(_ a: AlbumDetail) -> String? {
         // 这张专辑里点的歌还在云上、取不下来：整句话放在这里，一直留到下一次点播放
-        if store.isPhone, let s = store.state, s.notice == PhoneMode.cloudFailed, (s.track ?? s.pending)?.albumId == a.id { return s.notice }
+        if store.isPhone, store.state?.failedAlbum == a.id { return PhoneMode.cloudFailed }
         guard let l = a.tracks.first?.load, l.state != "ready", let w = l.waitS, w >= 1 else { return nil }
         return L("现在点，第一首大约 \(Int(w)) 秒后出声")
     }
