@@ -369,6 +369,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
         #endif
         func here() -> Bool { FileManager.default.fileExists(atPath: u.path) && !notDownloaded(URL(fileURLWithPath: u.path), cloud: true) }
         if here() { return }
+        // 先记上“有人在等”再请系统下载：别处正好不要这首了，看得到这边还要，就不会让系统停下
+        CloudTransfers.shared.begin(u.path, bytes: size)
         // iCloud：直接请它下载。别家的云盘：按规矩“协调着读”一下，系统会让那家把文件送来
         try? FileManager.default.startDownloadingUbiquitousItem(at: u)
         let asked = Asked()
@@ -378,7 +380,6 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             coordinator.coordinate(readingItemAt: u, options: [], error: &e) { _ in }
             asked.finish(failed: e != nil)
         }
-        CloudTransfers.shared.begin(u.path, bytes: size)
         let meter = CloudMeter(u)
         defer {
             meter.stop()
@@ -390,6 +391,8 @@ final class PhoneLibrary: ObservableObject, @unchecked Sendable {
             if here() { return }
             if ticket?.cancelled == true {
                 coordinator.cancel()
+                meter.stop()        // 它开着这个文件，不先关上，系统可能又接着下
+                Thread.sleep(forTimeInterval: 0.3)
                 // 还没下完、也没有别处在等它：请系统停下。这只是不要手机上没下完的那一点，云上的原件不动
                 if CloudTransfers.shared.waiting(u.path) < 2, !here() { try? FileManager.default.evictUbiquitousItem(at: u) }
                 DirectLog.add("stopped fetching from the cloud: \(u.lastPathComponent)")

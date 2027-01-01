@@ -325,7 +325,8 @@ final class PhoneSpeaker: PhoneOutput, @unchecked Sendable {
         })
         observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] n in
             guard let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
-            self?.queue.async { self?.pauseNow() }
+            // 电话打着的时候拔了耳机：电话挂了也不自己接着放，免得从喇叭响起来
+            self?.queue.async { self?.interrupted = nil; self?.pauseNow() }
         })
         observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
             self?.queue.async {
